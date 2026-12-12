@@ -1,8 +1,15 @@
 // AutoForge V2 Studio Shell (ordinary Auto Node UI over ACE/AGE)
+// Launcher: App / 2D Game / 3D Game prompt-to-prototype + recent projects.
 // Modes: Create (default), Edit, Play; plus Pick toggle, inspector, preview/accept/undo.
 
 widget App {
     msg {
+        SelectKindApp
+        SelectKindGame2D
+        SelectKindGame3D
+        SubmitPrototype
+        CancelPrototype
+        OpenRecent
         ModeCreate
         ModeEdit
         ModePlay
@@ -17,6 +24,12 @@ widget App {
     }
 
     model {
+        var new_kind str = "App"
+        var new_prompt str = ""
+        var recent_count int = 0
+        var last_recent str = "None"
+        var first_interactive_ms int = 0
+        var creating_prototype bool = false
         var mode str = "Create"
         var pick_active bool = false
         var selected_path str = ""
@@ -29,6 +42,18 @@ widget App {
 
     view {
         col {
+            row {
+                text "New Project"
+                text `Kind: ${.new_kind}`
+                button "App" { onclick: .SelectKindApp }
+                button "2D Game" { onclick: .SelectKindGame2D }
+                button "3D Game" { onclick: .SelectKindGame3D }
+                input "Describe your app or game..." { value: .new_prompt }
+                button "Create Prototype" { onclick: .SubmitPrototype }
+                button "Cancel" { onclick: .CancelPrototype }
+                text `Recent (${.recent_count}): ${.last_recent}`
+                button "Open Recent" { onclick: .OpenRecent }
+            }
             row {
                 text "AutoForge V2"
                 text `Mode: ${.mode}`
@@ -52,12 +77,37 @@ widget App {
                 button "Undo" { onclick: .UndoChange }
                 button "Redo" { onclick: .RedoChange }
             }
-            text `Status: ${.status_text}`
+            text `Status: ${.status_text} (${.first_interactive_ms} ms)`
             style: "gap-3 p-4"
         }
     }
 
     on {
+        .SelectKindApp -> {
+            .new_kind = "App"
+            .status_text = "App prototype selected"
+        }
+        .SelectKindGame2D -> {
+            .new_kind = "2D Game"
+            .status_text = "2D Game prototype selected"
+        }
+        .SelectKindGame3D -> {
+            .new_kind = "3D Game"
+            .status_text = "3D Game prototype selected"
+        }
+        .SubmitPrototype -> {
+            .creating_prototype = true
+            .pending_preview = true
+            .status_text = "Generating prototype preview"
+        }
+        .CancelPrototype -> {
+            .creating_prototype = false
+            .pending_preview = false
+            .status_text = "Prototype cancelled"
+        }
+        .OpenRecent -> {
+            .status_text = "Opening recent project"
+        }
         .ModeCreate -> {
             .mode = "Create"
             .pick_active = false
@@ -90,11 +140,13 @@ widget App {
             .status_text = "Preview ready"
         }
         .AcceptChange -> {
+            .creating_prototype = false
             .pending_preview = false
             .revision_seq += 1
             .status_text = "Accepted"
         }
         .RejectChange -> {
+            .creating_prototype = false
             .pending_preview = false
             .status_text = "Rejected"
         }

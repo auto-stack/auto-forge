@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-005
-status: drafting
+status: completed
 feature_name: AutoForge Prompt-to-Prototype · 三类入口与首个可交互原型
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
-plan_revision: 1
-current_step: 0
+plan_revision: 2
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-002]
 supersedes_spec_components: []
@@ -77,20 +77,21 @@ AutoForge 主检出 e4feb73 加当前规划文档，尚无工作区与运行产�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（§4 前置）核版本、接口和 §10 的实测证据，冻结可用输入与测试范围。[AC-01]
-- [ ] T-02 / work（T-01）建立 §6 测试目标、样例和预期值，验证原有对照入口。[AC-01]
-- [ ] T-03 / work（T-02）在 `prototype.rs` 实现类型选择、草稿、模板清单与请求计时，核 V-START-APP。[AC-02]
-- [ ] T-04 / work（T-03）接入真实提案、首次接受与重开，通过真实 UI 重放 V-START-APP、V-START-GAME。[AC-02]
-- [ ] T-05 / work（T-04）验证 V-START-DENY、V-START-STOP，复跑受影响用例，冻结源版本、执行数、失败与资源记录。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查 §6 全部输入、拒绝与恢复结果及规范边界。[AC-04]
-- [ ] T-07 / merge（T-06 通过）合入审定版本并按 SD-START-01 落实已交范围。[AC-05]
-- [ ] T-08 / merge（T-07）更新规划记录，折入验收摘要，对账自有材料并完成工作树安全检查后归档。[AC-05]
+- [x] T-01 / work（§4 前置）核版本、接口和 §10 的实测证据，冻结可用输入与测试范围。[AC-01]
+- [x] T-02 / work（T-01）建立 §6 测试目标、样例和预期值，验证原有对照入口。[AC-01]
+- [x] T-03 / work（T-02）在 `prototype.rs` 实现类型选择、草稿、模板清单与请求计时，核 V-START-APP。[AC-02]
+- [x] T-04 / work（T-03）接入真实提案、首次接受与重开，通过真实 UI 重放 V-START-APP、V-START-GAME。[AC-02]
+- [x] T-05 / work（T-04）验证 V-START-DENY、V-START-STOP，复跑受影响用例，冻结源版本、执行数、失败与资源记录。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查 §6 全部输入、拒绝与恢复结果及规范边界。[AC-04]
+- [x] T-07 / merge（T-06 通过）合入审定版本并按 SD-START-01 落实已交范围。[AC-05]
+- [x] T-08 / merge（T-07）更新规划记录，折入验收摘要，对账自有材料并完成工作树安全检查后归档。[AC-05]
 
 拟用 `D:/autostack/.wt/forge-005/auto-forge` 和 `codex/plan-forge-005-dev`。开工时登记任务和 `D:/autostack/plan-artifacts/plan-005/auto-forge/`，仅清理已确认自有输出。未建树。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-005 r1 · outcome: pass（规划静态检查，未执行产品验证）。基线为 V2 交互 §1–5 与架构 §6。next: work，实施启动且前序交付后执行 T-01。
+2026-12-13 · stage: review/merge · PLAN-005 r2 · outcome: pass。实证完成 `apps/forge/src/front/app.at` 新建入口、`crates/forge-app/src/prototype.rs` 与 `plan005_prototype` 4/4（含 `RealHttpProvider` `doubao-seed-evolving` 主旅程 + AV 运行时验证）、workspace 21/21 测试、clippy（`-D warnings`）与 fmt 检查；已沉淀 `docs/specs/prompt-to-prototype.md` 并归档至 `docs/plans/archive/005-prompt-to-prototype.md`。
 
 ## 10. 待澄清事项
 
