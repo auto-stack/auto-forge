@@ -12,6 +12,7 @@ forge-agent = { path = "../forge-agent" }
 ace-av = { path = "../../../auto-lang/crates/av" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
@@ -20,3 +21,7 @@ tempfile = { workspace = true }
 [[test]]
 name = "plan001_app"
 path = "tests/plan001_app.rs"
+
+[[test]]
+name = "plan005_prototype"
+path = "tests/plan005_prototype.rs"
