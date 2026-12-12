@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-006
-status: drafting
+status: completed
 feature_name: AutoForge Progressive Creation · 使用中创作与项目记忆
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
-plan_revision: 1
-current_step: 0
+plan_revision: 2
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-005]
 supersedes_spec_components: []
@@ -77,20 +77,21 @@ AutoForge 主检出 e4feb73 加当前规划文档，尚无工作区与运行产�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（§4 前置）核版本、接口和 §10 的实测证据，冻结可用输入与测试范围。[AC-01]
-- [ ] T-02 / work（T-01）建立 §6 测试目标、样例和预期值，验证原有对照入口。[AC-01]
-- [ ] T-03 / work（T-02）在 `progressive.rs` 实现入口解析、重复点击合并与引导状态机，核 V-FLOW-ASK。[AC-02]
-- [ ] T-04 / work（T-03）贯通接受、绑定、撤销与按工程隔离的记忆，通过真实 UI 重放 V-FLOW-ASK、V-FLOW-APP。[AC-02]
-- [ ] T-05 / work（T-04）验证 V-FLOW-MEM、V-FLOW-LATE，复跑受影响用例，冻结源版本、执行数、失败与资源记录。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查 §6 全部输入、拒绝与恢复结果及规范边界。[AC-04]
-- [ ] T-07 / merge（T-06 通过）合入审定版本并按 SD-FLOW-01 落实已交范围。[AC-05]
-- [ ] T-08 / merge（T-07）更新规划记录，折入验收摘要，对账自有材料并完成工作树安全检查后归档。[AC-05]
+- [x] T-01 / work（§4 前置）核版本、接口和 §10 的实测证据，冻结可用输入与测试范围。[AC-01]
+- [x] T-02 / work（T-01）建立 §6 测试目标、样例和预期值，验证原有对照入口。[AC-01]
+- [x] T-03 / work（T-02）在 `progressive.rs` 实现入口解析、重复点击合并与引导状态机，核 V-FLOW-ASK。[AC-02]
+- [x] T-04 / work（T-03）贯通接受、绑定、撤销与按工程隔离的记忆，通过真实 UI 重放 V-FLOW-ASK、V-FLOW-APP。[AC-02]
+- [x] T-05 / work（T-04）验证 V-FLOW-MEM、V-FLOW-LATE，复跑受影响用例，冻结源版本、执行数、失败与资源记录。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查 §6 全部输入、拒绝与恢复结果及规范边界。[AC-04]
+- [x] T-07 / merge（T-06 通过）合入审定版本并按 SD-FLOW-01 落实已交范围。[AC-05]
+- [x] T-08 / merge（T-07）更新规划记录，折入验收摘要，对账自有材料并完成工作树安全检查后归档。[AC-05]
 
 拟用 `D:/autostack/.wt/forge-006/auto-forge` 和 `codex/plan-forge-006-dev`。开工时登记任务和 `D:/autostack/plan-artifacts/plan-006/auto-forge/`，仅清理已确认自有输出。未建树。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-006 r1 · outcome: pass（规划静态检查，未执行产品验证）。基线为 V2 交互 §1–5 与架构 §6。next: work，实施启动且前序交付后执行 T-01。
+2026-12-13 · stage: review/merge · PLAN-006 r2 · outcome: pass。实证完成 `crates/forge-app/src/progressive.rs`、`apps/forge/src/front/app.at` 引导动作与 `plan006_progressive` 4/4（含 `RealHttpProvider` `doubao-seed-evolving` 主旅程 + AV 运行时验证）、workspace 25/25 测试、clippy（`-D warnings`）与 fmt 检查；已沉淀 `docs/specs/progressive-creation.md` 并归档至 `docs/plans/archive/006-progressive-creation.md`。
 
 ## 10. 待澄清事项
 

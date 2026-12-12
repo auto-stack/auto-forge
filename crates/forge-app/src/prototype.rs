@@ -47,10 +47,10 @@ impl PrototypeKind {
             PrototypeKind::Game2D | PrototypeKind::Game3D => Some(CreationSlotRef {
                 owner_key: SourceKey::new(
                     project_id,
-                    "front.app",
+                    "app",
                     "App",
                     vec![],
-                    vec!["EnterGame".into()],
+                    vec!["on".into(), "EnterGame".into()],
                 ),
                 action: "EnterGame".into(),
                 target_kind: self.as_str().into(),
