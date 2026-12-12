@@ -9,7 +9,7 @@
 | [003](003-app-and-game-av-creation-journeys.md) | AutoForge App与游戏AV创作闭环 | r2 | drafting 0/8 |
 | [004](004-ac-and-a2r-product-output-integration.md) | AutoForge AC与A2R产物接入 | r2 | drafting 0/10 |
 | [005](archive/005-prompt-to-prototype.md) | AutoForge Prompt-to-Prototype · 三类入口与首个可交互原型 | r2 | completed 8/8 (archived) |
-| [006](006-progressive-creation.md) | AutoForge Progressive Creation · 使用中创作与项目记忆 | r1 | drafting 0/8 |
+| [006](archive/006-progressive-creation.md) | AutoForge Progressive Creation · 使用中创作与项目记忆 | r2 | completed 8/8 (archived) |
 | [007](007-age-3d-interactive-creation.md) | AutoForge AGE 3D Interactive Creation · 首场景与实例编辑 | r1 | drafting 0/8 |
 | [008](008-live-editing-and-state-preservation.md) | AutoForge Live Editing · 兼容更新、状态保留与回退 | r1 | drafting 0/8 |
 

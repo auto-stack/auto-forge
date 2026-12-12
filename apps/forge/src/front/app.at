@@ -10,6 +10,10 @@ widget App {
         SubmitPrototype
         CancelPrototype
         OpenRecent
+        TriggerSlot
+        AnswerSlot
+        DeferSlot
+        ClearMemory
         ModeCreate
         ModeEdit
         ModePlay
@@ -53,6 +57,10 @@ widget App {
                 button "Cancel" { onclick: .CancelPrototype }
                 text `Recent (${.recent_count}): ${.last_recent}`
                 button "Open Recent" { onclick: .OpenRecent }
+                button "Trigger Slot" { onclick: .TriggerSlot }
+                button "Answer Slot" { onclick: .AnswerSlot }
+                button "Defer Slot" { onclick: .DeferSlot }
+                button "Clear Memory" { onclick: .ClearMemory }
             }
             row {
                 text "AutoForge V2"
@@ -107,6 +115,20 @@ widget App {
         }
         .OpenRecent -> {
             .status_text = "Opening recent project"
+        }
+        .TriggerSlot -> {
+            .status_text = "Guidance slot check"
+        }
+        .AnswerSlot -> {
+            .pending_preview = true
+            .status_text = "Slot proposal ready"
+        }
+        .DeferSlot -> {
+            .pending_preview = false
+            .status_text = "Slot deferred"
+        }
+        .ClearMemory -> {
+            .status_text = "Project memory cleared"
         }
         .ModeCreate -> {
             .mode = "Create"

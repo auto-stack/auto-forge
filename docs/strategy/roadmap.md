@@ -11,7 +11,7 @@
 | [001](../plans/archive/001-age-project-and-visual-edit-session.md) 产品内编辑 | M2A-08、980 所用 AV 控件与 981 源、Schema、事件和预览端口 | 真实运行中选择 UI / 2D 对象，三模式互斥，手动编辑保存、撤销与重开（已交付 AV） |
 | [002](../plans/archive/002-agent-proposals-preview-and-observed-apply.md) 上下文 Agent | 001、可用模型配置 | 指向正确实例，澄清范围、生成、验证、纠错，真实模型 AddTwo 及取消恢复（已交付 AV） |
 | [005](../plans/archive/005-prompt-to-prototype.md) 首个原型 | 002 | 从空工程输入想法，三类入口交付可操作 App 或游戏首页，测量首次交互（已交付 AV） |
-| [006](../plans/006-progressive-creation.md) 渐进创作 | 005 | 待创作入口提问、试用、绑定、重开与撤销，记忆按工程隔离 |
+| [006](../plans/archive/006-progressive-creation.md) 渐进创作 | 005 | 待创作入口提问、试用、绑定、重开与撤销，记忆按工程隔离（已交付 AV） |
 | [003](../plans/003-app-and-game-av-creation-journeys.md) App / 2D | 006、UI058 与 AG023 所用 AV 能力 | 从零创建笔记 App 和村庄游戏，验证真实任务及旧回归，交源包与 FORGE-AV-CREATOR/1 |
 | [007](../plans/007-age-3d-interactive-creation.md) 3D 创作 | 006、AGE 3D AV 场景、拾取及实例映射 | 从首页创建首场景、移动、选择、语言修改、重开，独立记录 3D AV 范围 |
 | [008](../plans/008-live-editing-and-state-preservation.md) 状态保留 | 001、所用运行态读写和资源生命周期接口 | 兼容更新保持业务状态，不兼容更新可拒绝或重启，失败回退可验证 |

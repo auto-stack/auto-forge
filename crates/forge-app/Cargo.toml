@@ -25,3 +25,7 @@ path = "tests/plan001_app.rs"
 [[test]]
 name = "plan005_prototype"
 path = "tests/plan005_prototype.rs"
+
+[[test]]
+name = "plan006_progressive"
+path = "tests/plan006_progressive.rs"
