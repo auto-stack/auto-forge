@@ -359,6 +359,10 @@ impl ForgeAppSession {
         Ok(outcome)
     }
 
+    pub fn restart_live_session_public(&mut self) -> Result<(), ForgeAppError> {
+        self.restart_live_session()
+    }
+
     fn restart_live_session(&mut self) -> Result<(), ForgeAppError> {
         self.live.close();
         self.live = PreviewSession::start(

@@ -1,0 +1,23 @@
+[package]
+name = "forge-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AutoForge V2 context-aware agent protocol, policy gate, real HTTP/streaming provider, and observed apply runner"
+
+[dependencies]
+forge-project = { path = "../forge-project" }
+forge-runtime = { path = "../forge-runtime" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+ureq = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[test]]
+name = "plan002_agent"
+path = "tests/plan002_agent.rs"

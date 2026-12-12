@@ -2,6 +2,7 @@
 //! dispatch, inspector state, and isolated preview -> accept -> persist
 //! workflow.
 
+pub mod agent;
 pub mod mode;
 pub mod session;
 
