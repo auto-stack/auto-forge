@@ -9,7 +9,9 @@ description = "AutoForge V2 ACE/AGE language port, isolated AV preview session, 
 forge-project = { path = "../forge-project" }
 ace-core = { path = "../../../auto-lang/crates/core" }
 ace-av = { path = "../../../auto-lang/crates/av" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }
 age-ace-session = { path = "../../../auto-ui/crates/age-ace-session" }
+autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

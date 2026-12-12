@@ -3,10 +3,16 @@
 //! workflow.
 
 pub mod agent;
+pub mod journey;
 pub mod mode;
 pub mod progressive;
 pub mod prototype;
 pub mod session;
+
+pub use journey::{
+    notes_favorites_starter_template, BackendAcceptanceStatus, JourneyEvidenceEntry,
+    ProductAcceptanceReceipt, PRODUCT_ACCEPTANCE_RECEIPT_FORMAT,
+};
 
 pub use mode::{
     AppDispatcher, CreationSlotEvent, DispatchAction, InteractionMode, PointerReceiver,

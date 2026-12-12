@@ -1,0 +1,198 @@
+{
+  "schema": "ag-examples.topdown-2d.atlas/1",
+  "file": "assets/atlas.png",
+  "width": 128,
+  "height": 64,
+  "tile_size": 32,
+  "sha256": "ee5ce431c8c0dd8e2c4eeeb6ab42b63701b95f37fce8771d3c0f6d1026771c50",
+  "byte_length": 731,
+  "license": "MIT",
+  "license_file": "assets/LICENSE.txt",
+  "generator": "tools/make_atlas.py",
+  "frames": [
+    {
+      "name": "idle_south",
+      "facing": 0,
+      "state": "idle",
+      "col": 0,
+      "row": 0,
+      "x": 0,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        48,
+        128,
+        224,
+        255
+      ],
+      "accent_rgba": [
+        240,
+        240,
+        255,
+        255
+      ]
+    },
+    {
+      "name": "idle_east",
+      "facing": 1,
+      "state": "idle",
+      "col": 1,
+      "row": 0,
+      "x": 32,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        48,
+        192,
+        112,
+        255
+      ],
+      "accent_rgba": [
+        240,
+        255,
+        240,
+        255
+      ]
+    },
+    {
+      "name": "idle_north",
+      "facing": 2,
+      "state": "idle",
+      "col": 2,
+      "row": 0,
+      "x": 64,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        224,
+        160,
+        48,
+        255
+      ],
+      "accent_rgba": [
+        255,
+        248,
+        220,
+        255
+      ]
+    },
+    {
+      "name": "idle_west",
+      "facing": 3,
+      "state": "idle",
+      "col": 3,
+      "row": 0,
+      "x": 96,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        192,
+        80,
+        208,
+        255
+      ],
+      "accent_rgba": [
+        255,
+        232,
+        255,
+        255
+      ]
+    },
+    {
+      "name": "walk_south",
+      "facing": 0,
+      "state": "walk",
+      "col": 0,
+      "row": 1,
+      "x": 0,
+      "y": 32,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        32,
+        88,
+        248,
+        255
+      ],
+      "accent_rgba": [
+        255,
+        224,
+        64,
+        255
+      ]
+    },
+    {
+      "name": "walk_east",
+      "facing": 1,
+      "state": "walk",
+      "col": 1,
+      "row": 1,
+      "x": 32,
+      "y": 32,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        24,
+        224,
+        72,
+        255
+      ],
+      "accent_rgba": [
+        255,
+        224,
+        64,
+        255
+      ]
+    },
+    {
+      "name": "walk_north",
+      "facing": 2,
+      "state": "walk",
+      "col": 2,
+      "row": 1,
+      "x": 64,
+      "y": 32,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        248,
+        112,
+        32,
+        255
+      ],
+      "accent_rgba": [
+        255,
+        224,
+        64,
+        255
+      ]
+    },
+    {
+      "name": "walk_west",
+      "facing": 3,
+      "state": "walk",
+      "col": 3,
+      "row": 1,
+      "x": 96,
+      "y": 32,
+      "w": 32,
+      "h": 32,
+      "body_rgba": [
+        232,
+        48,
+        160,
+        255
+      ],
+      "accent_rgba": [
+        255,
+        224,
+        64,
+        255
+      ]
+    }
+  ]
+}

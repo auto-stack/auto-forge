@@ -468,8 +468,12 @@ impl PrototypeCoordinator {
                 Vec::new(),
             );
 
-            let prompt_for_model =
-                build_prototype_model_prompt(req.kind, &project_id, &req.prompt_draft);
+            let prompt_for_model = build_prototype_model_prompt(
+                req.kind,
+                &req.template_id,
+                &project_id,
+                &req.prompt_draft,
+            );
             let prov_start = Instant::now();
             let mut events = Vec::new();
             let reply = provider.propose(&req_id, &ctx, &prompt_for_model, cancel, &mut |evt| {
@@ -1013,15 +1017,23 @@ fn observe_raw_template(
 
 fn build_prototype_model_prompt(
     kind: PrototypeKind,
+    template_id: &str,
     project_id: &str,
     user_prompt: &str,
 ) -> String {
     match kind {
-        PrototypeKind::App => format!(
+        PrototypeKind::App if template_id == "app-notes-mit" => format!(
             "Customize the MIT starter app template `src/front/app.at` for project `{project_id}` according to the user request: \"{user_prompt}\".\n\
             Requirements:\n\
             1. Keep `widget App`, `msg {{ AddNote, EditNote, CycleTheme }}`, `model` fields (`title`, `theme`, `note_draft`, `saved_note`, `note_count`, `status_text`), and the interactive buttons (`Add Note`, `Edit Note`, `Theme`).\n\
             2. Change `var title str` and `var theme str` (and visible `text` headings) so they clearly match \"{user_prompt}\".\n\
+            3. Keep valid Auto syntax (`var name type = value`, `.field` reads/writes, `text `...${{.field}}``)."
+        ),
+        PrototypeKind::App => format!(
+            "Customize the MIT starter app template `src/front/app.at` for project `{project_id}` according to the user request: \"{user_prompt}\".\n\
+            Requirements:\n\
+            1. Keep `widget App` and preserve ALL existing `msg` variants, buttons, `var filter_bound bool = false` / `pending 006` placeholders, and `on` handlers from the starter template.\n\
+            2. Change `var title str` and `var theme str` so they match \"{user_prompt}\".\n\
             3. Keep valid Auto syntax (`var name type = value`, `.field` reads/writes, `text `...${{.field}}``)."
         ),
         PrototypeKind::Game2D => format!(

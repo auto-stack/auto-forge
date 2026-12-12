@@ -9,6 +9,7 @@ pub mod auth;
 pub mod journal;
 pub mod model;
 pub mod source_map;
+pub mod source_package;
 pub mod store;
 
 pub use auth::{check_path_within_root, normalize_rel_path, ProjectRoots};
@@ -18,4 +19,9 @@ pub use model::{
     ProjectRevision, SourceKey, SourceSpan,
 };
 pub use source_map::{plan_changeset_from_intent, SourceEntry, SourceEntryKind, SourceIndex};
+pub use source_package::{
+    export_source_package, import_source_package, verify_source_package, AssetPackageEntry,
+    SourcePackageError, SourcePackageManifest, MANIFEST_FILENAME, SOURCE_PACKAGE_FORMAT,
+    SUPPORTED_SDK_VERSION,
+};
 pub use store::{ForgeProject, UndoOutcome};

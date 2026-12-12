@@ -5,6 +5,7 @@
 pub mod language;
 pub mod preview;
 pub mod selection;
+pub mod topdown;
 
 pub use language::{
     LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedProject, VerifiedSceneShape,
@@ -17,3 +18,4 @@ pub use preview::{
 pub use selection::{
     pick_at, validate_selection, HitElement, HitLayer, Selection, ViewportTransform,
 };
+pub use topdown::{TopdownAvSession, TopdownTickResult};
