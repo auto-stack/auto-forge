@@ -1,0 +1,29 @@
+[package]
+name = "forge-outputs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AutoForge V2 AC and A2R cold product output builder, pre-export gate, runner, and three-backend receipt verification"
+
+[dependencies]
+forge-project = { path = "../forge-project" }
+forge-runtime = { path = "../forge-runtime" }
+ace-core = { path = "../../../auto-lang/crates/core" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }
+ace-native = { path = "../../../auto-lang/crates/native" }
+ace-a2x-rust = { path = "../../../auto-lang/crates/a2x-rust" }
+autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
+libloading = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[test]]
+name = "plan004_output"
+path = "tests/plan004_output.rs"

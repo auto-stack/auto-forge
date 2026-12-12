@@ -15,7 +15,7 @@
 | [003](../plans/archive/003-app-and-game-av-creation-journeys.md) App / 2D | 006、UI058 与 AG023 所用 AV 能力 | 从零创建笔记 App 和村庄游戏，验证真实任务及旧回归，交源包与 FORGE-AV-CREATOR/1（已交付 AV） |
 | [007](../plans/007-age-3d-interactive-creation.md) 3D 创作 | 006、AGE 3D AV 场景、拾取及实例映射 | 从首页创建首场景、移动、选择、语言修改、重开，独立记录 3D AV 范围 |
 | [008](../plans/008-live-editing-and-state-preservation.md) 状态保留 | 001、所用运行态读写和资源生命周期接口 | 兼容更新保持业务状态，不兼容更新可拒绝或重启，失败回退可验证 |
-| [004](../plans/004-ac-and-a2r-product-output-integration.md) 产品输出 | 003、978 和对应 G2 域接口。AC 用 UI-W2，A2R 另需 AC 已交与 UI-W3 | App / 2D 生成工程和原回归在无创作环境下实际运行，分别验 AC 与 A2R |
+| [004](../plans/archive/004-ac-and-a2r-product-output-integration.md) 产品输出 | 003、978 和对应 G2 域接口。AC 用 UI-W2，A2R 另需 AC 已交与 UI-W3 | App / 2D 生成工程和原回归在无创作环境下实际运行，分别验 AC 与 A2R（已交付 AC + A2R，Windows x86_64） |
 
 ## 范围和并行约束
 

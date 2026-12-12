@@ -1,0 +1,20 @@
+//! AutoForge V2 AC and A2R cold product outputs: pre-export gate, native
+//! `ac.mod/1` & `a2r.mod/1` compilation, atomic last-good preservation, cold
+//! runners without AutoVM/Forge/network, and staged three-backend receipts.
+
+pub mod a2r;
+pub mod ac;
+pub mod gate;
+pub mod receipt;
+pub mod request;
+
+pub use a2r::{build_a2r_output, A2rTopdownRunner, A2rWidgetRunner};
+pub use ac::{build_ac_output, AcTopdownRunner, AcWidgetRunner};
+pub use gate::{
+    assert_clean_output_tree, scan_unbound_creation_slot, GateError, UnboundSlotDiagnostic,
+};
+pub use receipt::{
+    AcOutputReceipt, BackendRunRecord, PhaseStatus, ThreeBackendReceipt, AC_PHASE_RECEIPT_FORMAT,
+    THREE_BACKEND_RECEIPT_FORMAT,
+};
+pub use request::{OutputBackend, OutputError, OutputManifest, OutputRequest, ProductShape};
