@@ -23,3 +23,7 @@ thiserror = { workspace = true }
 [[test]]
 name = "plan001_runtime"
 path = "tests/plan001_runtime.rs"
+
+[[test]]
+name = "plan008_live"
+path = "tests/plan008_live.rs"

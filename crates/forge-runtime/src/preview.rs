@@ -127,6 +127,19 @@ impl OwnerRegistry {
             total_stops: guard.total_stops,
         }
     }
+
+    pub(crate) fn register_external_session(&self, id: u64) {
+        let mut guard = self.inner.lock().unwrap();
+        guard.active_sessions.insert(id);
+        guard.total_runs += 1;
+    }
+
+    pub(crate) fn unregister_external_session(&self, id: u64) {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.active_sessions.remove(&id) {
+            guard.total_stops += 1;
+        }
+    }
 }
 
 enum RuntimeBackend {

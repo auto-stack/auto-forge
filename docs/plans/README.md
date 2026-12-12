@@ -11,6 +11,6 @@
 | [005](archive/005-prompt-to-prototype.md) | AutoForge Prompt-to-Prototype · 三类入口与首个可交互原型 | r2 | completed 8/8 (archived) |
 | [006](archive/006-progressive-creation.md) | AutoForge Progressive Creation · 使用中创作与项目记忆 | r2 | completed 8/8 (archived) |
 | [007](archive/007-age-3d-interactive-creation.md) | AutoForge AGE 3D Interactive Creation · 首场景与实例编辑 | r1 | completed 8/8 (archived) |
-| [008](008-live-editing-and-state-preservation.md) | AutoForge Live Editing · 兼容更新、状态保留与回退 | r1 | drafting 0/8 |
+| [008](archive/008-live-editing-and-state-preservation.md) | AutoForge Live Editing · 兼容更新、状态保留与回退 | r1 | completed 8/8 (archived) |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。
