@@ -2451,9 +2451,11 @@ name = "forge-app"
 version = "0.1.0"
 dependencies = [
  "ace-av",
+ "agp",
  "forge-agent",
  "forge-project",
  "forge-runtime",
+ "glam 0.34.3",
  "serde",
  "serde_json",
  "sha2",
@@ -2501,8 +2503,10 @@ dependencies = [
  "ace-av-core",
  "ace-core",
  "age-ace-session",
+ "agp",
  "autographics-auto-driver",
  "forge-project",
+ "glam 0.34.3",
  "serde",
  "serde_json",
  "sha2",

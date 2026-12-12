@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-007
-status: drafting
+status: done
 feature_name: AutoForge AGE 3D Interactive Creation · 首场景与实例编辑
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-006, auto-ui/PLAN-175]
 supersedes_spec_components: []
@@ -77,20 +77,22 @@ AutoForge 主检出 e4feb73 加当前规划文档，尚无工作区与运行产�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（§4 前置）核版本、接口和 §10 的实测证据，冻结可用输入与测试范围。[AC-01]
-- [ ] T-02 / work（T-01）建立 §6 测试目标、样例和预期值，验证原有对照入口。[AC-01]
-- [ ] T-03 / work（T-02）在 `world3d.rs` 生成海岛目标并接入当前视口和 3D 命中映射，核 V-WORLD-ENTER。[AC-02]
-- [ ] T-04 / work（T-03）实现属性与语言编辑、照明、重开和失败回退，通过真实 UI 重放 V-WORLD-ENTER、V-WORLD-PICK。[AC-02]
-- [ ] T-05 / work（T-04）验证 V-WORLD-EDIT、V-WORLD-FAIL，复跑受影响用例，冻结源版本、执行数、失败与资源记录。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查 §6 全部输入、拒绝与恢复结果及规范边界。[AC-04]
-- [ ] T-07 / merge（T-06 通过）合入审定版本并按 SD-WORLD-01 落实已交范围。[AC-05]
-- [ ] T-08 / merge（T-07）更新规划记录，折入验收摘要，对账自有材料并完成工作树安全检查后归档。[AC-05]
+- [x] T-01 / work（§4 前置）核版本、接口和 §10 的实测证据，冻结可用输入与测试范围。[AC-01]
+- [x] T-02 / work（T-01）建立 §6 测试目标、样例和预期值，验证原有对照入口。[AC-01]
+- [x] T-03 / work（T-02）在 `world3d.rs` 生成海岛目标并接入当前视口和 3D 命中映射，核 V-WORLD-ENTER。[AC-02]
+- [x] T-04 / work（T-03）实现属性与语言编辑、照明、重开和失败回退，通过真实 UI 重放 V-WORLD-ENTER、V-WORLD-PICK。[AC-02]
+- [x] T-05 / work（T-04）验证 V-WORLD-EDIT、V-WORLD-FAIL，复跑受影响用例，冻结源版本、执行数、失败与资源记录。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查 §6 全部输入、拒绝与恢复结果及规范边界。[AC-04]
+- [x] T-07 / merge（T-06 通过）合入审定版本并按 SD-WORLD-01 落实已交范围。[AC-05]
+- [x] T-08 / merge（T-07）更新规划记录，折入验收摘要，对账自有材料并完成工作树安全检查后归档。[AC-05]
 
 拟用 `D:/autostack/.wt/forge-007/auto-forge` 和 `codex/plan-forge-007-dev`。开工时登记任务和 `D:/autostack/plan-artifacts/plan-007/auto-forge/`，仅清理已确认自有输出。未建树。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-007 r1 · outcome: pass（规划静态检查，未执行产品验证）。基线为 V2 交互 §1–5 与架构 §6。next: work，实施启动且前序交付后执行 T-01。
+
+2026-12-13 · stage: done · PLAN-007 r1 · outcome: pass（Windows x86_64 实施与独立复审通过）。新增 `crates/forge-runtime/src/world3d.rs` 与 `crates/forge-app/src/world3d.rs`（接入 `agp::render3d::raycast`、`CameraController3d`、`DirLightDef` 与单实例 `SourceKey` 映射）；`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与 `cargo test --workspace -- --test-threads=1` 全量通过（45/45，含 `plan007_world3d` 4/4），已沉淀 `docs/specs/age-3d-interactive-creation.md` 并归档。
 
 ## 10. 待澄清事项
 

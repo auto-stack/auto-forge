@@ -6,6 +6,7 @@ pub mod language;
 pub mod preview;
 pub mod selection;
 pub mod topdown;
+pub mod world3d;
 
 pub use language::{
     LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedProject, VerifiedSceneShape,

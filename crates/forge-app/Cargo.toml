@@ -10,6 +10,8 @@ forge-project = { path = "../forge-project" }
 forge-runtime = { path = "../forge-runtime" }
 forge-agent = { path = "../forge-agent" }
 ace-av = { path = "../../../auto-lang/crates/av" }
+agp = { path = "../../../auto-ui/crates/autographics-prototype" }
+glam = "0.34"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -33,3 +35,7 @@ path = "tests/plan006_progressive.rs"
 [[test]]
 name = "plan003_journey"
 path = "tests/plan003_journey.rs"
+
+[[test]]
+name = "plan007_world3d"
+path = "tests/plan007_world3d.rs"
