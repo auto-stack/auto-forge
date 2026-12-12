@@ -1,0 +1,21 @@
+[package]
+name = "forge-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AutoForge V2 ACE/AGE language port, isolated AV preview session, software/surface observation, and viewport selection"
+
+[dependencies]
+forge-project = { path = "../forge-project" }
+ace-core = { path = "../../../auto-lang/crates/core" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+age-ace-session = { path = "../../../auto-ui/crates/age-ace-session" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+
+[[test]]
+name = "plan001_runtime"
+path = "tests/plan001_runtime.rs"

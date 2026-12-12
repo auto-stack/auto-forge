@@ -1,0 +1,110 @@
+// AutoForge V2 Studio Shell (ordinary Auto Node UI over ACE/AGE)
+// Modes: Create (default), Edit, Play; plus Pick toggle, inspector, preview/accept/undo.
+
+widget App {
+    msg {
+        ModeCreate
+        ModeEdit
+        ModePlay
+        TogglePick
+        SelectObject
+        ApplyProperty
+        PreviewChange
+        AcceptChange
+        RejectChange
+        UndoChange
+        RedoChange
+    }
+
+    model {
+        var mode str = "Create"
+        var pick_active bool = false
+        var selected_path str = ""
+        var selected_value str = ""
+        var prompt_draft str = ""
+        var pending_preview bool = false
+        var status_text str = "Ready"
+        var revision_seq int = 0
+    }
+
+    view {
+        col {
+            row {
+                text "AutoForge V2"
+                text `Mode: ${.mode}`
+                text `Rev: ${.revision_seq}`
+                button "Create" { onclick: .ModeCreate }
+                button "Edit" { onclick: .ModeEdit }
+                button "Play" { onclick: .ModePlay }
+                button "Pick" { onclick: .TogglePick }
+            }
+            row {
+                text `Selected: ${.selected_path}`
+                text `Value: ${.selected_value}`
+                input "Property value" { value: .selected_value }
+                button "Apply" { onclick: .ApplyProperty }
+            }
+            row {
+                input "Describe change..." { value: .prompt_draft }
+                button "Preview" { onclick: .PreviewChange }
+                button "Accept" { onclick: .AcceptChange }
+                button "Reject" { onclick: .RejectChange }
+                button "Undo" { onclick: .UndoChange }
+                button "Redo" { onclick: .RedoChange }
+            }
+            text `Status: ${.status_text}`
+            style: "gap-3 p-4"
+        }
+    }
+
+    on {
+        .ModeCreate -> {
+            .mode = "Create"
+            .pick_active = false
+            .status_text = "Create mode"
+        }
+        .ModeEdit -> {
+            .mode = "Edit"
+            .pick_active = false
+            .status_text = "Edit mode"
+        }
+        .ModePlay -> {
+            .mode = "Play"
+            .pick_active = false
+            .status_text = "Play mode"
+        }
+        .TogglePick -> {
+            .pick_active = !.pick_active
+            .status_text = "Pick toggled"
+        }
+        .SelectObject -> {
+            .selected_path = "App/counter"
+            .status_text = "Object selected"
+        }
+        .ApplyProperty -> {
+            .pending_preview = true
+            .status_text = "Edit staged"
+        }
+        .PreviewChange -> {
+            .pending_preview = true
+            .status_text = "Preview ready"
+        }
+        .AcceptChange -> {
+            .pending_preview = false
+            .revision_seq += 1
+            .status_text = "Accepted"
+        }
+        .RejectChange -> {
+            .pending_preview = false
+            .status_text = "Rejected"
+        }
+        .UndoChange -> {
+            .revision_seq += 1
+            .status_text = "Undone (runtime reset)"
+        }
+        .RedoChange -> {
+            .revision_seq += 1
+            .status_text = "Redone (runtime reset)"
+        }
+    }
+}

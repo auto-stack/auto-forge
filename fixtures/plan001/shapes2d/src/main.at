@@ -1,0 +1,34 @@
+// PLAN-001 2D main scene (multi-instance Disc + shape2d elements)
+// Author note: untouched comments must remain intact across edits.
+use resources: red_alpha, blue_alpha, green_alpha, yellow_opaque
+use shapes: Disc
+
+node Main {
+    view-2d {
+        Disc red_disc {
+            x: -20.0
+            y: 10.0
+            diameter: 30.0
+            tint: resources.red_alpha
+        }
+        shape2d blue_quad {
+            kind: quad
+            position: (0.0, 0.0)
+            size: (30.0, 30.0)
+            material: resources.blue_alpha
+        }
+        Disc green_disc {
+            x: 25.0
+            y: -15.0
+            diameter: 24.0
+            tint: resources.green_alpha
+        }
+        shape2d yellow_quad {
+            kind: quad
+            position: (-45.0, -25.0)
+            size: (12.0, 12.0)
+            material: resources.yellow_opaque
+            visible: false
+        }
+    }
+}

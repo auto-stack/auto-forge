@@ -1,0 +1,11 @@
+// PLAN-001 2D reusable Disc component (two instances share this declaration)
+node Disc(x: float, y: float, diameter: float, tint: Material2D) {
+    view-2d {
+        shape2d disc {
+            kind: circle
+            position: (x, y)
+            size: (diameter, diameter)
+            material: tint
+        }
+    }
+}

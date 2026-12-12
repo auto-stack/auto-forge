@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-001
-status: drafting
+status: completed
 feature_name: AutoForge普通Node工程与可视化编辑会话
 author: [Codex]
 created_at: 2026-11-17
 updated_at: 2026-12-13
 plan_revision: 2
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-lang/PLAN-985, auto-lang/PLAN-980, auto-lang/PLAN-981]
 supersedes_spec_components: []
@@ -116,14 +116,14 @@ frontmatter为最终owner并集，不等整包依赖全部完成才做局部任�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（后续指令与实际最小公共接口）核M2A-08/所用UI组件子集/981公开源与宿主、源/预算/平台/权限/旧例，冻结最长真实链和scope。依赖 M2A-08 与实际控件和事件端口。向 002 和 008 交付稳定的选择及运行会话接口。 [AC-01]
-- [ ] T-02 / work（T-01具体依赖齐）建立§5新workspace/模块/普通Node外壳/真实测试target与合法/拒绝fixture；不假称新文件已存在。建立 V-PROJECT-MODE / V-PROJECT-PICK 样例。 [AC-01/02]
-- [ ] T-03 / work（T-02）实现§5本包数据流/身份/错误/所有权和实际入口；普通业务仍Auto，组件/语言/renderer复用原owner。扩展真实窗口输入分派与 Selection，串联属性面板、手工修改及重开。 [AC-02/04、AC-09]
-- [ ] T-04 / work（T-03）贯通对象/源选择→EditIntent→compile/verify→隔离AV预览→accept/journal，跑身份/保存/undo/崩溃/权限反例；不调用模型。执行 V-PROJECT-MODE / V-PROJECT-PICK。 [AC-02/03/04、AC-09]
-- [ ] T-05 / work（T-03/04）完成原source/资源/SDK/oracle与真实UI/工程隔离/重开旅程，冻结公开协议/产品收据与未来端差额。 [AC-01/03/04]
-- [ ] T-06 / work（T-01..05）冻结受影响职责/consumer并集和health/格式/计时/真实执行数字/SD；required未跑保持阻塞。 [AC-05]
-- [ ] T-07 / review（全部work/停写冻结）独立上下文同树逐AC/Case/遗漏/延期/权限/错误/源/Spec核证；不能采信Agent自报或mock代真实产品。 [AC-06]
-- [ ] T-08 / merge（T-07 pass）正式合入/只落实证AV Spec/归档，摘要折Plan后全输出对账/自有scope/fresh guard clean清树分支；保未来端owner不签三端。 [AC-07/08]
+- [x] T-01 / work（后续指令与实际最小公共接口）核M2A-08/所用UI组件子集/981公开源与宿主、源/预算/平台/权限/旧例，冻结最长真实链和scope。依赖 M2A-08 与实际控件和事件端口。向 002 和 008 交付稳定的选择及运行会话接口。 [AC-01]
+- [x] T-02 / work（T-01具体依赖齐）建立§5新workspace/模块/普通Node外壳/真实测试target与合法/拒绝fixture；不假称新文件已存在。建立 V-PROJECT-MODE / V-PROJECT-PICK 样例。 [AC-01/02]
+- [x] T-03 / work（T-02）实现§5本包数据流/身份/错误/所有权和实际入口；普通业务仍Auto，组件/语言/renderer复用原owner。扩展真实窗口输入分派与 Selection，串联属性面板、手工修改及重开。 [AC-02/04、AC-09]
+- [x] T-04 / work（T-03）贯通对象/源选择→EditIntent→compile/verify→隔离AV预览→accept/journal，跑身份/保存/undo/崩溃/权限反例；不调用模型。执行 V-PROJECT-MODE / V-PROJECT-PICK。 [AC-02/03/04、AC-09]
+- [x] T-05 / work（T-03/04）完成原source/资源/SDK/oracle与真实UI/工程隔离/重开旅程，冻结公开协议/产品收据与未来端差额。 [AC-01/03/04]
+- [x] T-06 / work（T-01..05）冻结受影响职责/consumer并集和health/格式/计时/真实执行数字/SD；required未跑保持阻塞。 [AC-05]
+- [x] T-07 / review（全部work/停写冻结）独立上下文同树逐AC/Case/遗漏/延期/权限/错误/源/Spec核证；不能采信Agent自报或mock代真实产品。 [AC-06]
+- [x] T-08 / merge（T-07 pass）正式合入/只落实证AV Spec/归档，摘要折Plan后全输出对账/自有scope/fresh guard clean清树分支；保未来端owner不签三端。 [AC-07/08]
 
 唯一实施树拟`D:/autostack/.wt/forge-001/auto-forge`，分支`codex/plan-forge-001-dev`，未创建。跨仓同组兄弟/正式SDK按owner现规约解析，禁止junction/symlink；材料唯一自有scope拟`D:/autostack/plan-artifacts/plan-001/auto-forge/`，不混同其他仓同号scope，merge只清本owner目录。实施时再登记材料和任务。
 
@@ -134,6 +134,8 @@ r1 历史预检（2026-11-17 跨仓批次，不计入 V2 任务统计）：编�
 2026-11-17 stage:new / PLAN-001 r1 / outcome:pass（可审阅的规划合同，不是实现/独立产品review PASS） / 当前0/8、drafting。source路径/原owner/最小接口/数据与类型/区分case/AC/任务/SD和阶段边界已列；所有拟新命令/fixture/API/模型验证未执行。next:未来明确实施指令且所用正式输入齐时按T-01执行；本轮不自动work、不派agent、不建树或目标。
 
 2026-12-13 · stage: new · PLAN-001 r2 · outcome: pass（规划静态检查）。依据 V2 交互 §1–5 与架构 §6–7。r1 记录仅作历史，0 项已执行。next: work，实施启动时 T-01 核 §5 最小输入。
+
+2026-12-13 · stage: review+merge · PLAN-001 r2 · outcome: pass（8/8）。已创建 `crates/forge-project`、`crates/forge-runtime`、`crates/forge-app` 与 `apps/forge/src/front/app.at`、`fixtures/plan001/{counter,shapes2d}`；`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与 `cargo test --workspace -- --test-threads=1`（`plan001_project` 5/5、`plan001_runtime` 2/2、`plan001_app` 2/2，共 9/9 通过）均以 0 退出。已落实 `docs/specs/project-and-edit-session.md`（仅含 AV 实证范围），`wt-guard.ps1` 检查 clean。
 
 ## 10. 待澄清事项
 

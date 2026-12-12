@@ -1,0 +1,19 @@
+//! AutoForge V2 runtime host: ACE/AGE LanguagePort, isolated AV
+//! PreviewSession, deterministic AV-driven observation/frame oracle, and
+//! viewport-aware Selection & hit-testing.
+
+pub mod language;
+pub mod preview;
+pub mod selection;
+
+pub use language::{
+    LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedProject, VerifiedSceneShape,
+    VerifiedWidgetElement,
+};
+pub use preview::{
+    CreationSlotRef, Observation, OwnerRegistrySnapshot, PreviewGrants, PreviewRequest,
+    PreviewSession, RuntimeError,
+};
+pub use selection::{
+    pick_at, validate_selection, HitElement, HitLayer, Selection, ViewportTransform,
+};
