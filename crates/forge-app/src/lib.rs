@@ -8,6 +8,7 @@ pub mod mode;
 pub mod progressive;
 pub mod prototype;
 pub mod session;
+pub mod world3d;
 
 pub use journey::{
     notes_favorites_starter_template, BackendAcceptanceStatus, JourneyEvidenceEntry,
