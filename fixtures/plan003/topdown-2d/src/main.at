@@ -1,0 +1,212 @@
+// PLAN-023 (AGE M2 topdown-2d): normal Auto entry module consuming UI058/981.
+//
+// Minimum sample (6 scene rows <= 128, 7 model fields <= 8, 32 credits/Tick):
+//   0: ground     (layer: render-only, visible non-blocking floor)
+//   1: scout      (player actor, non-fixed node name `Scout`)
+//   2: wall_east  (solid obstacle; stops +X movement at x = 8.6)
+//   3: wall_north (solid obstacle; stops +Y movement at y = 2.0)
+//   4: lantern_a  (Lantern instance 0, x in [4.0, 5.0], y in [1.5, 2.5])
+//   5: lantern_b  (Lantern instance 1, x in [5.0, 6.0], y in [1.5, 2.5])
+//
+//   Interaction: author-face touch route (auto-lang/PLAN-1193
+//   IF-TOPDOWN-TOUCH-ROUTE, single-callback form). The host schedules
+//   `on RouteTouch` on demand; it re-runs the nearest-Lantern segment from the
+//   current world and sends "Touch" to the instance owning the hit row via
+//   instance.dispatch(row, "Touch"). Each Lantern keeps its own `hits`.
+//
+// Per-Tick shared budget = input.x (1) + input.y (1) + tick.dt (1)
+// + row.world x2 (2) + query2d.sweep (16) + row.place (1)
+// + query2d.segment (8) + render2d.spawn (1) + render2d.frame (1) = 32 credits.
+// RouteTouch is its own callback: row.world x2 (2) + query2d.segment (8)
+// + instance.dispatch (1 on hit) = 11 credits (10 on miss).
+use resources: atlas, idle_south
+use target: Lantern
+
+// Budget / lifecycle negative-control hooks (not called during normal Tick):
+pub fn peek() f32 {
+    return row.world(1, 0)
+}
+
+pub fn sweep_only() i32 {
+    let q Sweep2D = query2d.sweep(1, true, 0.0, 0.0)
+    return q.node
+}
+
+pub fn frame_after_despawn() i32 {
+    let token i32 = render2d.spawn("scout", 5.0, 0.0)
+    let gone i32 = render2d.despawn(token)
+    let framed i32 = render2d.frame(token, "assets/atlas.png", 0, 0)
+    return framed
+}
+
+pub fn load_atlas() i32 {
+    let img Image2D = image2d.png("assets/atlas.png")
+    return img.byte_length
+}
+
+// Negative-axis sweep probes (auto-ui D-04 / V-T5): the mover is parked beside
+// wall_east and swept along -X / -Y through it; both must report the wall (row 2).
+pub fn neg_axis_x() i32 {
+    let moved i32 = row.place(1, 12.0, 0.0)
+    let q Sweep2D = query2d.sweep(1, true, -8.0, 0.0)
+    return q.node
+}
+
+pub fn neg_axis_y() i32 {
+    let moved i32 = row.place(1, 10.0, 6.0)
+    let q Sweep2D = query2d.sweep(1, true, 0.0, -8.0)
+    return q.node
+}
+
+pub fn load_missing() i32 {
+    let img Image2D = image2d.png("assets/missing-atlas.png")
+    return img.byte_length
+}
+
+node Scout {
+    model {
+        last_node i32 = -1
+        vx f32 = 0.0
+        vy f32 = 0.0
+        speed f32 = 8.0
+        facing i32 = 0
+        frame_y i32 = 0
+        touches i32 = 0
+    }
+    msg {
+        RouteTouch
+        BadNonInstance
+        BadOob
+        BadMsg
+    }
+    on RouteTouch {
+        let px f32 = row.world(1, 0)
+        let py f32 = row.world(1, 1)
+        let s Cast2D = query2d.segment(1, true, px, py, px, py + 2.2)
+        if s.node >= 0 {
+            let sent i32 = instance.dispatch(s.node, "Touch")
+            touches = touches + sent
+        }
+    }
+    // Frozen negative controls (host-scheduled only in `controls`): each must be
+    // refused by name — not-an-instance / bad-instance / bad-message.
+    on BadNonInstance {
+        let sent i32 = instance.dispatch(0, "Touch")
+        touches = touches + sent
+    }
+    on BadOob {
+        let sent i32 = instance.dispatch(99, "Touch")
+        touches = touches + sent
+    }
+    on BadMsg {
+        let sent i32 = instance.dispatch(4, "NoSuchMsg")
+        touches = touches + sent
+    }
+    on Life.Tick {
+        let ix f32 = input.x()
+        let iy f32 = input.y()
+        vx = ix
+        vy = iy
+        if ix != 0.0 {
+            if iy != 0.0 {
+                vx = ix * 0.70710677
+                vy = iy * 0.70710677
+            }
+        }
+        let dt f32 = tick.dt()
+        let dx f32 = vx * speed * dt
+        let dy f32 = vy * speed * dt
+        let px f32 = row.world(1, 0)
+        let py f32 = row.world(1, 1)
+        // Single sweep per Tick: stops at first wall contact (no auto-slide).
+        let q Sweep2D = query2d.sweep(1, true, dx, dy)
+        let nx f32 = px + dx * q.t
+        let ny f32 = py + dy * q.t
+        let placed i32 = row.place(1, nx, ny)
+        // Nearest interactive Lantern within 2.2 units upward; equal-distance
+        // at x = 5.0 breaks ties strictly in favour of lower ordinal (4).
+        let s Cast2D = query2d.segment(1, true, nx, ny, nx, ny + 2.2)
+        // Update facing & walk/idle frame after the final query (021 token discipline).
+        // Zero input faces south on every Tick (model state persists on ac/a2r).
+        facing = 0
+        if ix > 0.0 {
+            facing = 1
+        } else {
+            if ix < 0.0 {
+                facing = 3
+            } else {
+                if iy > 0.0 {
+                    facing = 2
+                } else {
+                    if iy < 0.0 {
+                        facing = 0
+                    }
+                }
+            }
+        }
+        frame_y = 0
+        if nx != px {
+            frame_y = 4
+        }
+        if ny != py {
+            frame_y = 4
+        }
+        let frame_ord i32 = facing + frame_y
+        let token i32 = render2d.spawn("scout", nx, ny)
+        let framed i32 = render2d.frame(token, "assets/atlas.png", frame_ord, 0)
+        // Post-segment field writes keep per-field state readers current.
+        vx = nx - px
+        vy = ny - py
+        if ix != 0.0 {
+            if nx == px {
+                last_node = -2
+            } else {
+                last_node = s.node
+            }
+        } else {
+            if iy != 0.0 {
+                if ny == py {
+                    last_node = -2
+                } else {
+                    last_node = s.node
+                }
+            } else {
+                last_node = s.node
+            }
+        }
+    }
+    view-2d {
+        shape2d ground {
+            kind: quad
+            position: (8.0, 0.0)
+            size: (12.0, 8.0)
+            visible: true
+            layer: render-only
+        }
+        shape2d scout {
+            kind: quad
+            position: (5.0, 0.0)
+            size: (0.8, 1.0)
+            image: atlas
+            frame: idle_south
+        }
+        shape2d wall_east {
+            kind: quad
+            position: (10.0, 0.0)
+            size: (2.0, 6.0)
+        }
+        shape2d wall_north {
+            kind: quad
+            position: (7.5, 3.5)
+            size: (2.0, 2.0)
+        }
+        Lantern lantern_a {
+            position: (4.5, 2.0)
+            size: (1.0, 1.0)
+        }
+        Lantern lantern_b {
+            position: (5.5, 2.0)
+            size: (1.0, 1.0)
+        }
+    }
+}

@@ -1,0 +1,23 @@
+// PLAN-023 (AGE M2 topdown-2d): reusable interactive target definition.
+// Non-fixed node name (`Lantern`) instantiated twice in Scout's scene; each
+// instance holds independent local `hits` state and handles `.Touch` itself.
+node Lantern {
+    model {
+        hits int = 0
+    }
+    msg {
+        Touch
+    }
+    on {
+        .Touch -> {
+            .hits += 1
+        }
+    }
+    view-2d {
+        shape2d body {
+            kind: quad
+            size: (1.0, 1.0)
+            visible: true
+        }
+    }
+}

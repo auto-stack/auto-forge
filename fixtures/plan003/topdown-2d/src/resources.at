@@ -1,0 +1,12 @@
+// PLAN-023 (AGE M2 topdown-2d): named sprite atlas & directional frame resources.
+// Self-authored 128x64 PNG generated deterministically by tools/make_atlas.py
+// (MIT license in assets/LICENSE.txt; zero external asset downloads).
+let atlas = image2d.png("assets/atlas.png")
+let idle_south = frame2d.at(atlas, 0, 0, 32, 32)
+let idle_east = frame2d.at(atlas, 32, 0, 32, 32)
+let idle_north = frame2d.at(atlas, 64, 0, 32, 32)
+let idle_west = frame2d.at(atlas, 96, 0, 32, 32)
+let walk_south = frame2d.at(atlas, 0, 32, 32, 32)
+let walk_east = frame2d.at(atlas, 32, 32, 32, 32)
+let walk_north = frame2d.at(atlas, 64, 32, 32, 32)
+let walk_west = frame2d.at(atlas, 96, 32, 32, 32)

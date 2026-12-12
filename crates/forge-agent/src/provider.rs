@@ -255,7 +255,8 @@ CRITICAL Auto Language (.at) syntax rules you MUST follow:
 2. Every message variant referenced in `onclick: .MsgName` or `on { .MsgName -> { ... } }` MUST be declared in `msg { ... }`.
 3. Every model field read or mutated inside `on` or `view` MUST use `.field` syntax (e.g. `.count += 2`, `${.count}`) and be declared in `model { var ... }`.
 4. `kind` must be `"Modify"` or `"Create"`. `new_content` must be the complete updated `.at` source file, preserving existing comments and existing buttons/handlers unless asked to remove them.
-5. Never request external files, network access, or unauthorized tools."#
+5. Never request external files, network access, or unauthorized tools.
+6. Handler conditionals use `if .flag { ... } else { ... }` or `if .count > 0 { ... }` (only scalar `str`, `int`, `bool` fields; do not use `List`, arrays, `&&`, or `||`—use nested `if` statements instead)."#
     }
 
     fn build_user_prompt(ctx: &ContextSnapshot, user_prompt: &str) -> String {
