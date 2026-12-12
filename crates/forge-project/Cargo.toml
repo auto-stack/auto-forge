@@ -1,0 +1,20 @@
+[package]
+name = "forge-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AutoForge V2 ordinary Node project model, source mapping, authorization, and transactional journal persistence"
+
+[dependencies]
+ace-core = { path = "../../../auto-lang/crates/core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[test]]
+name = "plan001_project"
+path = "tests/plan001_project.rs"

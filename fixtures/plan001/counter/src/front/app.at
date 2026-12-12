@@ -1,0 +1,27 @@
+// AutoForge PLAN-001 Counter fixture (ordinary Auto Node UI)
+// Author note: keep this header comment byte-for-byte intact across edits.
+
+widget App {
+    msg { Inc, Dec, Reset }
+
+    model {
+        var count int = 0
+    }
+
+    view {
+        col {
+            text `Counter: ${.count}`
+            row {
+                button "-" { onclick: .Dec }
+                button "Reset" { onclick: .Reset }
+                button "+" { onclick: .Inc }
+            }
+        }
+    }
+
+    on {
+        .Inc -> { .count += 1 }
+        .Dec -> { .count -= 1 }
+        .Reset -> { .count = 0 }
+    }
+}

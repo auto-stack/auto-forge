@@ -4,7 +4,7 @@
 
 | 计划 | 范围 | 修订 | 状态 |
 |---|---|---|---|
-| [001](001-age-project-and-visual-edit-session.md) | AutoForge普通Node工程与可视化编辑会话 | r2 | drafting 0/8 |
+| [001](archive/001-age-project-and-visual-edit-session.md) | AutoForge普通Node工程与可视化编辑会话 | r2 | completed 8/8 (archived) |
 | [002](002-agent-proposals-preview-and-observed-apply.md) | AutoForge Agent变更提案与可观察应用 | r2 | drafting 0/8 |
 | [003](003-app-and-game-av-creation-journeys.md) | AutoForge App与游戏AV创作闭环 | r2 | drafting 0/8 |
 | [004](004-ac-and-a2r-product-output-integration.md) | AutoForge AC与A2R产物接入 | r2 | drafting 0/10 |
