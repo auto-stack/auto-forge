@@ -9,7 +9,7 @@
 | 计划 | 最小前置 | 交付时应能观察到 |
 |---|---|---|
 | [001](../plans/archive/001-age-project-and-visual-edit-session.md) 产品内编辑 | M2A-08、980 所用 AV 控件与 981 源、Schema、事件和预览端口 | 真实运行中选择 UI / 2D 对象，三模式互斥，手动编辑保存、撤销与重开（已交付 AV） |
-| [002](../plans/002-agent-proposals-preview-and-observed-apply.md) 上下文 Agent | 001、可用模型配置 | 指向正确实例，澄清范围、生成、验证、纠错，真实模型 AddTwo 及取消恢复 |
+| [002](../plans/archive/002-agent-proposals-preview-and-observed-apply.md) 上下文 Agent | 001、可用模型配置 | 指向正确实例，澄清范围、生成、验证、纠错，真实模型 AddTwo 及取消恢复（已交付 AV） |
 | [005](../plans/005-prompt-to-prototype.md) 首个原型 | 002 | 从空工程输入想法，三类入口交付可操作 App 或游戏首页，测量首次交互 |
 | [006](../plans/006-progressive-creation.md) 渐进创作 | 005 | 待创作入口提问、试用、绑定、重开与撤销，记忆按工程隔离 |
 | [003](../plans/003-app-and-game-av-creation-journeys.md) App / 2D | 006、UI058 与 AG023 所用 AV 能力 | 从零创建笔记 App 和村庄游戏，验证真实任务及旧回归，交源包与 FORGE-AV-CREATOR/1 |
