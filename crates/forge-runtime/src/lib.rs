@@ -3,6 +3,7 @@
 //! viewport-aware Selection & hit-testing.
 
 pub mod language;
+pub mod live;
 pub mod preview;
 pub mod selection;
 pub mod topdown;
