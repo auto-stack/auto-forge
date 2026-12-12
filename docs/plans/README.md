@@ -7,7 +7,7 @@
 | [001](archive/001-age-project-and-visual-edit-session.md) | AutoForge普通Node工程与可视化编辑会话 | r2 | completed 8/8 (archived) |
 | [002](archive/002-agent-proposals-preview-and-observed-apply.md) | AutoForge Agent变更提案与可观察应用 | r2 | completed 8/8 (archived) |
 | [003](archive/003-app-and-game-av-creation-journeys.md) | AutoForge App与游戏AV创作闭环 | r3 | completed 8/8 (archived) |
-| [004](004-ac-and-a2r-product-output-integration.md) | AutoForge AC与A2R产物接入 | r2 | drafting 0/10 |
+| [004](archive/004-ac-and-a2r-product-output-integration.md) | AutoForge AC与A2R产物接入 | r2 | completed 10/10 (archived) |
 | [005](archive/005-prompt-to-prototype.md) | AutoForge Prompt-to-Prototype · 三类入口与首个可交互原型 | r2 | completed 8/8 (archived) |
 | [006](archive/006-progressive-creation.md) | AutoForge Progressive Creation · 使用中创作与项目记忆 | r2 | completed 8/8 (archived) |
 | [007](007-age-3d-interactive-creation.md) | AutoForge AGE 3D Interactive Creation · 首场景与实例编辑 | r1 | drafting 0/8 |

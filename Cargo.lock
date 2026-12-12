@@ -2462,6 +2462,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-outputs"
+version = "0.1.0"
+dependencies = [
+ "ace-a2x-rust",
+ "ace-av",
+ "ace-av-core",
+ "ace-core",
+ "ace-native",
+ "autographics-auto-driver",
+ "forge-project",
+ "forge-runtime",
+ "libloading",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "forge-project"
 version = "0.1.0"
 dependencies = [

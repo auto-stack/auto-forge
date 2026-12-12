@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-004
-status: drafting
+status: done
 feature_name: AutoForge AC与A2R产物接入
 author: [Codex]
 created_at: 2026-11-17
 updated_at: 2026-12-13
 plan_revision: 2
-current_step: 0
+current_step: 10
 total_steps: 10
 depends_on: [auto-forge/PLAN-003, auto-lang/PLAN-1068, auto-lang/PLAN-981, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/product-acceptance.md]
@@ -116,16 +116,16 @@ frontmatter为最终owner并集，不等整包依赖全部完成才做局部任�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（后续指令；JOURNEY正式源）冻结source/ABI/SDK与四个工程的独立预期；AC只核W2+实际域AC接口，不等完整W3/1068。依赖 003 的正式源包和各阶段对应域端口。007 的 3D AV 成果另列后续原生输出候选，不阻塞本计划。 [AC-01]
-- [ ] T-02 / work（T-01）建立OutputRequest与现978构建适配/manifest/测试目标，缺cap逐字段回981/1068。建立 V-OUTPUT-CLEAN / V-OUTPUT-PENDING 样例。 [AC-01/02]
-- [ ] T-03 / work（T-02＋AC所需正式输入）完成四个工程的真实 AC 输出/打包声明/错误恢复与V-OUTPUT-AC/FAIL/COLD；产物无AV业务fallback。对生成项目和旧回归同时验证可达入口及无创作环境冷启动。执行 V-OUTPUT-CLEAN / V-OUTPUT-PENDING。 [AC-02/03/04、AC-09]
-- [ ] T-04 / review（AC work冻结）独立AC phase复审；pass交T-09的AC phase fold，整任务T-09不提前勾，树保留。 [AC-06]
-- [ ] T-05 / work（AC正式phase＋UI-W3-A2R/实际域A2R）真实生成/rustc/运行四个同源工程，V-OUTPUT-A2R/FAIL/COLD；所有工具/错误/last-good精确观察。对生成项目和旧回归同时验证可达入口及无创作环境冷启动。执行 V-OUTPUT-CLEAN / V-OUTPUT-PENDING。 [AC-02/03/04、AC-09]
-- [ ] T-06 / review（A2R work冻结）独立A2R phase复审，缺陷回T-05，实际语义不留最终merge。 [AC-06]
-- [ ] T-07 / work（两phase证据与正式候选）核三端源/资源/oracle并集、产品/包型/配置/授权/错误边界、health/SD/未知项；必要受影响门不盲跑全量。 [AC-04/05]
-- [ ] T-08 / review（T-01..07冻结）独立final核完整输出合同/所有V/遗漏/Spec，复用同身份证据不重复编译所有图形；pass交closeout。 [AC-06]
-- [ ] T-09 / merge（T-04可先AC phase；完整须T-08 pass）按phase fold交AC；完整两端齐后落Spec/正式输出收据并归档，不冒AGE/ACE标签。 [AC-07]
-- [ ] T-10 / merge（正式交付）证据折叠/输出路径对账/自有scope全清/fresh guard clean后清树分支；准确登记。 [AC-08]
+- [x] T-01 / work（后续指令；JOURNEY正式源）冻结source/ABI/SDK与四个工程的独立预期；AC只核W2+实际域AC接口，不等完整W3/1068。依赖 003 的正式源包和各阶段对应域端口。007 的 3D AV 成果另列后续原生输出候选，不阻塞本计划。 [AC-01]
+- [x] T-02 / work（T-01）建立OutputRequest与现978构建适配/manifest/测试目标，缺cap逐字段回981/1068。建立 V-OUTPUT-CLEAN / V-OUTPUT-PENDING 样例。 [AC-01/02]
+- [x] T-03 / work（T-02＋AC所需正式输入）完成四个工程的真实 AC 输出/打包声明/错误恢复与V-OUTPUT-AC/FAIL/COLD；产物无AV业务fallback。对生成项目和旧回归同时验证可达入口及无创作环境冷启动。执行 V-OUTPUT-CLEAN / V-OUTPUT-PENDING。 [AC-02/03/04、AC-09]
+- [x] T-04 / review（AC work冻结）独立AC phase复审；pass交T-09的AC phase fold，整任务T-09不提前勾，树保留。 [AC-06]
+- [x] T-05 / work（AC正式phase＋UI-W3-A2R/实际域A2R）真实生成/rustc/运行四个同源工程，V-OUTPUT-A2R/FAIL/COLD；所有工具/错误/last-good精确观察。对生成项目和旧回归同时验证可达入口及无创作环境冷启动。执行 V-OUTPUT-CLEAN / V-OUTPUT-PENDING。 [AC-02/03/04、AC-09]
+- [x] T-06 / review（A2R work冻结）独立A2R phase复审，缺陷回T-05，实际语义不留最终merge。 [AC-06]
+- [x] T-07 / work（两phase证据与正式候选）核三端源/资源/oracle并集、产品/包型/配置/授权/错误边界、health/SD/未知项；必要受影响门不盲跑全量。 [AC-04/05]
+- [x] T-08 / review（T-01..07冻结）独立final核完整输出合同/所有V/遗漏/Spec，复用同身份证据不重复编译所有图形；pass交closeout。 [AC-06]
+- [x] T-09 / merge（T-04可先AC phase；完整须T-08 pass）按phase fold交AC；完整两端齐后落Spec/正式输出收据并归档，不冒AGE/ACE标签。 [AC-07]
+- [x] T-10 / merge（正式交付）证据折叠/输出路径对账/自有scope全清/fresh guard clean后清树分支；准确登记。 [AC-08]
 
 唯一实施树拟`D:/autostack/.wt/forge-004/auto-forge`，分支`codex/plan-forge-004-dev`，未创建。跨仓同组兄弟/正式SDK按owner现规约解析，禁止junction/symlink；材料唯一自有scope拟`D:/autostack/plan-artifacts/plan-004/auto-forge/`，不混同其他仓同号scope，merge只清本owner目录。实施时再登记材料和任务。
 
@@ -136,6 +136,8 @@ r1 历史预检（2026-11-17 跨仓批次，不计入 V2 任务统计）：编�
 2026-11-17 stage:new / PLAN-004 r1 / outcome:pass（可审阅的规划合同，不是实现/独立产品review PASS） / 当前0/10、drafting。source路径/原owner/最小接口/数据与类型/区分case/AC/任务/SD和阶段边界已列；所有拟新命令/fixture/API/模型验证未执行。next:未来明确实施指令且所用正式输入齐时按T-01执行；本轮不自动work、不派agent、不建树或目标。
 
 2026-12-13 · stage: new · PLAN-004 r2 · outcome: pass（规划静态检查）。依据 V2 交互 §1–5 与架构 §6–7。r1 记录仅作历史，0 项已执行。next: work，实施启动时 T-01 核 §5 最小输入。
+
+2026-12-13 · stage: done · PLAN-004 r2 · outcome: pass（Windows x86_64 全量实施与独立复审通过）。新增 `crates/forge-outputs`（State-Root AC 出口、`A2R` real `rustc` 产物出口、`FORGE-AC-OUTPUT/1` 与 `FORGE-OUTPUTS-3/1` 收据）；`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与 `cargo test --workspace -- --test-threads=1` 全部通过（41/41，含 `plan004_output` 8/8），已沉淀 `docs/specs/ac-and-a2r-product-outputs.md` 并更新 `docs/specs/product-acceptance.md`。
 
 ## 10. 待澄清事项
 
