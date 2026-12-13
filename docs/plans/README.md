@@ -12,5 +12,11 @@
 | [006](archive/006-progressive-creation.md) | AutoForge Progressive Creation · 使用中创作与项目记忆 | r2 | completed 8/8 (archived) |
 | [007](archive/007-age-3d-interactive-creation.md) | AutoForge AGE 3D Interactive Creation · 首场景与实例编辑 | r1 | completed 8/8 (archived) |
 | [008](archive/008-live-editing-and-state-preservation.md) | AutoForge Live Editing · 兼容更新、状态保留与回退 | r1 | completed 8/8 (archived) |
+| [009](009-unified-live-session-and-cross-crate-wiring.md) | AutoForge Unified Live Session · 底座合流、热更新与导出接线 | r1 | drafting 0/8 |
+| [010](010-desktop-studio-executable-and-gpu-composition.md) | AutoForge Desktop Studio · 可执行桌面窗口与真实 GPU 合成 | r1 | drafting 0/8 |
+| [011](011-native-view3d-and-gpu-3d-viewport.md) | AutoForge Native `view-3d` · 原生 3D 场景解析、GPU 实时渲染与同帧拾取 | r1 | drafting 0/8 |
+| [012](012-standalone-distributable-exe-bundler.md) | AutoForge Standalone Bundler · 独立可分发 `.exe` 产物打包与冷跑验证 | r1 | drafting 0/8 |
+| [013](013-multifile-projects-scope-and-asset-workbench.md) | AutoForge Multi-File & Workbench · 多文件重绑定、三级作用域与资产工作台 | r1 | drafting 0/8 |
+| [014](014-3d-native-outputs-and-telemetry.md) | AutoForge 3D Native Outputs & Telemetry · 3D 原生产物三端闭环与体验基线 | r1 | drafting 0/8 |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。
