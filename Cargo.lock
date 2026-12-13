@@ -2502,12 +2502,18 @@ dependencies = [
  "ace-av-core",
  "ace-core",
  "ace-native",
+ "agp",
  "autographics-auto-driver",
+ "glam 0.34.3",
+ "iced",
+ "iced_wgpu",
+ "image",
  "libloading",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "winit",
 ]
 
 [[package]]

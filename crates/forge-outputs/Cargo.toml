@@ -39,3 +39,7 @@ path = "tests/plan012_bundle.rs"
 [[test]]
 name = "plan014_3d_outputs"
 path = "tests/plan014_3d_outputs.rs"
+
+[[test]]
+name = "plan019_windowed_player"
+path = "tests/plan019_windowed_player.rs"

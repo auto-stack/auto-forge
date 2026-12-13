@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-019
-status: drafting
+status: done
 feature_name: AutoForge Windowed Player & Export · 独立图形窗口运行器与一键打包导出弹窗
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-016, auto-forge/PLAN-017, auto-forge/PLAN-014]
 supersedes_spec_components: [docs/specs/standalone-product-bundler.md]
@@ -79,20 +79,21 @@ Windows `x86_64`、`forge-player`（`winit`, `agp`, `iced`, `iced_wgpu`, `ace-na
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `agp`/`winit`/`PreparedLightingEnv` 在 `forge-player` 中的引入是否引发禁用传递依赖，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `plan019_windowed_player.rs` 与 `plan019_export_ui.rs` 测试夹具。[AC-01]
-- [ ] T-03 / work（T-02）实现 `crates/forge-player` 窗口化/离屏 `--smoke-frames` 渲染与 `Scene3d` AC/A2R 冷运行、`bundle.rs` `Scene3d` 支持。[AC-02]
-- [ ] T-04 / work（T-03）在 `forge-studio` 实现一键导出 `.exe` 弹窗并打通全部 4 项验收用例。[AC-02]
-- [ ] T-05 / work（T-04）审计 `cargo tree -p forge-player` 并复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查零创作泄漏、三形态冷画帧与门禁未过拦截。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `agp`/`winit`/`PreparedLightingEnv` 在 `forge-player` 中的引入是否引发禁用传递依赖，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `plan019_windowed_player.rs` 与 `plan019_export_ui.rs` 测试夹具。[AC-01]
+- [x] T-03 / work（T-02）实现 `crates/forge-player` 窗口化/离屏 `--smoke-frames` 渲染与 `Scene3d` AC/A2R 冷运行、`bundle.rs` `Scene3d` 支持。[AC-02]
+- [x] T-04 / work（T-03）在 `forge-studio` 实现一键导出 `.exe` 弹窗并打通全部 4 项验收用例。[AC-02]
+- [x] T-05 / work（T-04）审计 `cargo tree -p forge-player` 并复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查零创作泄漏、三形态冷画帧与门禁未过拦截。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-019/auto-forge`，分支 `codex/plan-forge-019-dev`，记录目录 `D:/autostack/plan-artifacts/plan-019/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-019 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 `PLAN-016`、`PLAN-017`、`PLAN-014` 清晰；为 Wave 3 收官计划。next: work，待前置合入后按 T-01 启动。
+2026-12-13 · stage: closeout · PLAN-019 r1 · outcome: pass。完成 `forge-player.exe` App/2D/`Scene3d` 窗口化（`winit`+`wgpu`）与 `--smoke-frames` / `--verify` 升级（`cargo tree -p forge-player` 零 `forge-*`/`ureq`/LLM 依赖），以及 Studio `Bundle .exe` 弹窗与门禁零写入拦截；`plan019_windowed_player` 3/3、`plan019_export_ui` 1/1、`plan012_bundle` 4/4、全工作区 `--test-threads=1`、`fmt --check`、`clippy -D warnings` 全过，沉淀 `windowed-standalone-player.md` 替代 `standalone-product-bundler.md` 并归档合入 `main`。
 
 ## 10. 待澄清事项
 
