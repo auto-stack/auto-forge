@@ -5,20 +5,23 @@ use crate::{
     check_non_blank_png, ColdRuntime, OutputBackend, PlayerError, PlayerSmokeReport, ProductShape,
     SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
+use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use agp::renderer::capture::capture_png;
 use agp::renderer::composition::FullScreenBlit;
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
 use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::HostRow;
-use iced::widget::{button, canvas, column, container, row, text, Canvas};
+use glam::Vec3;
+use iced::widget::image::Handle as ImageHandle;
+use iced::widget::{button, canvas, column, container, row, text, text_input, Canvas};
 use iced::{mouse, Alignment, Border, Color, Length, Point, Rectangle, Size};
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::Event;
 use iced_wgpu::wgpu;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -27,19 +30,70 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+pub(crate) fn load_bundle_media(bundle_dir: &Path) -> (BTreeMap<String, ImageHandle>, AudioEngine) {
+    let mut sprites = BTreeMap::new();
+    let mut audio = AudioEngine::new_default();
+    let assets_dir = bundle_dir.join("assets");
+    if assets_dir.is_dir() {
+        walk_bundle_media(bundle_dir, &assets_dir, &mut sprites, &mut audio);
+    }
+    (sprites, audio)
+}
+
+fn walk_bundle_media(
+    root: &Path,
+    cur: &Path,
+    sprites: &mut BTreeMap<String, ImageHandle>,
+    audio: &mut AudioEngine,
+) {
+    let Ok(entries) = fs::read_dir(cur) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_bundle_media(root, &path, sprites, audio);
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let lower = rel.to_ascii_lowercase();
+        if lower.ends_with(".png") {
+            if let Ok(bytes) = fs::read(&path) {
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let rgba = img.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    if w > 0 && h > 0 {
+                        sprites.insert(rel, ImageHandle::from_rgba(w, h, rgba.into_raw()));
+                    }
+                }
+            }
+        } else if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+            let _ = audio.load_file(rel, &path);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum PlayerUiMsg {
     TriggerHandler(String),
+    InputChanged(String, String),
 }
 
 pub struct PlayerIcedUi {
     pub product_name: String,
     pub backend: OutputBackend,
     pub is_topdown: bool,
+    pub scene_node_name: String,
     pub texts: Vec<String>,
     pub handlers: Vec<String>,
+    pub input_fields: BTreeMap<String, String>,
     pub rows: Vec<HostRow>,
     pub tick_world: Option<[f32; 2]>,
+    pub sprite_handles: BTreeMap<String, ImageHandle>,
     pub pending_dispatches: Vec<String>,
 }
 
@@ -53,9 +107,14 @@ impl SurfaceUi for PlayerIcedUi {
             OutputBackend::Av => "AV",
         };
         if self.is_topdown {
+            let actor = if self.scene_node_name.is_empty() {
+                "Actor"
+            } else {
+                self.scene_node_name.as_str()
+            };
             let world_label = self
                 .tick_world
-                .map(|p| format!("Scout ({:.2}, {:.2})", p[0], p[1]))
+                .map(|p| format!("{actor} ({:.2}, {:.2})", p[0], p[1]))
                 .unwrap_or_else(|| format!("Entities: {}", self.rows.len()));
             let hud = container(
                 row![
@@ -79,6 +138,7 @@ impl SurfaceUi for PlayerIcedUi {
                 container(
                     Canvas::new(PlayerCanvas2d {
                         rows: self.rows.clone(),
+                        sprites: self.sprite_handles.clone(),
                     })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -112,41 +172,57 @@ impl SurfaceUi for PlayerIcedUi {
             ..Default::default()
         });
 
-        let text_body = if self.texts.is_empty() {
-            "(ready)".to_string()
+        let mut text_col = column![text("Live Product Output").size(14)].spacing(6);
+        if self.texts.is_empty() {
+            text_col = text_col.push(text("(ready)").size(18));
         } else {
-            self.texts.join("  |  ")
-        };
+            for line in &self.texts {
+                text_col = text_col.push(text(line).size(17));
+            }
+        }
 
-        let card = container(
-            column![
-                text("Live Product Output").size(14),
-                text(text_body).size(18)
-            ]
-            .spacing(8),
-        )
-        .id(Id::from("player-texts"))
-        .padding(18)
-        .width(Length::Fill)
-        .style(|_| iced::widget::container::Style {
-            background: Some(iced::Background::Color(Color::from_rgb(0.95, 0.96, 0.99))),
-            text_color: Some(Color::from_rgb(0.10, 0.13, 0.20)),
-            border: Border {
-                color: Color::from_rgb(0.75, 0.80, 0.88),
-                width: 1.5,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        });
+        let card = container(text_col)
+            .id(Id::from("player-texts"))
+            .padding(18)
+            .width(Length::Fill)
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(Color::from_rgb(0.95, 0.96, 0.99))),
+                text_color: Some(Color::from_rgb(0.10, 0.13, 0.20)),
+                border: Border {
+                    color: Color::from_rgb(0.75, 0.80, 0.88),
+                    width: 1.5,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let mut root_col = column![header, card].spacing(14);
+        for (field, val) in &self.input_fields {
+            let f_key = field.clone();
+            root_col = root_col.push(
+                container(
+                    text_input(field, val)
+                        .on_input(move |s| PlayerUiMsg::InputChanged(f_key.clone(), s))
+                        .padding(8),
+                )
+                .id(Id::from(format!("player-input-{field}")))
+                .width(Length::Fill),
+            );
+        }
 
         let mut btn_row = row![].spacing(10);
         for h in &self.handlers {
             btn_row = btn_row.push(
-                button(text(h.as_str()).size(14)).on_press(PlayerUiMsg::TriggerHandler(h.clone())),
+                container(
+                    button(text(h.as_str()).size(14))
+                        .on_press(PlayerUiMsg::TriggerHandler(h.clone())),
+                )
+                .id(Id::from(format!("player-btn-{h}"))),
             );
         }
+        root_col = root_col.push(btn_row);
 
-        container(column![header, card, btn_row].spacing(16))
+        container(root_col)
             .padding(24)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -157,6 +233,9 @@ impl SurfaceUi for PlayerIcedUi {
         match message {
             PlayerUiMsg::TriggerHandler(msg) => {
                 self.pending_dispatches.push(msg);
+            }
+            PlayerUiMsg::InputChanged(field, val) => {
+                self.input_fields.insert(field, val);
             }
         }
     }
@@ -180,6 +259,24 @@ impl SurfaceUi for PlayerIcedUi {
 
 struct PlayerCanvas2d {
     rows: Vec<HostRow>,
+    sprites: BTreeMap<String, ImageHandle>,
+}
+
+fn find_player_canvas_sprite<'a>(
+    row: &HostRow,
+    sprites: &'a BTreeMap<String, ImageHandle>,
+) -> Option<&'a ImageHandle> {
+    if sprites.is_empty() || row.ordinal == 0 && !sprites.contains_key("assets/ground.png") {
+        // Row 0 in topdown-2d is the backdrop tile unless an explicit ground sprite exists.
+        if row.ordinal == 0 {
+            return None;
+        }
+    }
+    sprites
+        .iter()
+        .find(|(rel, _)| rel.to_ascii_lowercase().contains("atlas"))
+        .or_else(|| sprites.iter().next())
+        .map(|(_, h)| h)
 }
 
 impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d {
@@ -246,18 +343,22 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             let cy = bounds.height * 0.5 - (row.world[1] - pan_y) * zoom;
             let w_px = (row.half[0] * 2.0 * zoom).max(10.0);
             let h_px = (row.half[1] * 2.0 * zoom).max(10.0);
-            let color = if row.ordinal == 1 {
-                Color::from_rgb(0.98, 0.80, 0.22)
-            } else if matches!(row.layer, Layer::RenderOnly) {
-                Color::from_rgb(0.28, 0.78, 0.94)
-            } else {
-                Color::from_rgb(0.38, 0.54, 0.84)
-            };
-            frame.fill_rectangle(
+            let rect = Rectangle::new(
                 Point::new(cx - w_px * 0.5, cy - h_px * 0.5),
                 Size::new(w_px, h_px),
-                color,
             );
+            if let Some(sprite) = find_player_canvas_sprite(row, &self.sprites) {
+                frame.draw_image(rect, sprite);
+            } else {
+                let color = if row.ordinal == 1 {
+                    Color::from_rgb(0.98, 0.80, 0.22)
+                } else if matches!(row.layer, Layer::RenderOnly) {
+                    Color::from_rgb(0.28, 0.78, 0.94)
+                } else {
+                    Color::from_rgb(0.38, 0.54, 0.84)
+                };
+                frame.fill_rectangle(rect.position(), rect.size(), color);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -287,6 +388,8 @@ pub(crate) struct OffscreenSmokeSpec {
     pub backend: OutputBackend,
     pub shape: ProductShape,
     pub asset_licenses: BTreeMap<String, String>,
+    pub bundle_dir: PathBuf,
+    pub send_messages: Vec<String>,
     pub frames: u32,
     pub width: u32,
     pub height: u32,
@@ -302,14 +405,28 @@ pub(crate) fn run_offscreen_smoke_frames(
         backend,
         shape,
         asset_licenses,
+        bundle_dir,
+        send_messages,
         frames,
         width,
         height,
     } = spec;
     let n = frames.max(1);
+    let (sprite_handles, mut _audio) = load_bundle_media(&bundle_dir);
     let mut events_dispatched = Vec::new();
     let (texts, tick_world, png_bytes, rgba_raw) = match &mut runtime {
         ColdRuntime::Scene3d(scene) => {
+            for msg in &send_messages {
+                scene
+                    .session
+                    .send(&mut scene.runtime, msg)
+                    .map_err(PlayerError::Runtime)?;
+                scene
+                    .session
+                    .advance(&mut scene.runtime, 0.016)
+                    .map_err(PlayerError::Runtime)?;
+                events_dispatched.push(msg.clone());
+            }
             for _ in 0..n {
                 scene
                     .session
@@ -349,21 +466,35 @@ pub(crate) fn run_offscreen_smoke_frames(
                 product_name: product_name.clone(),
                 backend,
                 is_topdown: false,
+                scene_node_name: String::new(),
                 texts: widget.read_texts()?,
                 handlers: widget.handlers(),
+                input_fields: BTreeMap::new(),
                 rows: Vec::new(),
                 tick_world: None,
+                sprite_handles: BTreeMap::new(),
                 pending_dispatches: Vec::new(),
             };
-            for idx in 0..n {
-                if idx == 1 {
-                    if let Some(first_handler) = ui.handlers.first().cloned() {
-                        widget.dispatch(&first_handler)?;
-                        events_dispatched.push(first_handler);
-                        ui.texts = widget.read_texts()?;
+            if send_messages.is_empty() {
+                for idx in 0..n {
+                    if idx == 1 {
+                        if let Some(first_handler) = ui.handlers.first().cloned() {
+                            widget.dispatch(&first_handler)?;
+                            events_dispatched.push(first_handler);
+                            ui.texts = widget.read_texts()?;
+                        }
                     }
+                    surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
                 }
-                surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
+            } else {
+                for msg in &send_messages {
+                    widget.dispatch(msg)?;
+                    events_dispatched.push(msg.clone());
+                }
+                ui.texts = widget.read_texts()?;
+                for _ in 0..n {
+                    surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
+                }
             }
             let (png, rgba) = capture_png(&gpu, &target)
                 .map_err(|e| PlayerError::Runtime(format!("capture PNG failed: {e}")))?;
@@ -381,10 +512,13 @@ pub(crate) fn run_offscreen_smoke_frames(
                 product_name: product_name.clone(),
                 backend,
                 is_topdown: true,
+                scene_node_name: topdown.scene_node_name().to_string(),
                 texts: Vec::new(),
                 handlers: Vec::new(),
+                input_fields: BTreeMap::new(),
                 rows: topdown.rows().to_vec(),
                 tick_world: topdown.scout_world(),
+                sprite_handles,
                 pending_dispatches: Vec::new(),
             };
             for _ in 0..n {
@@ -432,13 +566,14 @@ pub(crate) fn run_offscreen_smoke_frames(
 pub fn run_windowed(
     product_name: String,
     backend: OutputBackend,
+    bundle_dir: PathBuf,
     runtime: ColdRuntime,
     width: u32,
     height: u32,
 ) -> Result<(), PlayerError> {
     let event_loop = EventLoop::new()
         .map_err(|e| PlayerError::Runtime(format!("create winit event loop failed: {e}")))?;
-    let mut app = WindowedPlayerApp::new(product_name, backend, runtime, width, height);
+    let mut app = WindowedPlayerApp::new(product_name, backend, bundle_dir, runtime, width, height);
     event_loop
         .run_app(&mut app)
         .map_err(|e| PlayerError::Runtime(format!("window event loop error: {e}")))?;
@@ -469,6 +604,15 @@ struct WindowedPlayerApp {
     window: Option<Arc<Window>>,
     gfx: Option<WindowGfx>,
     cursor: [f32; 2],
+    last_cursor: [f32; 2],
+    right_dragging: bool,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    cam_dist: f32,
+    cam_target: Vec3,
+    cam_dirty: bool,
+    sprite_handles: BTreeMap<String, ImageHandle>,
+    _audio: AudioEngine,
     pending_events: Vec<Event>,
 }
 
@@ -476,10 +620,16 @@ impl WindowedPlayerApp {
     fn new(
         product_name: String,
         backend: OutputBackend,
+        bundle_dir: PathBuf,
         runtime: ColdRuntime,
         width: u32,
         height: u32,
     ) -> Self {
+        let (sprite_handles, audio) = load_bundle_media(&bundle_dir);
+        let default_eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
+        let cam_dist = default_eye.length().max(1.0);
+        let cam_pitch = (default_eye.y / cam_dist).asin();
+        let cam_yaw = default_eye.z.atan2(default_eye.x);
         Self {
             product_name,
             backend,
@@ -489,8 +639,27 @@ impl WindowedPlayerApp {
             window: None,
             gfx: None,
             cursor: [0.0, 0.0],
+            last_cursor: [0.0, 0.0],
+            right_dragging: false,
+            cam_yaw,
+            cam_pitch,
+            cam_dist,
+            cam_target: Vec3::ZERO,
+            cam_dirty: false,
+            sprite_handles,
+            _audio: audio,
             pending_events: Vec::new(),
         }
+    }
+
+    fn current_scene3d_eye(&self) -> Vec3 {
+        let cp = self.cam_pitch.cos();
+        self.cam_target
+            + Vec3::new(
+                self.cam_dist * cp * self.cam_yaw.cos(),
+                self.cam_dist * self.cam_pitch.sin(),
+                self.cam_dist * cp * self.cam_yaw.sin(),
+            )
     }
 }
 
@@ -554,10 +723,13 @@ impl ApplicationHandler for WindowedPlayerApp {
                     product_name: self.product_name.clone(),
                     backend: self.backend,
                     is_topdown: false,
+                    scene_node_name: String::new(),
                     texts: widget.read_texts().unwrap_or_default(),
                     handlers: widget.handlers(),
+                    input_fields: BTreeMap::new(),
                     rows: Vec::new(),
                     tick_world: None,
+                    sprite_handles: BTreeMap::new(),
                     pending_dispatches: Vec::new(),
                 };
                 WindowGfx::Iced {
@@ -589,10 +761,13 @@ impl ApplicationHandler for WindowedPlayerApp {
                     product_name: self.product_name.clone(),
                     backend: self.backend,
                     is_topdown: true,
+                    scene_node_name: topdown.scene_node_name().to_string(),
                     texts: Vec::new(),
                     handlers: Vec::new(),
+                    input_fields: BTreeMap::new(),
                     rows: topdown.rows().to_vec(),
                     tick_world: topdown.scout_world(),
+                    sprite_handles: self.sprite_handles.clone(),
                     pending_dispatches: Vec::new(),
                 };
                 WindowGfx::Iced {
@@ -656,7 +831,25 @@ impl ApplicationHandler for WindowedPlayerApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = [position.x as f32, position.y as f32];
+                let nx = position.x as f32;
+                let ny = position.y as f32;
+                let dx = nx - self.last_cursor[0];
+                let dy = ny - self.last_cursor[1];
+                self.cursor = [nx, ny];
+                self.last_cursor = [nx, ny];
+                if self.right_dragging {
+                    self.cam_yaw += dx * 0.01;
+                    self.cam_pitch = (self.cam_pitch + dy * 0.01).clamp(-1.40, 1.40);
+                    self.cam_dirty = true;
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.right_dragging = state == ElementState::Pressed;
+                self.last_cursor = self.cursor;
             }
             WindowEvent::MouseInput {
                 state,
@@ -673,6 +866,9 @@ impl ApplicationHandler for WindowedPlayerApp {
                 };
                 self.pending_events.push(ev);
             }
+            WindowEvent::Focused(false) => {
+                self.right_dragging = false;
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                     if let Some(rt) = self.runtime.take() {
@@ -681,27 +877,70 @@ impl ApplicationHandler for WindowedPlayerApp {
                     event_loop.exit();
                     return;
                 }
-                if let Some(ColdRuntime::Topdown(td)) = self.runtime.as_mut() {
-                    let (ix, iy) = match &event.logical_key {
-                        Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
-                            "w" => (0.0, 1.0),
-                            "s" => (0.0, -1.0),
-                            "a" => (-1.0, 0.0),
-                            "d" => (1.0, 0.0),
+                let scene3d_eye = self.current_scene3d_eye();
+                match self.runtime.as_mut() {
+                    Some(ColdRuntime::Topdown(td)) => {
+                        let (ix, iy) = match &event.logical_key {
+                            Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
+                                "w" => (0.0, 1.0),
+                                "s" => (0.0, -1.0),
+                                "a" => (-1.0, 0.0),
+                                "d" => (1.0, 0.0),
+                                _ => (0.0, 0.0),
+                            },
+                            Key::Named(NamedKey::ArrowUp) => (0.0, 1.0),
+                            Key::Named(NamedKey::ArrowDown) => (0.0, -1.0),
+                            Key::Named(NamedKey::ArrowLeft) => (-1.0, 0.0),
+                            Key::Named(NamedKey::ArrowRight) => (1.0, 0.0),
                             _ => (0.0, 0.0),
-                        },
-                        Key::Named(NamedKey::ArrowUp) => (0.0, 1.0),
-                        Key::Named(NamedKey::ArrowDown) => (0.0, -1.0),
-                        Key::Named(NamedKey::ArrowLeft) => (-1.0, 0.0),
-                        Key::Named(NamedKey::ArrowRight) => (1.0, 0.0),
-                        _ => (0.0, 0.0),
-                    };
-                    if ix != 0.0 || iy != 0.0 {
-                        let _ = td.tick(ix, iy, 0.016);
+                        };
+                        if ix != 0.0 || iy != 0.0 {
+                            let _ = td.tick(ix, iy, 0.016);
+                        }
                     }
+                    Some(ColdRuntime::Scene3d(scene)) => {
+                        let fwd = (self.cam_target - scene3d_eye).normalize_or_zero();
+                        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+                        match &event.logical_key {
+                            Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
+                                "w" => {
+                                    self.cam_target += fwd * 0.4;
+                                    self.cam_dirty = true;
+                                }
+                                "s" => {
+                                    self.cam_target -= fwd * 0.4;
+                                    self.cam_dirty = true;
+                                }
+                                "a" => {
+                                    self.cam_target -= right * 0.4;
+                                    self.cam_dirty = true;
+                                }
+                                "d" => {
+                                    self.cam_target += right * 0.4;
+                                    self.cam_dirty = true;
+                                }
+                                _ => {}
+                            },
+                            Key::Named(NamedKey::Space) | Key::Named(NamedKey::Enter) => {
+                                for candidate in ["Sunset", "Pulse", "Action"] {
+                                    if scene.session.send(&mut scene.runtime, candidate).is_ok() {
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
                 }
             }
             WindowEvent::RedrawRequested => {
+                let desired_eye = if self.cam_dirty {
+                    Some((self.current_scene3d_eye(), self.cam_target))
+                } else {
+                    None
+                };
+                self.cam_dirty = false;
                 let (Some(gfx), Some(rt), Some(win)) = (
                     self.gfx.as_mut(),
                     self.runtime.as_mut(),
@@ -718,6 +957,9 @@ impl ApplicationHandler for WindowedPlayerApp {
 
                 match (gfx, rt) {
                     (WindowGfx::Scene3d { target, blit }, ColdRuntime::Scene3d(scene)) => {
+                        if let Some((eye, tgt)) = desired_eye {
+                            scene.session.set_camera_pose_override(Some((eye, tgt)));
+                        }
                         let _ = scene.session.advance(&mut scene.runtime, 0.016);
                         let _ = scene.runtime.frame(None, &Default::default());
                         if let Some(off) = scene.runtime.target(scene.session.surface()) {

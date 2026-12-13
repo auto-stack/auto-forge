@@ -43,3 +43,7 @@ path = "tests/plan014_3d_outputs.rs"
 [[test]]
 name = "plan019_windowed_player"
 path = "tests/plan019_windowed_player.rs"
+
+[[test]]
+name = "plan022_player_rich"
+path = "tests/plan022_player_rich.rs"

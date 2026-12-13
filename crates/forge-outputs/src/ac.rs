@@ -18,6 +18,7 @@ use autographics_auto_driver::ac_asset::{AcAssetGuest, AcAssetModule};
 use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::{HostRow, NeutralGfxHost};
 use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
+use forge_runtime::topdown::discover_2d_components;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -141,7 +142,10 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
             ProductShape::Topdown2d => {
                 let text_lib = require_text_lib()?;
                 let pairs = topdown_source_pairs(&sources);
-                let desc = compile_topdown_desc(&pairs)?;
+                let (desc, discovered) = compile_and_discover_2d(&pairs)?;
+                let has_atlas_hook = pairs.iter().any(|(id, src)| {
+                    id == &discovered.scene_mod_id && src.contains("fn load_atlas")
+                });
                 let _lock = ENV_GUARD.lock().unwrap();
                 let prev_text_lib = std::env::var_os("ACE_TEXT_RUNTIME_LIB");
                 std::env::set_var("ACE_TEXT_RUNTIME_LIB", &text_lib);
@@ -149,10 +153,14 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                 let res = (|| -> Result<(), OutputError> {
                     let scout_mod = AcAssetModule::build_topdown(
                         pairs.clone(),
-                        "main",
-                        Some("Scout"),
+                        &discovered.scene_mod_id,
+                        Some(&discovered.scene_node),
                         &stage.join("scout"),
-                        Some("load_atlas"),
+                        if has_atlas_hook {
+                            Some("load_atlas")
+                        } else {
+                            None
+                        },
                     )
                     .map_err(|e| OutputError::BuildFailed {
                         backend: "ac".into(),
@@ -166,26 +174,38 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                             })?;
                     drop(scout_guest);
 
-                    let lantern_pairs: Vec<(String, String)> =
-                        pairs.into_iter().filter(|(id, _)| id == "target").collect();
-                    let lantern_mod = AcAssetModule::build_topdown(
-                        lantern_pairs,
-                        "target",
-                        Some("Lantern"),
-                        &stage.join("lantern"),
-                        None,
-                    )
-                    .map_err(|e| OutputError::BuildFailed {
-                        backend: "ac".into(),
-                        reason: e.to_string(),
-                    })?;
-                    let lantern_guest =
-                        AcAssetGuest::open_topdown(lantern_mod, &req.source_package_dir, &desc)
-                            .map_err(|e| OutputError::BuildFailed {
-                                backend: "ac".into(),
-                                reason: e.to_string(),
-                            })?;
-                    drop(lantern_guest);
+                    if let (Some(t_mod), Some(t_node)) =
+                        (&discovered.target_mod_id, &discovered.target_node)
+                    {
+                        let target_pairs: Vec<(String, String)> = pairs
+                            .iter()
+                            .filter(|(id, _)| id == t_mod)
+                            .cloned()
+                            .collect();
+                        let t_pairs = if target_pairs.is_empty() {
+                            pairs.clone()
+                        } else {
+                            target_pairs
+                        };
+                        let lantern_mod = AcAssetModule::build_topdown(
+                            t_pairs,
+                            t_mod,
+                            Some(t_node),
+                            &stage.join("lantern"),
+                            None,
+                        )
+                        .map_err(|e| OutputError::BuildFailed {
+                            backend: "ac".into(),
+                            reason: e.to_string(),
+                        })?;
+                        let lantern_guest =
+                            AcAssetGuest::open_topdown(lantern_mod, &req.source_package_dir, &desc)
+                                .map_err(|e| OutputError::BuildFailed {
+                                    backend: "ac".into(),
+                                    reason: e.to_string(),
+                                })?;
+                        drop(lantern_guest);
+                    }
                     Ok(())
                 })();
 
@@ -547,7 +567,7 @@ impl AcWidgetRunner {
 pub struct AcTopdownRunner {
     pub manifest: OutputManifest,
     guest: AcAssetGuest,
-    lantern_module: Rc<AcAssetModule>,
+    lantern_module: Option<Rc<AcAssetModule>>,
     lantern_dir: PathBuf,
     desc: AgePackageDescription,
     instances: Vec<CheckedSceneInstance>,
@@ -571,30 +591,49 @@ impl AcTopdownRunner {
             sources.insert(rel.clone(), fs::read_to_string(output_root.join(rel))?);
         }
         let pairs = topdown_source_pairs(&sources);
-        let desc = compile_topdown_desc(&pairs)?;
-        let host_rows = extract_host_rows(&desc, "Scout")?;
-        let instances = checked_scene_instances(&desc, "app::main", "Scout").map_err(|e| {
-            OutputError::ExecutionFailed {
-                backend: "ac".into(),
-                reason: e,
-            }
-        })?;
+        let (desc, discovered) = compile_and_discover_2d(&pairs)?;
+        let host_rows = extract_host_rows(&desc, &discovered.scene_node)?;
+        let instances =
+            checked_scene_instances(&desc, &discovered.scene_module, &discovered.scene_node)
+                .unwrap_or_default();
 
-        let scout_mod =
-            AcAssetModule::load_topdown(pairs.clone(), "main", &output_root.join("scout"))
-                .map_err(|e| OutputError::ExecutionFailed {
-                    backend: "ac".into(),
-                    reason: e.to_string(),
-                })?;
-        let lantern_pairs: Vec<(String, String)> =
-            pairs.into_iter().filter(|(id, _)| id == "target").collect();
+        let scout_mod = AcAssetModule::load_topdown(
+            pairs.clone(),
+            &discovered.scene_mod_id,
+            &output_root.join("scout"),
+        )
+        .map_err(|e| OutputError::ExecutionFailed {
+            backend: "ac".into(),
+            reason: e.to_string(),
+        })?;
         let lantern_dir = output_root.to_path_buf();
-        let lantern_module =
-            AcAssetModule::load_topdown(lantern_pairs, "target", &output_root.join("lantern"))
-                .map_err(|e| OutputError::ExecutionFailed {
-                    backend: "ac".into(),
-                    reason: e.to_string(),
-                })?;
+        let lantern_module = if let Some(t_mod) = discovered.target_mod_id.as_deref() {
+            let lantern_stage = output_root.join("lantern");
+            if lantern_stage.exists() {
+                let target_pairs: Vec<(String, String)> = pairs
+                    .iter()
+                    .filter(|(id, _)| id == t_mod)
+                    .cloned()
+                    .collect();
+                let t_pairs = if target_pairs.is_empty() {
+                    pairs
+                } else {
+                    target_pairs
+                };
+                Some(
+                    AcAssetModule::load_topdown(t_pairs, t_mod, &lantern_stage).map_err(|e| {
+                        OutputError::ExecutionFailed {
+                            backend: "ac".into(),
+                            reason: e.to_string(),
+                        }
+                    })?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let guest = AcAssetGuest::open_topdown(scout_mod, output_root, &desc).map_err(|e| {
             OutputError::ExecutionFailed {
@@ -675,24 +714,21 @@ impl AcTopdownRunner {
     }
 
     pub fn lantern_hits(&self) -> Result<[i64; 2], OutputError> {
-        let mut g0 = AcAssetGuest::open_topdown(
-            Rc::clone(&self.lantern_module),
-            &self.lantern_dir,
-            &self.desc,
-        )
-        .map_err(|e| OutputError::ExecutionFailed {
-            backend: "ac".into(),
-            reason: e.to_string(),
-        })?;
-        let mut g1 = AcAssetGuest::open_topdown(
-            Rc::clone(&self.lantern_module),
-            &self.lantern_dir,
-            &self.desc,
-        )
-        .map_err(|e| OutputError::ExecutionFailed {
-            backend: "ac".into(),
-            reason: e.to_string(),
-        })?;
+        let Some(ref lantern_module) = self.lantern_module else {
+            return Ok([0, 0]);
+        };
+        let mut g0 =
+            AcAssetGuest::open_topdown(Rc::clone(lantern_module), &self.lantern_dir, &self.desc)
+                .map_err(|e| OutputError::ExecutionFailed {
+                    backend: "ac".into(),
+                    reason: e.to_string(),
+                })?;
+        let mut g1 =
+            AcAssetGuest::open_topdown(Rc::clone(lantern_module), &self.lantern_dir, &self.desc)
+                .map_err(|e| OutputError::ExecutionFailed {
+                    backend: "ac".into(),
+                    reason: e.to_string(),
+                })?;
         for &inst in &self.delivered {
             match inst {
                 0 => g0
@@ -719,7 +755,7 @@ impl AcTopdownRunner {
 pub(crate) fn topdown_source_pairs(sources: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = sources
         .iter()
-        .filter(|(k, _)| k.ends_with(".at"))
+        .filter(|(k, _)| k.ends_with(".at") && k.as_str() != "pac.at" && !k.ends_with("/pac.at"))
         .map(|(k, v)| {
             let id = Path::new(k)
                 .file_stem()
@@ -738,9 +774,43 @@ pub(crate) fn topdown_source_pairs(sources: &BTreeMap<String, String>) -> Vec<(S
     pairs
 }
 
+pub(crate) fn topdown_entry_mod_id(pairs: &[(String, String)]) -> String {
+    if pairs.iter().any(|(id, _)| id == "main") {
+        "main".to_string()
+    } else if pairs.iter().any(|(id, _)| id == "app") {
+        "app".to_string()
+    } else {
+        pairs
+            .last()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "main".to_string())
+    }
+}
+
+pub(crate) fn compile_and_discover_2d(
+    pairs: &[(String, String)],
+) -> Result<
+    (
+        AgePackageDescription,
+        forge_runtime::topdown::Discovered2dComponents,
+    ),
+    OutputError,
+> {
+    let entry_mod_id = topdown_entry_mod_id(pairs);
+    let desc = compile_topdown_desc(pairs)?;
+    let discovered = discover_2d_components(&desc, "app", &entry_mod_id).ok_or_else(|| {
+        OutputError::ExecutionFailed {
+            backend: "topdown".into(),
+            reason: "no 2D scene component found in project".into(),
+        }
+    })?;
+    Ok((desc, discovered))
+}
+
 pub(crate) fn compile_topdown_desc(
     pairs: &[(String, String)],
 ) -> Result<AgePackageDescription, OutputError> {
+    let entry_mod_id = topdown_entry_mod_id(pairs);
     let inputs: Vec<PackageModuleInput> = pairs
         .iter()
         .map(|(id, source)| PackageModuleInput {
@@ -756,7 +826,8 @@ pub(crate) fn compile_topdown_desc(
         "ac.runtime.text.v1".into(),
         "age.gfx.2d.v1".into(),
     ];
-    let compiled = compile_age_package(&inputs, "app::main", LegacyWidgetAlias::Reject, &caps)
+    let entry_path = format!("app::{entry_mod_id}");
+    let compiled = compile_age_package(&inputs, &entry_path, LegacyWidgetAlias::Reject, &caps)
         .map_err(|ds| OutputError::ExecutionFailed {
             backend: "topdown".into(),
             reason: ds

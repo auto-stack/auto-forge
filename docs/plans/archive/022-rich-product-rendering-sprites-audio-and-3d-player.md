@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-022
-status: drafting
+status: done
 feature_name: AutoForge Rich Product Rendering & Audio · 富控件树渲染、2D精灵贴图、音频播放与3D独立玩家交互
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-019, auto-forge/PLAN-020]
 supersedes_spec_components: []
@@ -79,20 +79,21 @@ Windows `x86_64`、`iced` 0.14 (`canvas`, `image`)、`agp::audio` (`kira` 0.9.6 
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `iced` `"image"` 与 `agp::audio` 依赖边界及 `VerifiedWidgetElement` 提取接口，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `plan022_rich_rendering.rs` 与 `plan022_player_rich.rs` 测试骨架。[AC-01]
-- [ ] T-03 / work（T-02）升级 Studio & Player 富控件树渲染、2D PNG 精灵与任意节点名泛化。[AC-02]
-- [ ] T-04 / work（T-03）接入 `agp::audio::AudioEngine`、`Scene3d` 相机/`--send` 并打通全部 4 项测试。[AC-02]
-- [ ] T-05 / work（T-04）复跑 `cargo tree -p forge-player`、`fmt --check`、`clippy -D warnings` 与全工作区回归。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查 2D 泛化兼容性与音频静音降级。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新台账/路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `iced` `"image"` 与 `agp::audio` 依赖边界及 `VerifiedWidgetElement` 提取接口，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `plan022_rich_rendering.rs` 与 `plan022_player_rich.rs` 测试骨架。[AC-01]
+- [x] T-03 / work（T-02）升级 Studio & Player 富控件树渲染、2D PNG 精灵与任意节点名泛化。[AC-02]
+- [x] T-04 / work（T-03）接入 `agp::audio::AudioEngine`、`Scene3d` 相机/`--send` 并打通全部 4 项测试。[AC-02]
+- [x] T-05 / work（T-04）复跑 `cargo tree -p forge-player`、`fmt --check`、`clippy -D warnings` 与全工作区回归。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查 2D 泛化兼容性与音频静音降级。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新台账/路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-022/auto-forge`，分支 `codex/plan-forge-022-dev`，记录目录 `D:/autostack/plan-artifacts/plan-022/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-022 r1 · outcome: pass（规划静态检查）。
+2026-12-13 · stage: review+merge · PLAN-022 r1 · outcome: pass（`fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 零禁用依赖、`plan022_rich_rendering` `3/3`、`plan022_player_rich` `1/1`、`forge-studio` `33/33`、`forge-outputs` `20/20`、`forge-runtime` `10/10` 全绿，已归档并合入 `main`）。
 
 ## 10. 待澄清事项
 

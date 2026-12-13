@@ -17,7 +17,7 @@ ace-native = { path = "../../../auto-lang/crates/native" }
 autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
 glam = "0.34"
-iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering", "canvas"] }
+iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering", "canvas", "image"] }
 iced_wgpu = "0.14.0"
 winit = "0.30.13"
 image = { version = "0.25", default-features = false, features = ["png"] }
