@@ -169,6 +169,17 @@ fn forge_player_exe() -> &'static Path {
     static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
     PLAYER_BIN
         .get_or_init(|| {
+            if let Some(candidate) = std::env::current_exe()
+                .ok()
+                .and_then(|p| {
+                    p.parent()
+                        .and_then(|d| d.parent())
+                        .map(|d| d.join("forge-player.exe"))
+                })
+                .filter(|p| p.is_file())
+            {
+                return candidate;
+            }
             let root = workspace_root();
             let status = Command::new("cargo")
                 .current_dir(&root)
