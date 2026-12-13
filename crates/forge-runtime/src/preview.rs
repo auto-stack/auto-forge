@@ -160,6 +160,12 @@ enum RuntimeBackend {
         shapes: Vec<VerifiedSceneShape>,
         session: AgeSession,
     },
+    View3d {
+        #[allow(dead_code)]
+        entry_module: String,
+        node_name: String,
+        primitive_names: Vec<String>,
+    },
 }
 
 pub struct PreviewSession {
@@ -263,6 +269,23 @@ impl PreviewSession {
                     session: age_session,
                 }
             }
+            VerifiedKind::View3d {
+                entry_module,
+                node_name,
+                observed,
+                ..
+            } => {
+                let primitive_names = observed
+                    .procedural
+                    .as_ref()
+                    .map(|p| p.primitives.iter().map(|pr| pr.name.clone()).collect())
+                    .unwrap_or_default();
+                RuntimeBackend::View3d {
+                    entry_module,
+                    node_name,
+                    primitive_names,
+                }
+            }
         };
 
         let reg = registry.unwrap_or_default();
@@ -324,6 +347,7 @@ impl PreviewSession {
                     .send(msg)
                     .map_err(|errs| RuntimeError::Execution(errs.join("; ")))?;
             }
+            RuntimeBackend::View3d { .. } => {}
         }
         self.frame_seq += 1;
         let obs = self.observe()?;
@@ -402,6 +426,27 @@ impl PreviewSession {
                     source_input_hash: self.source_input_hash.clone(),
                 })
             }
+            RuntimeBackend::View3d {
+                node_name,
+                primitive_names,
+                ..
+            } => {
+                let texts = vec![format!(
+                    "View3D {} ({} primitives)",
+                    node_name,
+                    primitive_names.len()
+                )];
+                Ok(Observation {
+                    session_id: self.session_id,
+                    revision_seq: self.revision_seq,
+                    frame_seq: self.frame_seq,
+                    texts,
+                    states: BTreeMap::new(),
+                    scene_shapes: vec![],
+                    framebuffer_hash: self.source_input_hash.clone(),
+                    source_input_hash: self.source_input_hash.clone(),
+                })
+            }
         }
     }
 
@@ -447,6 +492,7 @@ impl PreviewSession {
                     .run()
                     .map_err(|errs| RuntimeError::Execution(errs.join("; ")))?;
             }
+            RuntimeBackend::View3d { .. } => {}
         }
         self.stopped = false;
         self.runs += 1;
@@ -526,6 +572,7 @@ impl PreviewSession {
                     });
                 }
             }
+            RuntimeBackend::View3d { .. } => {}
         }
         out
     }
@@ -543,7 +590,7 @@ impl PreviewSession {
                     s.close();
                 }
             }
-            RuntimeBackend::Scene2D { .. } => {}
+            RuntimeBackend::Scene2D { .. } | RuntimeBackend::View3d { .. } => {}
         }
         self.staging_dir.take();
         self.closed = true;

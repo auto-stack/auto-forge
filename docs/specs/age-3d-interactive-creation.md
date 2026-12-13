@@ -1,6 +1,6 @@
 # AutoForge V2 · AGE 3D 交互式创作规范（`docs/specs/age-3d-interactive-creation.md`）
 
-> 2026-12-13 · 由 [PLAN-007](../plans/archive/007-age-3d-interactive-creation.md) 交付，对应 `SD-WORLD-01`。当前已实证范围为 **Windows x86_64 AGE 3D AV 创作会话**；3D 原生产物出口（AC / A2R）留待后续扩展，未提前宣称支持。
+> 2026-12-13 · 初版由 [PLAN-007](../plans/archive/007-age-3d-interactive-creation.md) 交付（`SD-WORLD-01`），并由 [PLAN-011](../plans/archive/011-native-view3d-and-gpu-3d-viewport.md)（`SD-VIEW3D-02`）接通原生 `view-3d` 语法与真实 GPU 3D AV 渲染视口（[native-view3d-gpu-viewport.md](native-view3d-gpu-viewport.md)）。当前已实证范围限 **Windows x86_64 桌面 GPU 3D AV 视口与交互创作**；3D 原生 AC / A2R 产物出口由 PLAN-014 承接，在 014 合入前未提前宣称支持。
 
 ## 1. 场景组成与源码归属
 

@@ -7,11 +7,12 @@ pub mod live;
 pub mod preview;
 pub mod selection;
 pub mod topdown;
+pub mod view3d_gpu;
 pub mod world3d;
 
 pub use language::{
-    LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedProject, VerifiedSceneShape,
-    VerifiedWidgetElement,
+    LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedKind, VerifiedProject,
+    VerifiedSceneShape, VerifiedWidgetElement,
 };
 pub use preview::{
     CreationSlotRef, Observation, OwnerRegistrySnapshot, PreviewGrants, PreviewRequest,

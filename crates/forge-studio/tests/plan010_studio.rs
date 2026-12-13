@@ -296,3 +296,76 @@ fn v_studio_fail_close() {
     assert!(!missing_proj.exists(), "must not create bogus project dir");
     assert_eq!(fs::read_to_string(&guard_file).unwrap(), "keep-me");
 }
+
+#[test]
+fn v_studio_view3d_smoke() {
+    let tmp = TempDir::new().unwrap();
+    let proj_dir = tmp.path().join("view3d_proj");
+    fs::create_dir_all(proj_dir.join("src")).unwrap();
+    fs::write(
+        proj_dir.join("src/main.at"),
+        r#"node DuskIsland {
+    view-3d {
+        camera3d cam {
+            eye: (0.0, 4.2, 11.5)
+            target: (0.0, 1.0, 0.0)
+            fov: 48.0
+        }
+        directionalLight sun {
+            direction: (0.45, 0.45, 0.65)
+            color: (1.0, 0.78, 0.48)
+            energy: 1.7
+        }
+        primitive3d ground {
+            kind: "box"
+            width: 10.0
+            height: 0.4
+            depth: 10.0
+            position: (0.0, -0.2, 0.0)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.18, 0.28, 0.24)
+            pickable: false
+        }
+        primitive3d lighthouse_a {
+            kind: "cylinder"
+            radius_top: 0.45
+            radius_bottom: 0.65
+            height: 1.0
+            position: (-2.2, 1.0, 0.0)
+            scale: (1.0, 2.0, 1.0)
+            color: (0.90, 0.88, 0.85)
+            pickable: true
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let out_png = tmp.path().join("view3d.png");
+    let report_json = tmp.path().join("view3d_report.json");
+    let output = Command::new(auto_forge_bin())
+        .args([
+            "--project",
+            proj_dir.to_str().unwrap(),
+            "--smoke-frames",
+            "3",
+            "--smoke-out",
+            out_png.to_str().unwrap(),
+            "--report",
+            report_json.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "auto-forge view-3d smoke failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out_png.is_file());
+    let report: SmokeReport =
+        serde_json::from_str(&fs::read_to_string(&report_json).unwrap()).unwrap();
+    assert!(report.frames_rendered >= 3);
+    assert!(report.non_uniform_pixels);
+}
