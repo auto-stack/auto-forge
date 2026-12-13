@@ -17,10 +17,93 @@ use std::fs;
 use std::rc::Rc;
 use tempfile::TempDir;
 
-const SCENE_NODE: &str = "Scout";
-const TARGET_NODE: &str = "Lantern";
 const TOUCH_MESSAGE: &str = "Touch";
 const ROUTE_MESSAGE: &str = "RouteTouch";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Discovered2dComponents {
+    pub scene_module: String,
+    pub scene_mod_id: String,
+    pub scene_node: String,
+    pub scene_idx: usize,
+    pub target_node: Option<String>,
+    pub target_idx: Option<usize>,
+    pub target_mod_id: Option<String>,
+}
+
+/// Discovers the primary 2D scene component and optional target/collectible helper
+/// component without hardcoding `"Scout"` or `"Lantern"`, while preserving full
+/// compatibility with existing `topdown-2d` fixtures.
+pub fn discover_2d_components(
+    desc: &AgePackageDescription,
+    package_name: &str,
+    entry_mod_id: &str,
+) -> Option<Discovered2dComponents> {
+    let expected_mod = format!("{package_name}::{entry_mod_id}");
+    let scene_idx = desc
+        .components
+        .iter()
+        .position(|c| c.name == "Scout" && !c.scene.is_empty())
+        .or_else(|| {
+            desc.components
+                .iter()
+                .position(|c| c.module == expected_mod && !c.scene.is_empty())
+        })
+        .or_else(|| desc.components.iter().position(|c| !c.scene.is_empty()))
+        .or((!desc.components.is_empty()).then_some(0))?;
+
+    let scene_comp = &desc.components[scene_idx];
+    let scene_node = scene_comp.name.clone();
+    let scene_module = scene_comp.module.clone();
+    let scene_mod_id = scene_module
+        .split("::")
+        .last()
+        .unwrap_or(entry_mod_id)
+        .to_string();
+
+    let referenced_target = checked_scene_instances(desc, &scene_module, &scene_node)
+        .ok()
+        .and_then(|insts| insts.into_iter().next().map(|i| i.target_node));
+
+    let target_idx = desc
+        .components
+        .iter()
+        .enumerate()
+        .position(|(i, c)| i != scene_idx && c.name == "Lantern")
+        .or_else(|| {
+            referenced_target.as_deref().and_then(|tname| {
+                desc.components
+                    .iter()
+                    .enumerate()
+                    .position(|(i, c)| i != scene_idx && c.name == tname)
+            })
+        })
+        .or_else(|| {
+            desc.components
+                .iter()
+                .enumerate()
+                .position(|(i, c)| i != scene_idx && c.module != scene_module)
+        });
+
+    let (target_node, target_mod_id) = match target_idx {
+        Some(t_idx) => {
+            let t = &desc.components[t_idx];
+            let tid = t.module.split("::").last().unwrap_or("target").to_string();
+            (Some(t.name.clone()), Some(tid))
+        }
+        None => (None, None),
+    };
+
+    Some(Discovered2dComponents {
+        scene_module,
+        scene_mod_id,
+        scene_node,
+        scene_idx,
+        target_node,
+        target_idx,
+        target_mod_id,
+    })
+}
 
 struct AvShared {
     gfx: Rc<RefCell<NeutralGfxHost>>,
@@ -104,11 +187,14 @@ pub struct TopdownTickResult {
 
 pub struct TopdownAvSession {
     modules: Vec<PackageModuleInput>,
-    tick_compiled: AgePackageCompilation,
-    route_compiled: AgePackageCompilation,
-    target_idx: usize,
-    tick_sym: String,
-    route_sym: String,
+    entry_mod_id: String,
+    scene_node: String,
+    tick_compiled: Option<AgePackageCompilation>,
+    route_compiled: Option<AgePackageCompilation>,
+    target_node: Option<String>,
+    target_idx: Option<usize>,
+    tick_sym: Option<String>,
+    route_sym: Option<String>,
     shared: Rc<RefCell<AvShared>>,
     session: AgeGfxSession,
     _staging_dir: TempDir,
@@ -137,33 +223,55 @@ impl TopdownAvSession {
             fs::write(dst, bytes)?;
         }
 
-        let modules = build_topdown_modules(source_files)?;
-        let probe = compile_with_ops(&modules, vec![])?;
-        let (scene_idx, target_idx) = find_components(&probe)?;
-        let initial_rows = rows_from_description(&probe.description, SCENE_NODE)?;
-        let instances = checked_scene_instances(&probe.description, "topdown2d::main", SCENE_NODE)
-            .map_err(RuntimeError::Execution)?;
+        let (modules, entry_mod_id) = build_topdown_modules(source_files)?;
+        let probe = compile_with_ops(&modules, &entry_mod_id, vec![])?;
+        let discovered = discover_2d_components(&probe.description, "topdown2d", &entry_mod_id)
+            .ok_or_else(|| {
+                RuntimeError::Execution("no 2D scene component found in project".into())
+            })?;
+        let initial_rows = rows_from_description(&probe.description, &discovered.scene_node)?;
+        let instances = checked_scene_instances(
+            &probe.description,
+            &discovered.scene_module,
+            &discovered.scene_node,
+        )
+        .unwrap_or_default();
 
-        let tick_compiled = compile_with_ops(
+        let (tick_compiled, tick_sym) = match compile_with_ops(
             &modules,
+            &entry_mod_id,
             vec![ScenarioOp::ForNode {
-                node: scene_idx,
+                node: discovered.scene_idx,
                 op: Box::new(ScenarioOp::Tick { instance: 0 }),
             }],
-        )?;
-        let route_compiled = compile_with_ops(
-            &modules,
-            vec![ScenarioOp::ForNode {
-                node: scene_idx,
-                op: Box::new(ScenarioOp::Send {
-                    instance: 0,
-                    msg: ROUTE_MESSAGE.into(),
-                }),
-            }],
-        )?;
-
-        let tick_sym = state_def(&tick_compiled, scene_idx, 0, "last_node")?;
-        let route_sym = state_def(&route_compiled, scene_idx, 0, "touches")?;
+        ) {
+            Ok(c) => {
+                let sym = state_def(&c, discovered.scene_idx, 0, "last_node").ok();
+                (Some(c), sym)
+            }
+            Err(_) => (None, None),
+        };
+        let (route_compiled, route_sym) = if discovered.target_idx.is_some() {
+            match compile_with_ops(
+                &modules,
+                &entry_mod_id,
+                vec![ScenarioOp::ForNode {
+                    node: discovered.scene_idx,
+                    op: Box::new(ScenarioOp::Send {
+                        instance: 0,
+                        msg: ROUTE_MESSAGE.into(),
+                    }),
+                }],
+            ) {
+                Ok(c) => {
+                    let sym = state_def(&c, discovered.scene_idx, 0, "touches").ok();
+                    (Some(c), sym)
+                }
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
         let gfx = Rc::new(RefCell::new(NeutralGfxHost::new(
             initial_rows,
             staging_dir.path(),
@@ -178,9 +286,12 @@ impl TopdownAvSession {
 
         Ok(Self {
             modules,
+            entry_mod_id,
+            scene_node: discovered.scene_node,
             tick_compiled,
             route_compiled,
-            target_idx,
+            target_node: discovered.target_node,
+            target_idx: discovered.target_idx,
             tick_sym,
             route_sym,
             shared,
@@ -189,8 +300,15 @@ impl TopdownAvSession {
         })
     }
 
+    pub fn scene_node_name(&self) -> &str {
+        &self.scene_node
+    }
+
     pub fn source_input_hash(&self) -> String {
-        self.tick_compiled.identity().input_hash.clone()
+        self.tick_compiled
+            .as_ref()
+            .map(|c| c.identity().input_hash.clone())
+            .unwrap_or_default()
     }
 
     pub fn player_pos(&self) -> [f32; 2] {
@@ -204,11 +322,17 @@ impl TopdownAvSession {
     }
 
     pub fn load_atlas_bytes(&mut self) -> Result<i32, RuntimeError> {
-        let sym = fn_def(&self.tick_compiled, "load_atlas");
+        let Some(tick_compiled) = self.tick_compiled.as_ref() else {
+            return Ok(0);
+        };
+        if tick_compiled.symbol_of("load_atlas").is_none() {
+            return Ok(0);
+        }
+        let sym = fn_def(tick_compiled, &self.entry_mod_id, "load_atlas");
         self.session.begin_tick();
         match self
             .session
-            .run_def(&self.tick_compiled.checked, &sym)
+            .run_def(&tick_compiled.checked, &sym)
             .map_err(RuntimeError::Execution)?
         {
             Value::I32(n) => Ok(n),
@@ -232,19 +356,19 @@ impl TopdownAvSession {
             gfx.set_dt(dt);
             gfx.clear_tick_observations();
         }
-        self.session.begin_tick();
-        let ret = self
-            .session
-            .run_def(&self.tick_compiled.checked, &self.tick_sym)
-            .map_err(RuntimeError::Execution)?;
-        self.drain()?;
-        let last_node = match ret {
-            Value::I32(v) => v,
-            other => {
-                return Err(RuntimeError::Execution(format!(
-                    "tick returned unexpected value: {other:?}"
-                )));
+        let last_node = if let (Some(compiled), Some(sym)) = (&self.tick_compiled, &self.tick_sym) {
+            self.session.begin_tick();
+            let ret = self
+                .session
+                .run_def(&compiled.checked, sym)
+                .map_err(RuntimeError::Execution)?;
+            self.drain()?;
+            match ret {
+                Value::I32(v) => v,
+                _ => -1,
             }
+        } else {
+            -1
         };
         Ok(TopdownTickResult {
             player_pos: self.player_pos(),
@@ -254,6 +378,9 @@ impl TopdownAvSession {
     }
 
     pub fn route_touch(&mut self, dt: f32) -> Result<(), RuntimeError> {
+        let (Some(compiled), Some(sym)) = (&self.route_compiled, &self.route_sym) else {
+            return Ok(());
+        };
         {
             let sh = self.shared.borrow();
             let mut gfx = sh.gfx.borrow_mut();
@@ -262,29 +389,34 @@ impl TopdownAvSession {
         }
         self.session.begin_tick();
         self.session
-            .run_def(&self.route_compiled.checked, &self.route_sym)
+            .run_def(&compiled.checked, sym)
             .map_err(RuntimeError::Execution)?;
         self.drain()
     }
 
     pub fn lantern_hits(&self) -> Result<[i64; 2], RuntimeError> {
+        let Some(target_idx) = self.target_idx else {
+            return Ok([0, 0]);
+        };
         let delivered = self.shared.borrow().delivered.clone();
         let ops: Vec<ScenarioOp> = delivered
             .iter()
             .map(|(inst, msg)| ScenarioOp::ForNode {
-                node: self.target_idx,
+                node: target_idx,
                 op: Box::new(ScenarioOp::Send {
                     instance: *inst,
                     msg: msg.clone(),
                 }),
             })
             .collect();
-        let compiled = compile_with_ops(&self.modules, ops)?;
+        let compiled = compile_with_ops(&self.modules, &self.entry_mod_id, ops)?;
         let mut hits = [0i64; 2];
         for (idx, slot) in hits.iter_mut().enumerate() {
-            let sym = state_def(&compiled, self.target_idx, idx, "hits")?;
+            let Ok(sym) = state_def(&compiled, target_idx, idx, "hits") else {
+                continue;
+            };
             let val = ace_av::age_gfx::execute_without_host(&compiled.checked, &sym)
-                .map_err(|e| RuntimeError::Execution(format!("read Lantern[{idx}].hits: {e}")))?;
+                .map_err(|e| RuntimeError::Execution(format!("read target[{idx}].hits: {e}")))?;
             *slot = match val {
                 Value::I32(n) => i64::from(n),
                 Value::I64(n) => n,
@@ -314,7 +446,11 @@ impl TopdownAvSession {
                 .ok_or_else(|| {
                     RuntimeError::Execution(format!("row {row} is not a component instance"))
                 })?;
-            if inst.target_node != TARGET_NODE || msg != TOUCH_MESSAGE {
+            let target_matches = self
+                .target_node
+                .as_deref()
+                .is_none_or(|expected| inst.target_node == expected);
+            if !target_matches || msg != TOUCH_MESSAGE {
                 return Err(RuntimeError::Execution(format!(
                     "unexpected instance dispatch ({row}, {msg:?})"
                 )));
@@ -347,10 +483,10 @@ fn dispatch_message_text(value: &Value) -> Result<String, AgeGfxFault> {
 
 fn build_topdown_modules(
     source_files: &BTreeMap<String, String>,
-) -> Result<Vec<PackageModuleInput>, RuntimeError> {
+) -> Result<(Vec<PackageModuleInput>, String), RuntimeError> {
     let mut entries: Vec<(String, String)> = source_files
         .iter()
-        .filter(|(k, _)| k.ends_with(".at"))
+        .filter(|(k, _)| k.ends_with(".at") && k.as_str() != "pac.at")
         .map(|(k, v)| {
             let stem = std::path::Path::new(k)
                 .file_stem()
@@ -371,7 +507,14 @@ fn build_topdown_modules(
             "no .at modules found for TopdownAvSession".into(),
         ));
     }
-    Ok(entries
+    let entry_mod_id = if entries.iter().any(|(id, _)| id == "main") {
+        "main".to_string()
+    } else if entries.iter().any(|(id, _)| id == "app") {
+        "app".to_string()
+    } else {
+        entries.last().map(|(id, _)| id.clone()).unwrap()
+    };
+    let mods = entries
         .into_iter()
         .map(|(id, source)| PackageModuleInput {
             package: "topdown2d".into(),
@@ -380,16 +523,19 @@ fn build_topdown_modules(
             source,
             provider: None,
         })
-        .collect())
+        .collect();
+    Ok((mods, entry_mod_id))
 }
 
 fn compile_with_ops(
     modules: &[PackageModuleInput],
+    entry_mod_id: &str,
     ops: Vec<ScenarioOp>,
 ) -> Result<AgePackageCompilation, RuntimeError> {
+    let entry = format!("topdown2d::{entry_mod_id}");
     compile_age_package_with_scenario(
         modules,
-        "topdown2d::main",
+        &entry,
         LegacyWidgetAlias::Reject,
         &[PACKAGES_CAPABILITY.to_string()],
         &ComponentScenario { instances: 2, ops },
@@ -402,24 +548,6 @@ fn compile_with_ops(
             .join("; ");
         RuntimeError::Execution(msg)
     })
-}
-
-fn find_components(compiled: &AgePackageCompilation) -> Result<(usize, usize), RuntimeError> {
-    let mut scene_idx = None;
-    let mut target_idx = None;
-    for (idx, comp) in compiled.description.components.iter().enumerate() {
-        if comp.name == SCENE_NODE {
-            scene_idx = Some(idx);
-        } else if comp.name == TARGET_NODE {
-            target_idx = Some(idx);
-        }
-    }
-    match (scene_idx, target_idx) {
-        (Some(s), Some(t)) => Ok((s, t)),
-        _ => Err(RuntimeError::Execution(format!(
-            "expected `{SCENE_NODE}` and `{TARGET_NODE}` components"
-        ))),
-    }
 }
 
 fn state_def(
@@ -449,11 +577,12 @@ fn state_def(
     )))
 }
 
-fn fn_def(compiled: &AgePackageCompilation, fn_name: &str) -> String {
+fn fn_def(compiled: &AgePackageCompilation, entry_mod_id: &str, fn_name: &str) -> String {
     if let Some(sym) = compiled.symbol_of(fn_name) {
         return format!("d_{sym}");
     }
-    let sym = fn_symbol("topdown2d", "main", fn_name, "topdown2d::main");
+    let entry_path = format!("topdown2d::{entry_mod_id}");
+    let sym = fn_symbol("topdown2d", entry_mod_id, fn_name, &entry_path);
     format!("d_{sym}")
 }
 

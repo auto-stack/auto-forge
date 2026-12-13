@@ -37,6 +37,14 @@ pub struct VerifiedWidgetElement {
     pub is_input: bool,
     pub onclick_msg: Option<String>,
     pub member_path: Vec<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub bind_field: Option<String>,
+    #[serde(default)]
+    pub text_index: Option<usize>,
+    #[serde(default)]
+    pub children: Vec<VerifiedWidgetElement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +65,7 @@ pub enum VerifiedKind {
         source: String,
         node_name: String,
         elements: Vec<VerifiedWidgetElement>,
+        view_tree: Vec<VerifiedWidgetElement>,
     },
     Scene2D {
         modules: Vec<(String, String)>,
@@ -180,7 +189,13 @@ impl LanguagePort {
         })?;
 
         let mut elements = Vec::new();
-        collect_widget_elements(&node.view.tree, &["view".into()], &mut elements);
+        let mut text_cursor = 0usize;
+        let view_tree = collect_widget_tree(
+            &node.view.tree,
+            &["view".into()],
+            &mut elements,
+            &mut text_cursor,
+        );
 
         Ok(VerifiedProject {
             profile: ProjectProfileKind::UiWidget,
@@ -190,6 +205,7 @@ impl LanguagePort {
                 source: source.clone(),
                 node_name: node.name.name.clone(),
                 elements,
+                view_tree,
             },
         })
     }
@@ -428,11 +444,13 @@ impl LanguagePort {
     }
 }
 
-fn collect_widget_elements(
+fn collect_widget_tree(
     items: &[ComponentViewItem],
     prefix: &[String],
-    out: &mut Vec<VerifiedWidgetElement>,
-) {
+    flat_inputs_buttons: &mut Vec<VerifiedWidgetElement>,
+    text_cursor: &mut usize,
+) -> Vec<VerifiedWidgetElement> {
+    let mut tree = Vec::new();
     let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in items {
         if let ComponentViewItem::Element(el) = item {
@@ -450,6 +468,8 @@ fn collect_widget_elements(
             member.push(format!("{}[{}]", el.tag, label_key));
 
             let mut onclick_msg = None;
+            let mut placeholder = None;
+            let mut bind_field = None;
             for child in &el.items {
                 if let ComponentViewItem::Entry(entry) = child {
                     if entry.key == "onclick" {
@@ -465,23 +485,67 @@ fn collect_widget_elements(
                                 }
                             }
                         }
+                    } else if entry.key == "placeholder" {
+                        if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) =
+                            &entry.value
+                        {
+                            if let ExprKind::StrLit(s) = &expr.kind {
+                                placeholder = Some(s.clone());
+                            }
+                        }
+                    } else if matches!(entry.key.as_str(), "value" | "bind" | "text" | "model") {
+                        if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) =
+                            &entry.value
+                        {
+                            if let ExprKind::Field { base, name } = &expr.kind {
+                                if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") {
+                                    bind_field = Some(name.name.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            if el.tag == "button" || el.tag == "input" {
-                out.push(VerifiedWidgetElement {
-                    tag: el.tag.clone(),
-                    label,
-                    is_input: el.tag == "input",
-                    onclick_msg,
-                    member_path: member.clone(),
-                });
+            let is_input = matches!(el.tag.as_str(), "input" | "text_input");
+            let text_index = if el.tag == "text" {
+                let idx = *text_cursor;
+                *text_cursor += 1;
+                Some(idx)
+            } else {
+                None
+            };
+
+            let flat_node = VerifiedWidgetElement {
+                tag: el.tag.clone(),
+                label: label.clone(),
+                is_input,
+                onclick_msg: onclick_msg.clone(),
+                member_path: member.clone(),
+                placeholder: placeholder.clone().or_else(|| {
+                    if is_input {
+                        label.clone()
+                    } else {
+                        None
+                    }
+                }),
+                bind_field: bind_field.clone(),
+                text_index,
+                children: Vec::new(),
+            };
+            if el.tag == "button" || is_input {
+                flat_inputs_buttons.push(flat_node.clone());
             }
 
-            collect_widget_elements(&el.items, &member, out);
+            let children =
+                collect_widget_tree(&el.items, &member, flat_inputs_buttons, text_cursor);
+            tree.push(VerifiedWidgetElement {
+                children,
+                ..flat_node
+            });
         }
     }
+    tree
 }
 
 fn extract_scene_shapes(

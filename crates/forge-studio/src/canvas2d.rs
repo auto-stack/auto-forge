@@ -2,7 +2,59 @@
 
 use forge_runtime::{VerifiedSceneShape, ViewportTransform};
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
+use iced::widget::image::Handle as ImageHandle;
 use iced::{mouse, Color, Point, Rectangle, Size};
+use std::collections::BTreeMap;
+
+/// Decodes PNG byte blobs into cached `iced::widget::image::Handle` textures.
+pub fn decode_png_sprites(
+    asset_files: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, ImageHandle> {
+    let mut out = BTreeMap::new();
+    for (rel, bytes) in asset_files {
+        if !rel.to_ascii_lowercase().ends_with(".png") {
+            continue;
+        }
+        if let Ok(img) = image::load_from_memory(bytes) {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            if w > 0 && h > 0 {
+                out.insert(rel.clone(), ImageHandle::from_rgba(w, h, rgba.into_raw()));
+            }
+        }
+    }
+    out
+}
+
+/// Resolves the best PNG sprite handle for a 2D instance name, falling back to `atlas.png` or any
+/// non-background sprite when provided in the project's `assets/`.
+pub fn find_sprite_for_shape<'a>(
+    shape_name: &str,
+    sprites: &'a BTreeMap<String, ImageHandle>,
+) -> Option<&'a ImageHandle> {
+    if sprites.is_empty() {
+        return None;
+    }
+    let lower = shape_name.to_ascii_lowercase();
+    if let Some((_, h)) = sprites.iter().find(|(rel, _)| {
+        let stem = std::path::Path::new(rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        !stem.is_empty() && (lower == stem || lower.contains(&stem) || stem.contains(&lower))
+    }) {
+        return Some(h);
+    }
+    if lower.contains("ground") || lower.contains("floor") || lower.contains("backdrop") {
+        return None;
+    }
+    sprites
+        .iter()
+        .find(|(rel, _)| rel.to_ascii_lowercase().contains("atlas"))
+        .or_else(|| sprites.iter().next())
+        .map(|(_, h)| h)
+}
 
 /// Computes an ergonomic `ViewportTransform` that frames meter/tile-scaled `Scene2D`
 /// scenes cleanly while preserving `zoom = 1.0` for pixel-space scenes.
@@ -96,6 +148,7 @@ pub struct Canvas2dProgram {
     pub viewport: ViewportTransform,
     pub selected_instance: Option<String>,
     pub accent_rgb: [f32; 3],
+    pub sprites: BTreeMap<String, ImageHandle>,
 }
 
 impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Canvas2dProgram {
@@ -156,21 +209,25 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             let top_left = Point::new(center.x - w_px * 0.5, center.y - h_px * 0.5);
             let fill_color = resolve_shape_color(shape, idx);
 
-            match shape.kind.as_str() {
-                "circle" => {
-                    let radius = (w_px.max(h_px) * 0.5).max(3.0);
-                    frame.fill(&Path::circle(center, radius), fill_color);
-                }
-                "line" => {
-                    let p0 = Point::new(center.x - w_px * 0.5, center.y);
-                    let p1 = Point::new(center.x + w_px * 0.5, center.y);
-                    frame.stroke(
-                        &Path::line(p0, p1),
-                        Stroke::default().with_color(fill_color).with_width(3.0),
-                    );
-                }
-                _ => {
-                    frame.fill_rectangle(top_left, Size::new(w_px, h_px), fill_color);
+            if let Some(sprite) = find_sprite_for_shape(&shape.instance_name, &self.sprites) {
+                frame.draw_image(Rectangle::new(top_left, Size::new(w_px, h_px)), sprite);
+            } else {
+                match shape.kind.as_str() {
+                    "circle" => {
+                        let radius = (w_px.max(h_px) * 0.5).max(3.0);
+                        frame.fill(&Path::circle(center, radius), fill_color);
+                    }
+                    "line" => {
+                        let p0 = Point::new(center.x - w_px * 0.5, center.y);
+                        let p1 = Point::new(center.x + w_px * 0.5, center.y);
+                        frame.stroke(
+                            &Path::line(p0, p1),
+                            Stroke::default().with_color(fill_color).with_width(3.0),
+                        );
+                    }
+                    _ => {
+                        frame.fill_rectangle(top_left, Size::new(w_px, h_px), fill_color);
+                    }
                 }
             }
 

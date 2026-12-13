@@ -149,6 +149,7 @@ enum RuntimeBackend {
         source: String,
         node_name: String,
         elements: Vec<VerifiedWidgetElement>,
+        view_tree: Vec<VerifiedWidgetElement>,
         program: ComponentEventSessionProgram,
         session: Option<ComponentEventSession>,
     },
@@ -235,6 +236,7 @@ impl PreviewSession {
                 source,
                 node_name,
                 elements,
+                view_tree,
             } => {
                 let program = ComponentEventSessionProgram::compile(
                     &source,
@@ -248,6 +250,7 @@ impl PreviewSession {
                     source,
                     node_name,
                     elements,
+                    view_tree,
                     program,
                     session: Some(session),
                 }
@@ -552,6 +555,20 @@ impl PreviewSession {
         let obs = self.observe()?;
         self.last_observation = Some(obs.clone());
         Ok(obs)
+    }
+
+    pub fn ui_elements(&self) -> &[VerifiedWidgetElement] {
+        match &self.backend {
+            RuntimeBackend::Ui { elements, .. } => elements,
+            _ => &[],
+        }
+    }
+
+    pub fn view_tree(&self) -> &[VerifiedWidgetElement] {
+        match &self.backend {
+            RuntimeBackend::Ui { view_tree, .. } => view_tree,
+            _ => &[],
+        }
     }
 
     pub fn hit_elements(&self) -> Vec<HitElement> {

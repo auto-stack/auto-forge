@@ -3,12 +3,15 @@
 use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
-use crate::canvas2d::{fit_2d_viewport, pick_shape_at_logical, Canvas2dProgram};
+use crate::canvas2d::{
+    decode_png_sprites, fit_2d_viewport, pick_shape_at_logical, Canvas2dProgram,
+};
 use crate::export_modal::ExportModalState;
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
 use crate::workbench::{WorkbenchTab, WorkbenchUiState};
+use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use forge_agent::{
     AgentOrchestrator, AgentPort, AsyncJobPreparation, CancelToken, JobState, ProviderConfig,
@@ -24,8 +27,9 @@ use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::{
     ComponentFieldValue, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
-    ViewportTransform,
+    VerifiedWidgetElement, ViewportTransform,
 };
+use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{button, canvas, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
 use iced_wgpu::core::keyboard;
@@ -51,10 +55,11 @@ impl StudioModeLabel {
     }
 }
 
-/// Messages produced by clicking inside the created product surface.
+/// Messages produced by interacting inside the created product surface.
 #[derive(Clone, Debug)]
 pub enum ProductMsg {
     Interact(String),
+    InputChanged(String, String),
 }
 
 /// Iced `SurfaceUi` rendering the live product view derived from `ForgeAppSession`.
@@ -67,6 +72,10 @@ pub struct ProductSurfaceUi {
     pub accent_rgb: [f32; 3],
     pub texts: Vec<String>,
     pub states: BTreeMap<String, String>,
+    pub view_tree: Vec<VerifiedWidgetElement>,
+    pub input_drafts: BTreeMap<String, String>,
+    pub sprite_handles: BTreeMap<String, ImageHandle>,
+    pub sprite_cache_rev: u64,
     pub scene_shapes: Vec<VerifiedSceneShape>,
     pub viewport: ViewportTransform,
     pub selected_node: Option<String>,
@@ -74,6 +83,7 @@ pub struct ProductSurfaceUi {
     pub interaction_count: usize,
     pub primary_event: Option<String>,
     pub pending_clicked: Option<String>,
+    pub pending_input: Option<(String, String)>,
 }
 
 impl Default for ProductSurfaceUi {
@@ -86,6 +96,10 @@ impl Default for ProductSurfaceUi {
             accent_rgb: [0.16, 0.38, 0.78],
             texts: Vec::new(),
             states: BTreeMap::new(),
+            view_tree: Vec::new(),
+            input_drafts: BTreeMap::new(),
+            sprite_handles: BTreeMap::new(),
+            sprite_cache_rev: 0,
             scene_shapes: Vec::new(),
             viewport: ViewportTransform::default(),
             selected_node: None,
@@ -93,6 +107,7 @@ impl Default for ProductSurfaceUi {
             interaction_count: 0,
             primary_event: None,
             pending_clicked: None,
+            pending_input: None,
         }
     }
 }
@@ -103,6 +118,11 @@ impl ProductSurfaceUi {
         self.viewport = session.viewport;
         self.project_title = session.project.revision.project_id.clone();
         self.revision_label = format!("r{}", session.project.revision.seq);
+        self.view_tree = session.live.view_tree().to_vec();
+        if self.sprite_cache_rev != session.project.revision.seq {
+            self.sprite_handles = decode_png_sprites(&session.project.asset_files);
+            self.sprite_cache_rev = session.project.revision.seq;
+        }
         if let Some(obs) = session.live_edit.as_mut().and_then(|le| le.observe().ok()) {
             self.texts = obs.texts;
             self.states = obs
@@ -115,6 +135,9 @@ impl ProductSurfaceUi {
             self.texts = obs.texts;
             self.states = obs.states;
             self.scene_shapes = obs.scene_shapes;
+        }
+        for (k, v) in &self.input_drafts {
+            self.states.entry(k.clone()).or_insert_with(|| v.clone());
         }
         self.selected_node = session
             .selection
@@ -153,6 +176,95 @@ fn format_component_field_value(val: &ComponentFieldValue) -> String {
     }
 }
 
+fn tree_has_buttons(nodes: &[VerifiedWidgetElement]) -> bool {
+    nodes
+        .iter()
+        .any(|n| (n.tag == "button" && n.onclick_msg.is_some()) || tree_has_buttons(&n.children))
+}
+
+fn render_product_node<'a>(
+    node: &'a VerifiedWidgetElement,
+    texts: &'a [String],
+    states: &'a BTreeMap<String, String>,
+    drafts: &'a BTreeMap<String, String>,
+) -> Element<'a, ProductMsg, iced::Theme, iced_wgpu::Renderer> {
+    match node.tag.as_str() {
+        "col" => {
+            let mut c = column![].spacing(8);
+            for child in &node.children {
+                c = c.push(render_product_node(child, texts, states, drafts));
+            }
+            c.into()
+        }
+        "row" => {
+            let mut r = row![].spacing(8).align_y(Alignment::Center);
+            for child in &node.children {
+                r = r.push(render_product_node(child, texts, states, drafts));
+            }
+            r.into()
+        }
+        "text" => {
+            let display = node
+                .text_index
+                .and_then(|idx| texts.get(idx))
+                .cloned()
+                .or_else(|| node.label.clone())
+                .unwrap_or_default();
+            text(display).size(15).into()
+        }
+        "input" | "text_input" => {
+            let field_key = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| node.member_path.join("."));
+            let placeholder = node
+                .placeholder
+                .as_deref()
+                .or(node.label.as_deref())
+                .unwrap_or("Enter text...");
+            let current = drafts
+                .get(&field_key)
+                .or_else(|| node.bind_field.as_ref().and_then(|f| states.get(f)))
+                .map(String::as_str)
+                .unwrap_or("");
+            let id_key = format!("product-input-{field_key}");
+            container(
+                text_input(placeholder, current)
+                    .on_input(move |v| ProductMsg::InputChanged(field_key.clone(), v))
+                    .padding(6)
+                    .size(14),
+            )
+            .id(Id::from(id_key))
+            .width(Length::Fill)
+            .into()
+        }
+        "button" => {
+            let msg = node
+                .onclick_msg
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "Interact".to_string());
+            let label = node.label.clone().unwrap_or_else(|| msg.clone());
+            container(button(text(label).size(14)).on_press(ProductMsg::Interact(msg.clone())))
+                .id(Id::from(format!("product-btn-{msg}")))
+                .into()
+        }
+        _ => {
+            if node.children.is_empty() {
+                let fallback = node.label.clone().unwrap_or_default();
+                text(fallback).size(14).into()
+            } else {
+                let mut c = column![].spacing(6);
+                for child in &node.children {
+                    c = c.push(render_product_node(child, texts, states, drafts));
+                }
+                c.into()
+            }
+        }
+    }
+}
+
 impl SurfaceUi for ProductSurfaceUi {
     type Message = ProductMsg;
 
@@ -164,6 +276,7 @@ impl SurfaceUi for ProductSurfaceUi {
                     viewport: self.viewport,
                     selected_instance: self.selected_instance.clone(),
                     accent_rgb: self.accent_rgb,
+                    sprites: self.sprite_handles.clone(),
                 })
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -175,6 +288,31 @@ impl SurfaceUi for ProductSurfaceUi {
         }
 
         let accent = Color::from_rgb(self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2]);
+        let mut live_card_col = column![text("Live Product View").size(14)].spacing(8);
+        if self.view_tree.is_empty() {
+            live_card_col = live_card_col.push(
+                text(if self.texts.is_empty() {
+                    "(no rendered text nodes)".to_string()
+                } else {
+                    self.texts.join("  |  ")
+                })
+                .size(16),
+            );
+        } else {
+            for node in &self.view_tree {
+                live_card_col = live_card_col.push(render_product_node(
+                    node,
+                    &self.texts,
+                    &self.states,
+                    &self.input_drafts,
+                ));
+            }
+            if !self.texts.is_empty() {
+                live_card_col =
+                    live_card_col.push(text(format!("State: {}", self.texts.join(" | "))).size(12));
+            }
+        }
+
         let mut body = column![
             container(
                 row![
@@ -196,31 +334,20 @@ impl SurfaceUi for ProductSurfaceUi {
                 },
                 ..Default::default()
             }),
-            container(
-                column![
-                    text("Live Product Texts").size(14),
-                    text(if self.texts.is_empty() {
-                        "(no rendered text nodes)".to_string()
-                    } else {
-                        self.texts.join("  |  ")
-                    })
-                    .size(16),
-                ]
-                .spacing(6),
-            )
-            .id(Id::from("product-canvas"))
-            .padding(14)
-            .width(Length::Fill)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.95, 0.96, 0.99))),
-                text_color: Some(Color::from_rgb(0.10, 0.12, 0.18)),
-                border: Border {
-                    color: Color::from_rgb(0.75, 0.79, 0.87),
-                    width: 1.5,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            }),
+            container(live_card_col)
+                .id(Id::from("product-canvas"))
+                .padding(14)
+                .width(Length::Fill)
+                .style(|_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(Color::from_rgb(0.95, 0.96, 0.99))),
+                    text_color: Some(Color::from_rgb(0.10, 0.12, 0.18)),
+                    border: Border {
+                        color: Color::from_rgb(0.75, 0.79, 0.87),
+                        width: 1.5,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }),
         ]
         .spacing(12);
 
@@ -244,20 +371,22 @@ impl SurfaceUi for ProductSurfaceUi {
             );
         }
 
-        let evt_name = self
-            .primary_event
-            .clone()
-            .unwrap_or_else(|| "Interact".to_string());
-        body = body.push(
-            container(
-                button(text(format!(
-                    "{} (actions: {})",
-                    evt_name, self.interaction_count
-                )))
-                .on_press(ProductMsg::Interact(evt_name.clone())),
-            )
-            .id(Id::from("product-primary-action")),
-        );
+        if !tree_has_buttons(&self.view_tree) {
+            let evt_name = self
+                .primary_event
+                .clone()
+                .unwrap_or_else(|| "Interact".to_string());
+            body = body.push(
+                container(
+                    button(text(format!(
+                        "{} (actions: {})",
+                        evt_name, self.interaction_count
+                    )))
+                    .on_press(ProductMsg::Interact(evt_name.clone())),
+                )
+                .id(Id::from("product-primary-action")),
+            );
+        }
 
         let content: Element<'_, Self::Message, iced::Theme, iced_wgpu::Renderer> = container(body)
             .padding(24)
@@ -268,8 +397,16 @@ impl SurfaceUi for ProductSurfaceUi {
     }
 
     fn update(&mut self, message: Self::Message) {
-        let ProductMsg::Interact(evt) = message;
-        self.pending_clicked = Some(evt);
+        match message {
+            ProductMsg::Interact(evt) => {
+                self.pending_clicked = Some(evt);
+            }
+            ProductMsg::InputChanged(field, val) => {
+                self.input_drafts.insert(field.clone(), val.clone());
+                self.states.insert(field.clone(), val.clone());
+                self.pending_input = Some((field, val));
+            }
+        }
     }
 
     fn background(&self) -> Color {
@@ -325,6 +462,7 @@ pub enum StudioOverlayMsg {
     AssetLicenseChanged(String),
     ImportAsset,
     UndoLastAsset,
+    AuditionAsset(usize),
     ToggleExportModal,
     CloseExportModal,
     ExportNameChanged(String),
@@ -1005,18 +1143,31 @@ impl SurfaceUi for StudioOverlayUi {
                 }
                 WorkbenchTab::Assets => {
                     wb_col = wb_col.push(text("Managed Assets").size(12));
-                    for asset in self.workbench.assets.iter().take(6) {
+                    for (idx, asset) in self.workbench.assets.iter().take(6).enumerate() {
                         let gen_txt = asset
                             .live_generation
                             .map(|g| format!(" gen={g}"))
                             .unwrap_or_default();
-                        wb_col = wb_col.push(
-                            text(format!(
-                                "{} ({}B, {}){}",
-                                asset.rel_path, asset.byte_len, asset.sha256_prefix, gen_txt
-                            ))
-                            .size(11),
-                        );
+                        let label_row = row![text(format!(
+                            "{} ({}B, {}){}",
+                            asset.rel_path, asset.byte_len, asset.sha256_prefix, gen_txt
+                        ))
+                        .size(11)]
+                        .spacing(4)
+                        .align_y(Alignment::Center);
+                        let lower = asset.rel_path.to_ascii_lowercase();
+                        let row_with_play = if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+                            label_row.push(
+                                container(
+                                    button(text("Play Sound").size(10))
+                                        .on_press(StudioOverlayMsg::AuditionAsset(idx)),
+                                )
+                                .id(Id::from(format!("asset-play-{idx}"))),
+                            )
+                        } else {
+                            label_row
+                        };
+                        wb_col = wb_col.push(row_with_play);
                     }
                     wb_col =
                         wb_col
@@ -1204,6 +1355,7 @@ pub struct StudioRuntime {
     pub workbench: WorkbenchUiState,
     pub export_modal: ExportModalState,
     pub jobs: BackgroundJobManager,
+    pub audio: AudioEngine,
     pub product_events_dispatched: usize,
     pub selected_node: Option<String>,
     pub width: u32,
@@ -1251,13 +1403,7 @@ impl StudioRuntime {
             None
         };
 
-        let topdown = if session.live.profile == ProjectProfileKind::Scene2D
-            && session
-                .project
-                .source_files
-                .values()
-                .any(|s| s.contains("node Scout"))
-        {
+        let topdown = if session.live.profile == ProjectProfileKind::Scene2D {
             TopdownAvSession::start(&session.project.source_files, &session.project.asset_files)
                 .ok()
         } else {
@@ -1265,6 +1411,13 @@ impl StudioRuntime {
         };
 
         let asset_generations = AssetGenerationManager::new(&session.project.revision.project_id);
+        let mut audio = AudioEngine::new_default();
+        for (rel, bytes) in &session.project.asset_files {
+            let lower = rel.to_ascii_lowercase();
+            if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+                let _ = audio.load_bytes(rel, bytes.clone());
+            }
+        }
 
         let mut rt = Self {
             session,
@@ -1283,6 +1436,7 @@ impl StudioRuntime {
             workbench: WorkbenchUiState::default(),
             export_modal: ExportModalState::default(),
             jobs: BackgroundJobManager::new(),
+            audio,
             product_events_dispatched: 0,
             selected_node: None,
             width,
@@ -1316,6 +1470,31 @@ impl StudioRuntime {
 
     pub fn set_provider_override(&mut self, provider: Arc<dyn AgentPort>) {
         self.provider_override = Some(provider);
+    }
+
+    pub fn set_audio_engine_for_test(&mut self, mut engine: AudioEngine) {
+        for (rel, bytes) in &self.session.project.asset_files {
+            let lower = rel.to_ascii_lowercase();
+            if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+                let _ = engine.load_bytes(rel, bytes.clone());
+            }
+        }
+        self.audio = engine;
+    }
+
+    pub fn audition_audio_asset(&mut self, rel_path: &str) -> Result<(), String> {
+        let bytes = self
+            .session
+            .project
+            .asset_files
+            .get(rel_path)
+            .cloned()
+            .ok_or_else(|| format!("missing audio asset `{rel_path}`"))?;
+        self.audio.load_bytes(rel_path, bytes)?;
+        self.audio.play_sfx(rel_path, 0.85, 1.0)?;
+        self.workbench.asset_error = None;
+        self.workbench.asset_status = format!("Playing audio `{rel_path}`");
+        Ok(())
     }
 
     pub fn refit_2d_viewport(&mut self) {
@@ -1437,14 +1616,15 @@ impl StudioRuntime {
         self.product_ui.sync_from_session(&mut self.session);
         if let Some(td) = &self.topdown {
             let [sx, sy] = td.player_pos();
-            if let Some(scout) = self
+            let actor_idx = self
                 .product_ui
                 .scene_shapes
-                .iter_mut()
-                .find(|s| s.instance_name == "scout")
-            {
-                scout.x = sx;
-                scout.y = sy;
+                .iter()
+                .position(|s| s.instance_name == "scout")
+                .or_else(|| (self.product_ui.scene_shapes.len() > 1).then_some(1));
+            if let Some(actor) = actor_idx.and_then(|i| self.product_ui.scene_shapes.get_mut(i)) {
+                actor.x = sx;
+                actor.y = sy;
             }
         }
         self.overlay_ui.sync_from_session(&self.session);
@@ -1499,16 +1679,40 @@ impl StudioRuntime {
 
         if !msgs.is_empty() {
             self.product_ui.pending_clicked.take();
+            self.product_ui.pending_input.take();
             for msg in msgs {
                 self.handle_overlay_msg(msg)?;
             }
-        } else if let Some(evt) = self.product_ui.pending_clicked.take() {
-            if matches!(
-                self.session.dispatcher.mode,
-                InteractionMode::Create | InteractionMode::Play
-            ) && dispatch_product_both(&mut self.session, &evt)
-            {
-                self.product_events_dispatched += 1;
+        } else {
+            if let Some((field, val)) = self.product_ui.pending_input.take() {
+                self.product_ui.states.insert(field.clone(), val.clone());
+                let matched =
+                    self.session
+                        .project
+                        .source_index
+                        .entries
+                        .iter()
+                        .find_map(|e| match &e.kind {
+                            SourceEntryKind::Handler { msg }
+                                if msg.eq_ignore_ascii_case("InputChanged")
+                                    || msg.eq_ignore_ascii_case(&format!("Set{field}")) =>
+                            {
+                                Some(msg.clone())
+                            }
+                            _ => None,
+                        });
+                if let Some(m) = matched {
+                    let _ = dispatch_product_both(&mut self.session, &m);
+                }
+            }
+            if let Some(evt) = self.product_ui.pending_clicked.take() {
+                if matches!(
+                    self.session.dispatcher.mode,
+                    InteractionMode::Create | InteractionMode::Play
+                ) && dispatch_product_both(&mut self.session, &evt)
+                {
+                    self.product_events_dispatched += 1;
+                }
             }
         }
         self.sync_surfaces();
@@ -1647,6 +1851,14 @@ impl StudioRuntime {
             StudioOverlayMsg::UndoLastAsset => {
                 self.workbench
                     .undo_last_asset(&mut self.session, &mut self.asset_generations);
+            }
+            StudioOverlayMsg::AuditionAsset(idx) => {
+                if let Some(rel) = self.workbench.assets.get(idx).map(|a| a.rel_path.clone()) {
+                    if let Err(err) = self.audition_audio_asset(&rel) {
+                        self.workbench.asset_error = Some(err.clone());
+                        self.workbench.asset_status = format!("Audio playback failed: {err}");
+                    }
+                }
             }
             StudioOverlayMsg::ToggleExportModal => {
                 self.export_modal.open = !self.export_modal.open;
@@ -2953,6 +3165,12 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         .and_then(|s| s.parse::<usize>().ok())
     {
         return Some(StudioOverlayMsg::AcceptSlotProposal(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("asset-play-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::AuditionAsset(idx));
     }
     if let Some(idx) = id
         .strip_prefix("workbench-file-")

@@ -16,7 +16,7 @@ forge-agent = { path = "../forge-agent" }
 forge-app = { path = "../forge-app" }
 forge-outputs = { path = "../forge-outputs" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
-iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering", "canvas"] }
+iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering", "canvas", "image"] }
 iced_wgpu = "0.14.0"
 winit = "0.30.13"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -58,3 +58,7 @@ path = "tests/plan020_window_routing.rs"
 [[test]]
 name = "plan021_async_launcher"
 path = "tests/plan021_async_launcher.rs"
+
+[[test]]
+name = "plan022_rich_rendering"
+path = "tests/plan022_rich_rendering.rs"

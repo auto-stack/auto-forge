@@ -1,5 +1,5 @@
 use crate::ac::{
-    compile_topdown_desc, extract_host_rows, topdown_source_pairs, CaptureDeliveriesHost,
+    compile_and_discover_2d, extract_host_rows, topdown_source_pairs, CaptureDeliveriesHost,
     SharedNeutralHost,
 };
 use crate::gate::GateError;
@@ -216,6 +216,10 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
             }
             ProductShape::Topdown2d => {
                 let pairs = topdown_source_pairs(&sources);
+                let (_desc, discovered) = compile_and_discover_2d(&pairs)?;
+                let has_atlas_hook = pairs.iter().any(|(id, src)| {
+                    id == &discovered.scene_mod_id && src.contains("fn load_atlas")
+                });
                 let _lock = RUSTC_ENV_GUARD.lock().unwrap();
                 let prev_rustc = std::env::var_os("RUSTC");
                 std::env::set_var("RUSTC", &rustc_bin);
@@ -223,28 +227,44 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                 let build_res = (|| -> Result<(), OutputError> {
                     A2rAssetModule::build_topdown(
                         pairs.clone(),
-                        "main",
-                        Some("Scout"),
+                        &discovered.scene_mod_id,
+                        Some(&discovered.scene_node),
                         &stage.join("scout"),
-                        Some("load_atlas"),
+                        if has_atlas_hook {
+                            Some("load_atlas")
+                        } else {
+                            None
+                        },
                     )
                     .map_err(|e| OutputError::BuildFailed {
                         backend: "a2r".into(),
                         reason: e,
                     })?;
-                    let lantern_pairs: Vec<(String, String)> =
-                        pairs.into_iter().filter(|(id, _)| id == "target").collect();
-                    A2rAssetModule::build_topdown(
-                        lantern_pairs,
-                        "target",
-                        Some("Lantern"),
-                        &stage.join("lantern"),
-                        None,
-                    )
-                    .map_err(|e| OutputError::BuildFailed {
-                        backend: "a2r".into(),
-                        reason: e,
-                    })?;
+                    if let (Some(t_mod), Some(t_node)) =
+                        (&discovered.target_mod_id, &discovered.target_node)
+                    {
+                        let target_pairs: Vec<(String, String)> = pairs
+                            .iter()
+                            .filter(|(id, _)| id == t_mod)
+                            .cloned()
+                            .collect();
+                        let t_pairs = if target_pairs.is_empty() {
+                            pairs.clone()
+                        } else {
+                            target_pairs
+                        };
+                        A2rAssetModule::build_topdown(
+                            t_pairs,
+                            t_mod,
+                            Some(t_node),
+                            &stage.join("lantern"),
+                            None,
+                        )
+                        .map_err(|e| OutputError::BuildFailed {
+                            backend: "a2r".into(),
+                            reason: e,
+                        })?;
+                    }
                     Ok(())
                 })();
 
@@ -527,7 +547,7 @@ impl A2rWidgetRunner {
 pub struct A2rTopdownRunner {
     pub manifest: OutputManifest,
     guest: A2rAssetGuest,
-    lantern_module: Rc<A2rAssetModule>,
+    lantern_module: Option<Rc<A2rAssetModule>>,
     lantern_dir: PathBuf,
     instances: Vec<CheckedSceneInstance>,
     host_rows: Vec<HostRow>,
@@ -550,30 +570,49 @@ impl A2rTopdownRunner {
             sources.insert(rel.clone(), fs::read_to_string(output_root.join(rel))?);
         }
         let pairs = topdown_source_pairs(&sources);
-        let desc = compile_topdown_desc(&pairs)?;
-        let host_rows = extract_host_rows(&desc, "Scout")?;
-        let instances = checked_scene_instances(&desc, "app::main", "Scout").map_err(|e| {
-            OutputError::ExecutionFailed {
-                backend: "a2r".into(),
-                reason: e,
-            }
-        })?;
+        let (desc, discovered) = compile_and_discover_2d(&pairs)?;
+        let host_rows = extract_host_rows(&desc, &discovered.scene_node)?;
+        let instances =
+            checked_scene_instances(&desc, &discovered.scene_module, &discovered.scene_node)
+                .unwrap_or_default();
 
-        let scout_mod =
-            A2rAssetModule::load_topdown(pairs.clone(), "main", &output_root.join("scout"))
-                .map_err(|e| OutputError::ExecutionFailed {
-                    backend: "a2r".into(),
-                    reason: e,
-                })?;
-        let lantern_pairs: Vec<(String, String)> =
-            pairs.into_iter().filter(|(id, _)| id == "target").collect();
+        let scout_mod = A2rAssetModule::load_topdown(
+            pairs.clone(),
+            &discovered.scene_mod_id,
+            &output_root.join("scout"),
+        )
+        .map_err(|e| OutputError::ExecutionFailed {
+            backend: "a2r".into(),
+            reason: e,
+        })?;
         let lantern_dir = output_root.to_path_buf();
-        let lantern_module =
-            A2rAssetModule::load_topdown(lantern_pairs, "target", &output_root.join("lantern"))
-                .map_err(|e| OutputError::ExecutionFailed {
-                    backend: "a2r".into(),
-                    reason: e,
-                })?;
+        let lantern_module = if let Some(t_mod) = discovered.target_mod_id.as_deref() {
+            let lantern_stage = output_root.join("lantern");
+            if lantern_stage.exists() {
+                let target_pairs: Vec<(String, String)> = pairs
+                    .iter()
+                    .filter(|(id, _)| id == t_mod)
+                    .cloned()
+                    .collect();
+                let t_pairs = if target_pairs.is_empty() {
+                    pairs
+                } else {
+                    target_pairs
+                };
+                Some(
+                    A2rAssetModule::load_topdown(t_pairs, t_mod, &lantern_stage).map_err(|e| {
+                        OutputError::ExecutionFailed {
+                            backend: "a2r".into(),
+                            reason: e,
+                        }
+                    })?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let guest = A2rAssetGuest::open_topdown(scout_mod, output_root).map_err(|e| {
             OutputError::ExecutionFailed {
@@ -653,18 +692,19 @@ impl A2rTopdownRunner {
     }
 
     pub fn lantern_hits(&self) -> Result<[i64; 2], OutputError> {
-        let mut g0 =
-            A2rAssetGuest::open_topdown(Rc::clone(&self.lantern_module), &self.lantern_dir)
-                .map_err(|e| OutputError::ExecutionFailed {
-                    backend: "a2r".into(),
-                    reason: e,
-                })?;
-        let mut g1 =
-            A2rAssetGuest::open_topdown(Rc::clone(&self.lantern_module), &self.lantern_dir)
-                .map_err(|e| OutputError::ExecutionFailed {
-                    backend: "a2r".into(),
-                    reason: e,
-                })?;
+        let Some(ref lantern_module) = self.lantern_module else {
+            return Ok([0, 0]);
+        };
+        let mut g0 = A2rAssetGuest::open_topdown(Rc::clone(lantern_module), &self.lantern_dir)
+            .map_err(|e| OutputError::ExecutionFailed {
+                backend: "a2r".into(),
+                reason: e,
+            })?;
+        let mut g1 = A2rAssetGuest::open_topdown(Rc::clone(lantern_module), &self.lantern_dir)
+            .map_err(|e| OutputError::ExecutionFailed {
+                backend: "a2r".into(),
+                reason: e,
+            })?;
         for &inst in &self.delivered {
             match inst {
                 0 => g0

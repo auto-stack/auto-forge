@@ -151,6 +151,7 @@ struct CliArgs {
     smoke_out: Option<PathBuf>,
     report: Option<PathBuf>,
     bundle_dir: Option<PathBuf>,
+    send_messages: Vec<String>,
     width: u32,
     height: u32,
 }
@@ -168,6 +169,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
     let mut smoke_out: Option<PathBuf> = None;
     let mut report: Option<PathBuf> = None;
     let mut bundle_dir: Option<PathBuf> = None;
+    let mut send_messages: Vec<String> = Vec::new();
     let mut width: u32 = 960;
     let mut height: u32 = 640;
 
@@ -201,6 +203,12 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
                     .ok_or_else(|| PlayerError::Arg("missing value for `--bundle-dir`".into()))?;
                 bundle_dir = Some(PathBuf::from(p));
             }
+            "--send" => {
+                let msg = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--send`".into()))?;
+                send_messages.push(msg);
+            }
             "--width" => {
                 let raw = args
                     .next()
@@ -233,6 +241,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
         smoke_out,
         report,
         bundle_dir,
+        send_messages,
         width: width.max(320),
         height: height.max(240),
     })
@@ -554,15 +563,47 @@ fn topdown_source_pairs(
 ) -> Result<Vec<(String, String)>, PlayerError> {
     let mut pairs = Vec::new();
     for rel in manifest.source_hashes.keys() {
+        if !rel.ends_with(".at") || rel == "pac.at" || rel.ends_with("/pac.at") {
+            continue;
+        }
         let src = fs::read_to_string(bundle_dir.join(rel))?;
         let trimmed = rel.trim_start_matches("src/").trim_end_matches(".at");
         let mod_name = trimmed.replace('/', "::");
         pairs.push((mod_name, src));
     }
+    pairs.sort_by_key(|(id, _)| match id.as_str() {
+        "resources" => (0, String::new()),
+        "target" => (1, String::new()),
+        "main" => (2, String::new()),
+        other => (3, other.to_string()),
+    });
     Ok(pairs)
 }
 
-fn compile_topdown_desc(pairs: &[(String, String)]) -> Result<AgePackageDescription, PlayerError> {
+struct DiscoveredTopdown {
+    scene_module: String,
+    scene_mod_id: String,
+    scene_node: String,
+    target_mod_id: Option<String>,
+}
+
+fn topdown_entry_mod_id(pairs: &[(String, String)]) -> String {
+    if pairs.iter().any(|(id, _)| id == "main") {
+        "main".to_string()
+    } else if pairs.iter().any(|(id, _)| id == "app") {
+        "app".to_string()
+    } else {
+        pairs
+            .last()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "main".to_string())
+    }
+}
+
+fn compile_topdown_desc(
+    pairs: &[(String, String)],
+) -> Result<(AgePackageDescription, DiscoveredTopdown), PlayerError> {
+    let entry_mod_id = topdown_entry_mod_id(pairs);
     let inputs: Vec<PackageModuleInput> = pairs
         .iter()
         .map(|(id, src)| PackageModuleInput {
@@ -574,7 +615,8 @@ fn compile_topdown_desc(pairs: &[(String, String)]) -> Result<AgePackageDescript
         })
         .collect();
     let caps = [PACKAGES_CAPABILITY.to_string()];
-    let compiled = compile_age_package(&inputs, "app::main", LegacyWidgetAlias::Accept, &caps)
+    let entry_path = format!("app::{entry_mod_id}");
+    let compiled = compile_age_package(&inputs, &entry_path, LegacyWidgetAlias::Accept, &caps)
         .map_err(|d| {
             PlayerError::Runtime(
                 d.into_iter()
@@ -583,15 +625,79 @@ fn compile_topdown_desc(pairs: &[(String, String)]) -> Result<AgePackageDescript
                     .join("; "),
             )
         })?;
-    Ok(compiled.description)
+    let desc = compiled.description;
+    let scene_idx = desc
+        .components
+        .iter()
+        .position(|c| c.name == "Scout" && !c.scene.is_empty())
+        .or_else(|| {
+            desc.components
+                .iter()
+                .position(|c| c.module == entry_path && !c.scene.is_empty())
+        })
+        .or_else(|| desc.components.iter().position(|c| !c.scene.is_empty()))
+        .or((!desc.components.is_empty()).then_some(0))
+        .ok_or_else(|| PlayerError::Runtime("no 2D scene component found in bundle".into()))?;
+    let scene_comp = &desc.components[scene_idx];
+    let scene_node = scene_comp.name.clone();
+    let scene_module = scene_comp.module.clone();
+    let scene_mod_id = scene_module
+        .split("::")
+        .last()
+        .unwrap_or(&entry_mod_id)
+        .to_string();
+
+    let referenced_target = checked_scene_instances(&desc, &scene_module, &scene_node)
+        .ok()
+        .and_then(|insts| insts.into_iter().next().map(|i| i.target_node));
+    let target_idx = desc
+        .components
+        .iter()
+        .enumerate()
+        .position(|(i, c)| i != scene_idx && c.name == "Lantern")
+        .or_else(|| {
+            referenced_target.as_deref().and_then(|tname| {
+                desc.components
+                    .iter()
+                    .enumerate()
+                    .position(|(i, c)| i != scene_idx && c.name == tname)
+            })
+        })
+        .or_else(|| {
+            desc.components
+                .iter()
+                .enumerate()
+                .position(|(i, c)| i != scene_idx && c.module != scene_module)
+        });
+    let target_mod_id = target_idx.map(|idx| {
+        desc.components[idx]
+            .module
+            .split("::")
+            .last()
+            .unwrap_or("target")
+            .to_string()
+    });
+
+    Ok((
+        desc,
+        DiscoveredTopdown {
+            scene_module,
+            scene_mod_id,
+            scene_node,
+            target_mod_id,
+        },
+    ))
 }
 
-fn extract_host_rows(desc: &AgePackageDescription) -> Result<Vec<HostRow>, PlayerError> {
+fn extract_host_rows(
+    desc: &AgePackageDescription,
+    node: &str,
+) -> Result<Vec<HostRow>, PlayerError> {
     let comp = desc
         .components
         .iter()
-        .find(|c| c.name == "Scout" && c.module == "app::main")
-        .ok_or_else(|| PlayerError::Runtime("missing component `Scout` in app::main".into()))?;
+        .find(|c| c.name == node)
+        .ok_or_else(|| PlayerError::Runtime(format!("missing component `{node}`")))?;
     comp.scene
         .iter()
         .enumerate()
@@ -675,16 +781,17 @@ impl AgeGfxHost for SharedNeutralHost {
 enum TopdownGuest {
     Ac {
         guest: AcAssetGuest,
-        _lantern: Rc<AcAssetModule>,
+        _lantern: Option<Rc<AcAssetModule>>,
     },
     A2r {
         guest: A2rAssetGuest,
-        _lantern: Rc<A2rAssetModule>,
+        _lantern: Option<Rc<A2rAssetModule>>,
     },
 }
 
 pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
+    scene_node: String,
     host_rows: Vec<HostRow>,
     instances: Vec<CheckedSceneInstance>,
     guest: TopdownGuest,
@@ -693,54 +800,89 @@ pub(crate) struct TopdownBackend {
 impl TopdownBackend {
     fn open(bundle_dir: &Path, manifest: &OutputManifest) -> Result<Self, PlayerError> {
         let pairs = topdown_source_pairs(bundle_dir, manifest)?;
-        let desc = compile_topdown_desc(&pairs)?;
-        let host_rows = extract_host_rows(&desc)?;
+        let (desc, discovered) = compile_topdown_desc(&pairs)?;
+        let host_rows = extract_host_rows(&desc, &discovered.scene_node)?;
         let instances =
-            checked_scene_instances(&desc, "app::main", "Scout").map_err(PlayerError::Runtime)?;
-        let lantern_pairs: Vec<(String, String)> = pairs
+            checked_scene_instances(&desc, &discovered.scene_module, &discovered.scene_node)
+                .unwrap_or_default();
+        let has_atlas_hook = pairs
             .iter()
-            .filter(|(id, _)| id == "target")
-            .cloned()
-            .collect();
+            .any(|(id, src)| id == &discovered.scene_mod_id && src.contains("fn load_atlas"));
+        let lantern_stage = bundle_dir.join("lantern");
+        let target_pairs: Vec<(String, String)> = match discovered.target_mod_id.as_deref() {
+            Some(t_mod) if lantern_stage.exists() => {
+                let filtered: Vec<(String, String)> = pairs
+                    .iter()
+                    .filter(|(id, _)| id == t_mod)
+                    .cloned()
+                    .collect();
+                if filtered.is_empty() {
+                    pairs.clone()
+                } else {
+                    filtered
+                }
+            }
+            _ => Vec::new(),
+        };
 
         let guest = match manifest.backend {
             OutputBackend::Ac => {
-                let scout_mod =
-                    AcAssetModule::load_topdown(pairs, "main", &bundle_dir.join("scout"))
-                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-                let lantern = AcAssetModule::load_topdown(
-                    lantern_pairs,
-                    "target",
-                    &bundle_dir.join("lantern"),
+                let scout_mod = AcAssetModule::load_topdown(
+                    pairs,
+                    &discovered.scene_mod_id,
+                    &bundle_dir.join("scout"),
                 )
                 .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                let lantern = if let (Some(t_mod), true) = (
+                    discovered.target_mod_id.as_deref(),
+                    !target_pairs.is_empty(),
+                ) {
+                    Some(
+                        AcAssetModule::load_topdown(target_pairs, t_mod, &lantern_stage)
+                            .map_err(|e| PlayerError::Runtime(e.to_string()))?,
+                    )
+                } else {
+                    None
+                };
                 let mut g = AcAssetGuest::open_topdown(scout_mod, bundle_dir, &desc)
                     .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-                let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
-                let _atlas = g
-                    .run_graphics_hook_i32(Some(Box::new(host)))
-                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                if has_atlas_hook {
+                    let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
+                    let _atlas = g
+                        .run_graphics_hook_i32(Some(Box::new(host)))
+                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                }
                 TopdownGuest::Ac {
                     guest: g,
                     _lantern: lantern,
                 }
             }
             OutputBackend::A2r => {
-                let scout_mod =
-                    A2rAssetModule::load_topdown(pairs, "main", &bundle_dir.join("scout"))
-                        .map_err(PlayerError::Runtime)?;
-                let lantern = A2rAssetModule::load_topdown(
-                    lantern_pairs,
-                    "target",
-                    &bundle_dir.join("lantern"),
+                let scout_mod = A2rAssetModule::load_topdown(
+                    pairs,
+                    &discovered.scene_mod_id,
+                    &bundle_dir.join("scout"),
                 )
                 .map_err(PlayerError::Runtime)?;
+                let lantern = if let (Some(t_mod), true) = (
+                    discovered.target_mod_id.as_deref(),
+                    !target_pairs.is_empty(),
+                ) {
+                    Some(
+                        A2rAssetModule::load_topdown(target_pairs, t_mod, &lantern_stage)
+                            .map_err(PlayerError::Runtime)?,
+                    )
+                } else {
+                    None
+                };
                 let g = A2rAssetGuest::open_topdown(scout_mod, bundle_dir)
                     .map_err(PlayerError::Runtime)?;
-                let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
-                let _atlas = g
-                    .run_graphics_hook_i32(Some(Box::new(host)))
-                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                if has_atlas_hook {
+                    let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
+                    let _atlas = g
+                        .run_graphics_hook_i32(Some(Box::new(host)))
+                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                }
                 TopdownGuest::A2r {
                     guest: g,
                     _lantern: lantern,
@@ -751,6 +893,7 @@ impl TopdownBackend {
 
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
+            scene_node: discovered.scene_node,
             host_rows,
             instances,
             guest,
@@ -783,7 +926,14 @@ impl TopdownBackend {
     }
 
     pub fn scout_world(&self) -> Option<[f32; 2]> {
-        self.host_rows.get(1).map(|r| r.world)
+        self.host_rows
+            .get(1)
+            .or_else(|| self.host_rows.first())
+            .map(|r| r.world)
+    }
+
+    pub fn scene_node_name(&self) -> &str {
+        &self.scene_node
     }
 }
 
@@ -955,7 +1105,10 @@ pub fn check_non_blank_png(label: &str, png: &[u8]) -> Result<(), PlayerError> {
     runtime_ui::check_non_blank_rgba(label, img.as_raw())
 }
 
-fn run_verify_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError> {
+fn run_verify_bundle(
+    bundle_dir: &Path,
+    send_messages: &[String],
+) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest) = load_bundle_metadata(bundle_dir)?;
     let mut rt = open_cold_runtime(
         bundle_dir,
@@ -967,9 +1120,16 @@ fn run_verify_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError
     let (texts, events_dispatched, tick_world) = match &mut rt {
         ColdRuntime::Widget(widget) => {
             let mut dispatched = Vec::new();
-            if let Some(first) = widget.handlers().into_iter().next() {
-                widget.dispatch(&first)?;
-                dispatched.push(first);
+            if send_messages.is_empty() {
+                if let Some(first) = widget.handlers().into_iter().next() {
+                    widget.dispatch(&first)?;
+                    dispatched.push(first);
+                }
+            } else {
+                for msg in send_messages {
+                    widget.dispatch(msg)?;
+                    dispatched.push(msg.clone());
+                }
             }
             let texts = widget.read_texts()?;
             (texts, dispatched, None)
@@ -983,6 +1143,18 @@ fn run_verify_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError
             )
         }
         ColdRuntime::Scene3d(scene) => {
+            let mut dispatched = vec!["render".into()];
+            for msg in send_messages {
+                scene
+                    .session
+                    .send(&mut scene.runtime, msg)
+                    .map_err(PlayerError::Runtime)?;
+                scene
+                    .session
+                    .advance(&mut scene.runtime, 0.016)
+                    .map_err(PlayerError::Runtime)?;
+                dispatched.push(msg.clone());
+            }
             scene
                 .runtime
                 .frame(None, &Default::default())
@@ -996,7 +1168,7 @@ fn run_verify_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError
             check_non_blank_png("verify-scene3d", &png)?;
             (
                 vec![format!("Scene3d {:?} cold GPU verify ok", manifest.backend)],
-                vec!["render".into()],
+                dispatched,
                 None,
             )
         }
@@ -1022,6 +1194,7 @@ fn run_smoke_frames_on_dir(
     frames: u32,
     width: u32,
     height: u32,
+    send_messages: Vec<String>,
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest) = load_bundle_metadata(bundle_dir)?;
@@ -1032,6 +1205,8 @@ fn run_smoke_frames_on_dir(
             backend: manifest.backend,
             shape: manifest.shape,
             asset_licenses: manifest.asset_licenses,
+            bundle_dir: bundle_dir.to_path_buf(),
+            send_messages,
             frames,
             width,
             height,
@@ -1087,8 +1262,9 @@ fn main() -> ExitCode {
     };
 
     if let (Some(frames), Some(smoke_out)) = (args.smoke_frames, args.smoke_out) {
+        let send_msgs = args.send_messages.clone();
         let res = run_spawned("player-smoke-frames", move || {
-            run_smoke_frames_on_dir(&dir, frames, args.width, args.height, &smoke_out)
+            run_smoke_frames_on_dir(&dir, frames, args.width, args.height, send_msgs, &smoke_out)
         });
         return match res {
             Ok(rep) => {
@@ -1110,7 +1286,8 @@ fn main() -> ExitCode {
     }
 
     if args.verify {
-        let res = run_spawned("player-verify", move || run_verify_bundle(&dir));
+        let send_msgs = args.send_messages.clone();
+        let res = run_spawned("player-verify", move || run_verify_bundle(&dir, &send_msgs));
         return match res {
             Ok(rep) => {
                 if let Err(e) = write_report_if_requested(args.report.as_deref(), &rep) {
@@ -1145,9 +1322,14 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Err(e) =
-        runtime_ui::run_windowed(product_name, manifest.backend, rt, args.width, args.height)
-    {
+    if let Err(e) = runtime_ui::run_windowed(
+        product_name,
+        manifest.backend,
+        dir,
+        rt,
+        args.width,
+        args.height,
+    ) {
         eprintln!("forge-player window failed: {e}");
         return ExitCode::from(1);
     }
