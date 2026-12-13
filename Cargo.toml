@@ -6,6 +6,7 @@ members = [
     "crates/forge-agent",
     "crates/forge-app",
     "crates/forge-outputs",
+    "crates/forge-studio",
 ]
 
 [workspace.package]

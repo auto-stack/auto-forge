@@ -1,0 +1,108 @@
+//! Script actions and JSON telemetry contracts for `auto-forge --smoke-frames`.
+
+use agp::renderer::AdapterInfoReport;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Serializable/deserializable snapshot of the host GPU adapter report.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StudioAdapterReport {
+    pub name: String,
+    pub backend: String,
+    pub device_type: String,
+    pub driver: String,
+    pub driver_info: String,
+    pub vendor: u32,
+    pub device: u32,
+}
+
+impl From<&AdapterInfoReport> for StudioAdapterReport {
+    fn from(info: &AdapterInfoReport) -> Self {
+        Self {
+            name: info.name.clone(),
+            backend: info.backend.clone(),
+            device_type: info.device_type.clone(),
+            driver: info.driver.clone(),
+            driver_info: info.driver_info.clone(),
+            vendor: info.vendor,
+            device: info.device,
+        }
+    }
+}
+
+/// Deterministic input / command step executed during `--smoke-frames --script`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum StudioScriptAction {
+    /// Click inside the product viewport (`norm_x`, `norm_y` in `0.0..=1.0`),
+    /// optionally targeting a logical element label/event when testing headless scripts.
+    ClickProduct {
+        norm_x: f32,
+        norm_y: f32,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        event_name: Option<String>,
+    },
+    /// Click an interactive Studio overlay button by widget container id
+    /// (`mode-create`, `mode-edit`, `mode-play`, `mode-pick`, `accept-preview`, `export-ac`, `export-a2r`).
+    ClickOverlayButton { id: String },
+    /// Apply or stage a literal edit to a node's member field in Edit/Create mode.
+    EditProperty {
+        module: String,
+        node: String,
+        member: String,
+        value: String,
+        #[serde(default = "default_true")]
+        accept: bool,
+    },
+    /// Edit the currently selected node's primary editable literal field.
+    SetSelectedValue {
+        value: String,
+        #[serde(default = "default_true")]
+        accept: bool,
+    },
+    /// Host command / `Escape` key used to exit `Play` mode back into `Create`.
+    HostEscape,
+    /// Capture the composited GPU frame to a PNG file immediately after rendering.
+    CapturePng { path: PathBuf },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Recorded routing & state evidence for one executed script step.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActionTrace {
+    pub step: usize,
+    pub kind: String,
+    pub receiver: String,
+    pub overlay_drawn: bool,
+    pub mode_before: String,
+    pub mode_after: String,
+    pub product_events_before: usize,
+    pub product_events_after: usize,
+    pub selected_node_after: Option<String>,
+    pub revision_after: String,
+    pub png_sha256: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Complete report emitted by `auto-forge --report <path>`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SmokeReport {
+    pub adapter: StudioAdapterReport,
+    pub device_token: String,
+    pub frames_rendered: u64,
+    pub composite_png: Option<String>,
+    pub composite_png_sha256: String,
+    pub distinct_rgb_samples: usize,
+    pub non_uniform_pixels: bool,
+    pub portal_upload_bytes: u64,
+    pub final_mode: String,
+    pub final_revision: String,
+    pub overlay_drawn_final: bool,
+    pub selected_node: Option<String>,
+    pub actions: Vec<ActionTrace>,
+}

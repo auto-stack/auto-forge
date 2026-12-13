@@ -46,7 +46,7 @@
 | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 |---|---|---|
 | **PLAN-009** · Unified Live Session & Cross-Crate Wiring | 第一波 `001`、`004`、`007`、`008` | **已完成并合入 `main`**（`53/53` 全绿，`ForgeAppSession` 合流 `LiveEditSession`、`World3dSession` 与 `forge-outputs` 门禁导出，见 [009](../plans/archive/009-unified-live-session-and-cross-crate-wiring.md)） |
-| **PLAN-010** · Desktop Studio Executable & Real GPU Composition | `PLAN-009`、`auto-ui` (`winit`/`wgpu`/`IcedSurface`/`PortalQuadPipeline`) | 新增 `apps/forge` 桌面二进制 `auto-forge.exe`，真窗合成显示被创作产品与创作覆盖层，支持 `--smoke-frames` GPU 截图核验与真实键鼠闭环 |
+| **PLAN-010** · Desktop Studio Executable & Real GPU Composition | `PLAN-009`、`auto-ui` (`winit`/`wgpu`/`IcedSurface`/`PortalQuadPipeline`) | **已完成并合入 `main`**（`57/57` 全绿，`crates/forge-studio` 交付 `auto-forge.exe` 真 GPU 合成、`--smoke-frames` 截图回归与单接收者输入路由，见 [010](../plans/archive/010-desktop-studio-executable-and-gpu-composition.md)） |
 | **PLAN-011** · Native AGE `view-3d` & Real GPU 3D Viewport | `PLAN-010`、`auto-ui` (`LightingEnvSession`/`MeshPipeline`) | 接入原生 `view-3d` 源码形态与真实 `wgpu` 3D 渲染管线，`raycast` 与 GPU 深度/相机严格同帧绑定，实现真正可走动的 3D 海岛预览 |
 | **PLAN-012** · Standalone Distributable `.exe` Product Bundler | `PLAN-009`（可与 `011` 并行） | 为 AC 与 A2R 产物封装极简独立宿主 `.exe` + DLL + 授权资产的绿色运行包，验证在无 Rust/Forge/网络环境下冷启动子进程真实可玩 |
 | **PLAN-013** · Multi-File Projects, Collection/Rule Scope & Asset Workbench | `PLAN-010` | 完善多 `.at` 文件工程编辑与跨文件引用更新、交互 §4 三级作用域（单实例/这一带/今后生成）确认面板与资产导入许可工作台 |
