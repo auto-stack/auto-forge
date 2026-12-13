@@ -7,6 +7,7 @@ use crate::canvas2d::{
     decode_png_sprites, fit_2d_viewport, pick_shape_at_logical, Canvas2dProgram,
 };
 use crate::export_modal::ExportModalState;
+use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
@@ -20,7 +21,8 @@ use forge_agent::{
 use forge_app::assets::AssetKind;
 use forge_app::{
     DispatchAction, ForgeAppError, ForgeAppSession, InteractionMode, ProgressiveCoordinator,
-    ProjectMemoryStore, ScopeCoordinator, SlotAnswer, SlotAnswerOutcome, SlotTriggerOutcome,
+    ProjectMemoryStore, ScopeCoordinator, ScopeTier, SlotAnswer, SlotAnswerOutcome,
+    SlotTriggerOutcome,
 };
 use forge_outputs::OutputBackend;
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
@@ -30,7 +32,9 @@ use forge_runtime::{
     VerifiedWidgetElement, ViewportTransform,
 };
 use iced::widget::image::Handle as ImageHandle;
-use iced::widget::{button, canvas, column, container, row, scrollable, text, text_input};
+use iced::widget::{
+    button, canvas, column, container, row, scrollable, text, text_editor, text_input,
+};
 use iced::{Alignment, Border, Color, Element, Length};
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
@@ -423,7 +427,7 @@ impl SurfaceUi for ProductSurfaceUi {
 }
 
 /// Commands emitted by clicking interactive Studio overlay controls.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum StudioOverlayMsg {
     SetMode(InteractionMode),
     AcceptPreview,
@@ -437,6 +441,7 @@ pub enum StudioOverlayMsg {
     InspectorDraftChanged(usize, String),
     ApplyInspectorField(usize),
     AiPromptChanged(String),
+    SetAiScopeTier(ScopeTier),
     AskAi,
     CancelAi,
     AcceptAiProposal,
@@ -451,12 +456,24 @@ pub enum StudioOverlayMsg {
     ToggleWorkbench,
     SelectWorkbenchTab(WorkbenchTab),
     SelectWorkbenchFile(usize),
+    SourceEditorChanged(String),
+    SourceEditorAction(text_editor::Action),
+    SourceEditorSave,
+    SourceEditorRevert,
+    JumpToDiagnostic(usize),
+    SelectHierarchyNode(usize),
+    MemoryNewDraftChanged(String),
+    AddMemoryEntry,
+    MemoryEntryDraftChanged(usize, String),
+    SaveMemoryEntry(usize),
+    DeleteMemoryEntry(usize),
     RenameModuleChanged(String),
     RenameOldChanged(String),
     RenameNewChanged(String),
     PreviewCrossFileRename,
     ApplyCrossFileRename,
     AssetSourceChanged(String),
+    BrowseAssetFile,
     AssetKindChanged(AssetKind),
     AssetRelPathChanged(String),
     AssetLicenseChanged(String),
@@ -467,9 +484,33 @@ pub enum StudioOverlayMsg {
     CloseExportModal,
     ExportNameChanged(String),
     ExportDirChanged(String),
+    BrowseExportDir,
     ExportBackendSelected(OutputBackend),
     BuildExportBundle,
     CancelExport,
+}
+
+/// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
+pub struct SourceEditorContent(pub text_editor::Content<iced_wgpu::Renderer>);
+
+impl Default for SourceEditorContent {
+    fn default() -> Self {
+        Self(text_editor::Content::new())
+    }
+}
+
+impl Clone for SourceEditorContent {
+    fn clone(&self) -> Self {
+        Self(text_editor::Content::with_text(&self.0.text()))
+    }
+}
+
+impl std::fmt::Debug for SourceEditorContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceEditorContent")
+            .field(&self.0.text().len())
+            .finish()
+    }
 }
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
@@ -480,6 +521,7 @@ pub struct StudioOverlayUi {
     pub inspector_properties: Vec<(String, String)>,
     pub authoring: AuthoringUiState,
     pub workbench: WorkbenchUiState,
+    pub source_editor: SourceEditorContent,
     pub export_modal: ExportModalState,
     pub export_status: String,
     pub needs_reset_confirm: bool,
@@ -496,6 +538,7 @@ impl Default for StudioOverlayUi {
             inspector_properties: Vec::new(),
             authoring: AuthoringUiState::default(),
             workbench: WorkbenchUiState::default(),
+            source_editor: SourceEditorContent::default(),
             export_modal: ExportModalState::default(),
             export_status: String::new(),
             needs_reset_confirm: false,
@@ -859,12 +902,22 @@ impl SurfaceUi for StudioOverlayUi {
                 ]
                 .spacing(6),
                 text("Output Directory").size(11),
-                container(
-                    text_input("Output Directory", &self.export_modal.output_dir)
-                        .on_input(StudioOverlayMsg::ExportDirChanged)
-                        .size(12),
-                )
-                .id(Id::from("export-dir-input")),
+                row![
+                    container(
+                        text_input("Output Directory", &self.export_modal.output_dir)
+                            .on_input(StudioOverlayMsg::ExportDirChanged)
+                            .size(12),
+                    )
+                    .id(Id::from("export-dir-input"))
+                    .width(Length::Fill),
+                    container(
+                        button(text("Browse...").size(11))
+                            .on_press(StudioOverlayMsg::BrowseExportDir),
+                    )
+                    .id(Id::from("export-browse-btn")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             ]
             .spacing(6);
 
@@ -936,7 +989,29 @@ impl SurfaceUi for StudioOverlayUi {
             container(text("")).width(Length::Fill).into()
         };
 
+        let scope_label = |tier: ScopeTier, label: &str| {
+            if self.authoring.ai_scope_tier == tier {
+                format!("{label} *")
+            } else {
+                label.to_string()
+            }
+        };
         let mut ai_col = column![row![
+            container(
+                button(text(scope_label(ScopeTier::SingleInstance, "Single")).size(11))
+                    .on_press(StudioOverlayMsg::SetAiScopeTier(ScopeTier::SingleInstance)),
+            )
+            .id(Id::from("ai-scope-single")),
+            container(
+                button(text(scope_label(ScopeTier::Collection, "Collection")).size(11))
+                    .on_press(StudioOverlayMsg::SetAiScopeTier(ScopeTier::Collection)),
+            )
+            .id(Id::from("ai-scope-collection")),
+            container(
+                button(text(scope_label(ScopeTier::GeneratorRule, "Rule")).size(11))
+                    .on_press(StudioOverlayMsg::SetAiScopeTier(ScopeTier::GeneratorRule)),
+            )
+            .id(Id::from("ai-scope-rule")),
             container(
                 text_input(
                     "Ask AI to refine this app/game...",
@@ -1024,33 +1099,35 @@ impl SurfaceUi for StudioOverlayUi {
             });
 
         let left_drawer: Option<SurfaceElement<'_, Self::Message>> = if self.workbench.open {
+            let tab_btn = |tab: WorkbenchTab, label: &str, id_str: &'static str| {
+                let title = if self.workbench.tab == tab {
+                    format!("{label} *")
+                } else {
+                    label.to_string()
+                };
+                container(
+                    button(text(title).size(11))
+                        .on_press(StudioOverlayMsg::SelectWorkbenchTab(tab)),
+                )
+                .id(Id::from(id_str))
+            };
+            let diag_title = if self.workbench.diagnostics.is_empty() {
+                "Diag".to_string()
+            } else {
+                format!("Diag({})", self.workbench.diagnostics.len())
+            };
             let mut wb_col = column![row![
-                container(
-                    button(
-                        text(if self.workbench.tab == WorkbenchTab::Files {
-                            "Files *"
-                        } else {
-                            "Files"
-                        })
-                        .size(12)
-                    )
-                    .on_press(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Files)),
-                )
-                .id(Id::from("workbench-tab-files")),
-                container(
-                    button(
-                        text(if self.workbench.tab == WorkbenchTab::Assets {
-                            "Assets *"
-                        } else {
-                            "Assets"
-                        })
-                        .size(12)
-                    )
-                    .on_press(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Assets)),
-                )
-                .id(Id::from("workbench-tab-assets")),
+                tab_btn(WorkbenchTab::Files, "Files", "workbench-tab-files"),
+                tab_btn(WorkbenchTab::Hierarchy, "Tree", "workbench-tab-hierarchy"),
+                tab_btn(
+                    WorkbenchTab::Diagnostics,
+                    &diag_title,
+                    "workbench-tab-diagnostics"
+                ),
+                tab_btn(WorkbenchTab::Assets, "Assets", "workbench-tab-assets"),
+                tab_btn(WorkbenchTab::Memory, "Mem", "workbench-tab-memory"),
             ]
-            .spacing(6),]
+            .spacing(4),]
             .spacing(6);
 
             match self.workbench.tab {
@@ -1082,6 +1159,57 @@ impl SurfaceUi for StudioOverlayUi {
                             ))
                             .size(11),
                         );
+                    }
+                    let editing_label = self
+                        .workbench
+                        .editor_rel_path
+                        .as_deref()
+                        .unwrap_or("(no file)");
+                    let dirty_mark = if self.workbench.editor_dirty {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    let focus_note = self
+                        .workbench
+                        .editor_focus_line
+                        .map(|ln| format!(" @line {ln}"))
+                        .unwrap_or_default();
+                    wb_col = wb_col
+                        .push(
+                            text(format!(
+                                "Source Editor: {editing_label}{dirty_mark}{focus_note}"
+                            ))
+                            .size(12),
+                        )
+                        .push(
+                            container(
+                                text_editor(&self.source_editor.0)
+                                    .on_action(StudioOverlayMsg::SourceEditorAction)
+                                    .height(Length::Fixed(180.0)),
+                            )
+                            .id(Id::from("source-editor-input")),
+                        )
+                        .push(
+                            row![
+                                container(
+                                    button(text("Save Source").size(11))
+                                        .on_press(StudioOverlayMsg::SourceEditorSave),
+                                )
+                                .id(Id::from("source-save-btn")),
+                                container(
+                                    button(text("Revert").size(11))
+                                        .on_press(StudioOverlayMsg::SourceEditorRevert),
+                                )
+                                .id(Id::from("source-revert-btn")),
+                            ]
+                            .spacing(6),
+                        );
+                    if !self.workbench.editor_status.is_empty() {
+                        wb_col = wb_col.push(text(&self.workbench.editor_status).size(11));
+                    }
+                    if let Some(err) = &self.workbench.editor_error {
+                        wb_col = wb_col.push(text(format!("Editor Error: {err}")).size(11));
                     }
                     wb_col = wb_col
                         .push(text("Cross-File Rename").size(12))
@@ -1141,6 +1269,49 @@ impl SurfaceUi for StudioOverlayUi {
                         wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
                     }
                 }
+                WorkbenchTab::Hierarchy => {
+                    wb_col = wb_col.push(text("Scene Hierarchy").size(12));
+                    if self.workbench.hierarchy_nodes.is_empty() {
+                        wb_col = wb_col.push(text("(no scene nodes discovered)").size(11));
+                    } else {
+                        for (idx, node) in self.workbench.hierarchy_nodes.iter().enumerate() {
+                            let prefix = if self.workbench.selected_hierarchy_idx == Some(idx) {
+                                "* "
+                            } else {
+                                "  "
+                            };
+                            wb_col = wb_col.push(
+                                container(
+                                    button(text(format!("{prefix}{}", node.label)).size(11))
+                                        .on_press(StudioOverlayMsg::SelectHierarchyNode(idx)),
+                                )
+                                .id(Id::from(format!("hierarchy-node-{idx}"))),
+                            );
+                        }
+                    }
+                }
+                WorkbenchTab::Diagnostics => {
+                    wb_col = wb_col.push(text("Diagnostics & Compiler Output").size(12));
+                    if self.workbench.diagnostics.is_empty() {
+                        wb_col = wb_col.push(text("No diagnostics. Build clean.").size(11));
+                    } else {
+                        for (idx, d) in self.workbench.diagnostics.iter().enumerate() {
+                            wb_col = wb_col.push(
+                                container(
+                                    button(
+                                        text(format!(
+                                            "{}:{}:{} [{}] {}",
+                                            d.rel_path, d.line, d.col, d.code, d.message
+                                        ))
+                                        .size(11),
+                                    )
+                                    .on_press(StudioOverlayMsg::JumpToDiagnostic(idx)),
+                                )
+                                .id(Id::from(format!("diag-item-{idx}"))),
+                            );
+                        }
+                    }
+                }
                 WorkbenchTab::Assets => {
                     wb_col = wb_col.push(text("Managed Assets").size(12));
                     for (idx, asset) in self.workbench.assets.iter().take(6).enumerate() {
@@ -1173,12 +1344,25 @@ impl SurfaceUi for StudioOverlayUi {
                         wb_col
                             .push(text("Import Asset").size(12))
                             .push(
-                                container(
-                                    text_input("Source path", &self.workbench.asset_source_path)
+                                row![
+                                    container(
+                                        text_input(
+                                            "Source path",
+                                            &self.workbench.asset_source_path
+                                        )
                                         .on_input(StudioOverlayMsg::AssetSourceChanged)
                                         .size(11),
-                                )
-                                .id(Id::from("asset-source-input")),
+                                    )
+                                    .id(Id::from("asset-source-input"))
+                                    .width(Length::Fill),
+                                    container(
+                                        button(text("Browse...").size(10))
+                                            .on_press(StudioOverlayMsg::BrowseAssetFile),
+                                    )
+                                    .id(Id::from("asset-browse-btn")),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
                             )
                             .push(
                                 row![
@@ -1239,6 +1423,73 @@ impl SurfaceUi for StudioOverlayUi {
                         wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
                     }
                 }
+                WorkbenchTab::Memory => {
+                    wb_col = wb_col
+                        .push(text("Project Memory (.forge/memory.json)").size(12))
+                        .push(
+                            row![
+                                container(
+                                    text_input(
+                                        "Add confirmed preference...",
+                                        &self.workbench.memory_new_draft
+                                    )
+                                    .on_input(StudioOverlayMsg::MemoryNewDraftChanged)
+                                    .size(11),
+                                )
+                                .id(Id::from("memory-new-input"))
+                                .width(Length::Fill),
+                                container(
+                                    button(text("Add").size(11))
+                                        .on_press(StudioOverlayMsg::AddMemoryEntry),
+                                )
+                                .id(Id::from("memory-add-btn")),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        );
+                    if self.workbench.memory_entries.is_empty() {
+                        wb_col = wb_col.push(text("(no confirmed preferences yet)").size(11));
+                    } else {
+                        for (idx, item) in self.workbench.memory_entries.iter().enumerate() {
+                            wb_col = wb_col
+                                .push(
+                                    text(format!("{} (r{})", item.id, item.confirmed_at_seq))
+                                        .size(10),
+                                )
+                                .push(
+                                    container(
+                                        text_input("Preference", &item.draft)
+                                            .on_input(move |v| {
+                                                StudioOverlayMsg::MemoryEntryDraftChanged(idx, v)
+                                            })
+                                            .size(11),
+                                    )
+                                    .id(Id::from(format!("memory-edit-input-{idx}"))),
+                                )
+                                .push(
+                                    row![
+                                        container(
+                                            button(text("Save").size(10))
+                                                .on_press(StudioOverlayMsg::SaveMemoryEntry(idx)),
+                                        )
+                                        .id(Id::from(format!("memory-save-{idx}"))),
+                                        container(
+                                            button(text("Delete").size(10))
+                                                .on_press(StudioOverlayMsg::DeleteMemoryEntry(idx)),
+                                        )
+                                        .id(Id::from(format!("memory-delete-{idx}"))),
+                                    ]
+                                    .spacing(4),
+                                );
+                        }
+                    }
+                    if !self.workbench.memory_status.is_empty() {
+                        wb_col = wb_col.push(text(&self.workbench.memory_status).size(11));
+                    }
+                    if let Some(err) = &self.workbench.memory_error {
+                        wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
+                    }
+                }
             }
 
             Some(
@@ -1284,42 +1535,62 @@ impl SurfaceUi for StudioOverlayUi {
     }
 
     fn update(&mut self, message: Self::Message) {
-        match &message {
+        match message {
             StudioOverlayMsg::InspectorDraftChanged(idx, val) => {
-                if let Some(f) = self.authoring.fields.get_mut(*idx) {
-                    f.draft = val.clone();
+                if let Some(f) = self.authoring.fields.get_mut(idx) {
+                    f.draft = val;
                 }
             }
             StudioOverlayMsg::AiPromptChanged(val) => {
-                self.authoring.ai_prompt = val.clone();
+                self.authoring.ai_prompt = val;
+            }
+            StudioOverlayMsg::SourceEditorChanged(val) => {
+                self.workbench.set_editor_buffer(val.clone());
+                self.source_editor.0 = text_editor::Content::with_text(&val);
+            }
+            StudioOverlayMsg::SourceEditorAction(action) => {
+                let is_edit = action.is_edit();
+                self.source_editor.0.perform(action);
+                if is_edit {
+                    self.workbench
+                        .set_editor_buffer(self.source_editor.0.text());
+                }
+            }
+            StudioOverlayMsg::MemoryNewDraftChanged(val) => {
+                self.workbench.memory_new_draft = val;
+            }
+            StudioOverlayMsg::MemoryEntryDraftChanged(idx, val) => {
+                if let Some(m) = self.workbench.memory_entries.get_mut(idx) {
+                    m.draft = val;
+                }
             }
             StudioOverlayMsg::RenameModuleChanged(val) => {
-                self.workbench.rename_module = val.clone();
+                self.workbench.rename_module = val;
             }
             StudioOverlayMsg::RenameOldChanged(val) => {
-                self.workbench.rename_old = val.clone();
+                self.workbench.rename_old = val;
             }
             StudioOverlayMsg::RenameNewChanged(val) => {
-                self.workbench.rename_new = val.clone();
+                self.workbench.rename_new = val;
             }
             StudioOverlayMsg::AssetSourceChanged(val) => {
-                self.workbench.asset_source_path = val.clone();
+                self.workbench.asset_source_path = val;
             }
             StudioOverlayMsg::AssetRelPathChanged(val) => {
-                self.workbench.asset_rel_path = val.clone();
+                self.workbench.asset_rel_path = val;
             }
             StudioOverlayMsg::AssetLicenseChanged(val) => {
-                self.workbench.asset_license = val.clone();
+                self.workbench.asset_license = val;
             }
             StudioOverlayMsg::ExportNameChanged(val) => {
-                self.export_modal.product_name = val.clone();
+                self.export_modal.product_name = val;
             }
             StudioOverlayMsg::ExportDirChanged(val) => {
-                self.export_modal.output_dir = val.clone();
+                self.export_modal.output_dir = val;
             }
-            _ => {
-                self.pending_msg = Some(message.clone());
-                self.pending_msgs.push(message);
+            other => {
+                self.pending_msg = Some(other.clone());
+                self.pending_msgs.push(other);
             }
         }
     }
@@ -1349,6 +1620,7 @@ pub struct StudioRuntime {
     pub memory_store: Option<ProjectMemoryStore>,
     pub settings: LauncherSettings,
     pub provider_override: Option<Arc<dyn AgentPort>>,
+    pub file_dialog: Arc<dyn FileDialogPort>,
     pub last_selected_key: Option<SourceKey>,
     pub product_keys_received: Vec<String>,
     pub authoring: AuthoringUiState,
@@ -1430,6 +1702,7 @@ impl StudioRuntime {
             memory_store,
             settings,
             provider_override,
+            file_dialog: default_file_dialog(),
             last_selected_key: None,
             product_keys_received: Vec::new(),
             authoring: AuthoringUiState::default(),
@@ -1470,6 +1743,44 @@ impl StudioRuntime {
 
     pub fn set_provider_override(&mut self, provider: Arc<dyn AgentPort>) {
         self.provider_override = Some(provider);
+    }
+
+    pub fn set_file_dialog_port(&mut self, port: Arc<dyn FileDialogPort>) {
+        self.file_dialog = port;
+    }
+
+    pub fn select_hierarchy_node(&mut self, idx: usize) {
+        let Some(node) = self.workbench.hierarchy_nodes.get(idx).cloned() else {
+            return;
+        };
+        self.workbench.selected_hierarchy_idx = Some(idx);
+        let key = node.source_key.or_else(|| {
+            self.session
+                .project
+                .source_index
+                .entries
+                .iter()
+                .find(|e| {
+                    e.key.instance_path.last().map(String::as_str)
+                        == Some(node.instance_name.as_str())
+                        || e.key.decl == node.instance_name
+                })
+                .map(|e| e.key.clone())
+        });
+        let sel = forge_runtime::Selection {
+            project_id: self.session.project.revision.project_id.clone(),
+            revision_seq: self.session.project.revision.seq,
+            session_id: self.session.live.session_id,
+            frame_seq: self.session.live.frame_seq,
+            instance_path: vec![node.instance_name.clone()],
+            source_key: key.clone(),
+            is_readonly: false,
+            readonly_reason: None,
+        };
+        self.session.inspector = Some(self.session.build_inspector(&sel));
+        self.session.selection = Some(sel);
+        self.last_selected_key = key;
+        self.authoring.force_refresh_inspector_drafts(&self.session);
     }
 
     pub fn set_audio_engine_for_test(&mut self, mut engine: AudioEngine) {
@@ -1631,8 +1942,13 @@ impl StudioRuntime {
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
         self.overlay_ui.authoring = self.authoring.clone();
-        self.workbench.sync_from_project(&self.session.project);
+        self.workbench
+            .sync_runtime_panels(&mut self.session, self.memory_store.as_ref());
         self.overlay_ui.workbench = self.workbench.clone();
+        if self.overlay_ui.source_editor.0.text() != self.workbench.editor_buffer {
+            self.overlay_ui.source_editor.0 =
+                text_editor::Content::with_text(&self.workbench.editor_buffer);
+        }
         self.export_modal.sync_from_session(&self.session);
         self.overlay_ui.export_modal = self.export_modal.clone();
         self.selected_node = self
@@ -1651,6 +1967,22 @@ impl StudioRuntime {
             .zip(self.overlay_ui.authoring.fields.iter())
         {
             if dst.key == src.key {
+                dst.draft = src.draft.clone();
+            }
+        }
+        self.workbench.editor_rel_path = self.overlay_ui.workbench.editor_rel_path.clone();
+        if self.overlay_ui.workbench.editor_dirty {
+            self.workbench.editor_buffer = self.overlay_ui.workbench.editor_buffer.clone();
+            self.workbench.editor_dirty = true;
+        }
+        self.workbench.memory_new_draft = self.overlay_ui.workbench.memory_new_draft.clone();
+        for (dst, src) in self
+            .workbench
+            .memory_entries
+            .iter_mut()
+            .zip(self.overlay_ui.workbench.memory_entries.iter())
+        {
+            if dst.id == src.id {
                 dst.draft = src.draft.clone();
             }
         }
@@ -1770,6 +2102,9 @@ impl StudioRuntime {
             StudioOverlayMsg::AiPromptChanged(val) => {
                 self.authoring.ai_prompt = val;
             }
+            StudioOverlayMsg::SetAiScopeTier(tier) => {
+                self.authoring.ai_scope_tier = tier;
+            }
             StudioOverlayMsg::AskAi => {
                 self.ask_ai_from_bar();
             }
@@ -1812,9 +2147,52 @@ impl StudioRuntime {
                 self.workbench.tab = tab;
             }
             StudioOverlayMsg::SelectWorkbenchFile(idx) => {
-                if idx < self.workbench.files.len() {
-                    self.workbench.selected_file_idx = idx;
+                self.workbench.select_file(&self.session.project, idx);
+            }
+            StudioOverlayMsg::SourceEditorChanged(val) => {
+                self.workbench.set_editor_buffer(val);
+            }
+            StudioOverlayMsg::SourceEditorAction(_) => {}
+            StudioOverlayMsg::SourceEditorSave => {
+                let _ = self.workbench.save_source_editor(&mut self.session)?;
+                if self.session.live.profile == ProjectProfileKind::Scene2D {
+                    self.topdown = TopdownAvSession::start(
+                        &self.session.project.source_files,
+                        &self.session.project.asset_files,
+                    )
+                    .ok();
                 }
+                self.restore_selection_after_edit();
+            }
+            StudioOverlayMsg::SourceEditorRevert => {
+                self.workbench.revert_editor(&self.session.project);
+            }
+            StudioOverlayMsg::JumpToDiagnostic(idx) => {
+                self.workbench
+                    .jump_to_diagnostic(&self.session.project, idx);
+            }
+            StudioOverlayMsg::SelectHierarchyNode(idx) => {
+                self.select_hierarchy_node(idx);
+            }
+            StudioOverlayMsg::MemoryNewDraftChanged(val) => {
+                self.workbench.memory_new_draft = val;
+            }
+            StudioOverlayMsg::AddMemoryEntry => {
+                self.workbench
+                    .add_memory(&self.session, &mut self.memory_store);
+            }
+            StudioOverlayMsg::MemoryEntryDraftChanged(idx, val) => {
+                if let Some(m) = self.workbench.memory_entries.get_mut(idx) {
+                    m.draft = val;
+                }
+            }
+            StudioOverlayMsg::SaveMemoryEntry(idx) => {
+                self.workbench
+                    .save_memory_entry(idx, &self.session, &mut self.memory_store);
+            }
+            StudioOverlayMsg::DeleteMemoryEntry(idx) => {
+                self.workbench
+                    .delete_memory_entry(idx, &mut self.memory_store);
             }
             StudioOverlayMsg::RenameModuleChanged(val) => {
                 self.workbench.rename_module = val;
@@ -1834,6 +2212,14 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::AssetSourceChanged(val) => {
                 self.workbench.asset_source_path = val;
+            }
+            StudioOverlayMsg::BrowseAssetFile => {
+                if let Some(path) = self.file_dialog.pick_open_file(
+                    "Select Asset File",
+                    &[("Assets", "*.png;*.json;*.ogg;*.wav"), ("All Files", "*.*")],
+                ) {
+                    self.workbench.asset_source_path = path.to_string_lossy().into_owned();
+                }
             }
             StudioOverlayMsg::AssetKindChanged(kind) => {
                 self.workbench.asset_kind = kind;
@@ -1871,6 +2257,14 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::ExportDirChanged(val) => {
                 self.export_modal.output_dir = val;
+            }
+            StudioOverlayMsg::BrowseExportDir => {
+                if let Some(folder) = self
+                    .file_dialog
+                    .pick_folder("Select Standalone Export Folder")
+                {
+                    self.export_modal.output_dir = folder.to_string_lossy().into_owned();
+                }
             }
             StudioOverlayMsg::ExportBackendSelected(backend) => {
                 self.export_modal.backend = backend;
@@ -1950,7 +2344,23 @@ impl StudioRuntime {
             match self.session.undo_live() {
                 Ok(_) => true,
                 Err(ForgeAppError::Project(_)) => false,
-                Err(e) => return Err(e),
+                Err(_) => {
+                    if let Some(le) = self.session.live_edit.take() {
+                        le.close();
+                    }
+                    match self.session.undo() {
+                        Ok(_) => {
+                            let mut allowlist = PreservationAllowlist::default_app_and_game();
+                            allowlist
+                                .allowed_fields
+                                .extend(["count".to_string(), "score".to_string()]);
+                            let _ = self.session.enable_live_editing(allowlist, false);
+                            true
+                        }
+                        Err(ForgeAppError::Project(_)) => false,
+                        Err(e) => return Err(e),
+                    }
+                }
             }
         } else {
             match self.session.undo() {
@@ -1960,6 +2370,9 @@ impl StudioRuntime {
             }
         };
         if ok {
+            self.workbench.editor_dirty = false;
+            self.workbench.editor_error = None;
+            self.workbench.diagnostics.clear();
             self.restore_selection_after_edit();
         }
         Ok(ok)
@@ -1973,7 +2386,23 @@ impl StudioRuntime {
             match self.session.redo_live() {
                 Ok(_) => true,
                 Err(ForgeAppError::Project(_)) => false,
-                Err(e) => return Err(e),
+                Err(_) => {
+                    if let Some(le) = self.session.live_edit.take() {
+                        le.close();
+                    }
+                    match self.session.redo() {
+                        Ok(_) => {
+                            let mut allowlist = PreservationAllowlist::default_app_and_game();
+                            allowlist
+                                .allowed_fields
+                                .extend(["count".to_string(), "score".to_string()]);
+                            let _ = self.session.enable_live_editing(allowlist, false);
+                            true
+                        }
+                        Err(ForgeAppError::Project(_)) => false,
+                        Err(e) => return Err(e),
+                    }
+                }
             }
         } else {
             match self.session.redo() {
@@ -1983,6 +2412,7 @@ impl StudioRuntime {
             }
         };
         if ok {
+            self.workbench.editor_dirty = false;
             self.restore_selection_after_edit();
         }
         Ok(ok)
@@ -2034,17 +2464,63 @@ impl StudioRuntime {
             self.authoring.ai_status = "Enter a prompt before asking AI.".into();
             return;
         }
-        let scope = if let Some(sel_key) = self
-            .session
-            .selection
-            .as_ref()
-            .and_then(|s| s.source_key.clone())
-        {
-            TargetScope::SingleInstance { key: sel_key }
-        } else {
-            TargetScope::ProjectWide { confirmed: true }
-        };
-        self.submit_ai_request(scope, prompt);
+        match self.authoring.ai_scope_tier {
+            ScopeTier::SingleInstance => {
+                let scope = if let Some(sel_key) = self
+                    .session
+                    .selection
+                    .as_ref()
+                    .and_then(|s| s.source_key.clone())
+                {
+                    TargetScope::SingleInstance { key: sel_key }
+                } else {
+                    TargetScope::ProjectWide { confirmed: true }
+                };
+                self.submit_ai_request(scope, prompt);
+            }
+            ScopeTier::Collection => {
+                let mut targets: Vec<String> = self
+                    .session
+                    .project
+                    .source_index
+                    .entries
+                    .iter()
+                    .filter(|e| !e.span.rel_path.starts_with(".forge/"))
+                    .filter(|e| !matches!(e.kind, SourceEntryKind::Handler { .. }))
+                    .take(6)
+                    .map(|e| e.key.canonical())
+                    .collect();
+                if targets.is_empty() {
+                    if let Some(first) = self.session.project.source_index.entries.first() {
+                        targets.push(first.key.canonical());
+                    }
+                }
+                self.request_scoped_ai(prompt, "collection", targets, None);
+            }
+            ScopeTier::GeneratorRule => {
+                let rule_target = self
+                    .session
+                    .selection
+                    .as_ref()
+                    .and_then(|s| s.source_key.as_ref())
+                    .map(SourceKey::canonical)
+                    .or_else(|| {
+                        self.session
+                            .project
+                            .source_index
+                            .entries
+                            .first()
+                            .map(|e| e.key.canonical())
+                    })
+                    .unwrap_or_else(|| "GeneratorRule".to_string());
+                self.request_scoped_ai(
+                    prompt,
+                    "generator",
+                    vec![rule_target],
+                    Some("Update generator rule across generated instances".into()),
+                );
+            }
+        }
     }
 
     pub fn request_scoped_ai(
@@ -2990,6 +3466,26 @@ impl StudioRuntime {
                     self.workbench.rename_new = text.clone();
                     self.overlay_ui.workbench.rename_new = text.clone();
                     receiver = "studio_overlay".to_string();
+                } else if id == "source-editor-input" {
+                    self.workbench.set_editor_buffer(text.clone());
+                    self.overlay_ui.workbench.set_editor_buffer(text.clone());
+                    self.overlay_ui.source_editor.0 = text_editor::Content::with_text(text);
+                    receiver = "studio_overlay".to_string();
+                } else if id == "memory-new-input" {
+                    self.workbench.memory_new_draft = text.clone();
+                    self.overlay_ui.workbench.memory_new_draft = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if let Some(idx) = id
+                    .strip_prefix("memory-edit-input-")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(m) = self.workbench.memory_entries.get_mut(idx) {
+                        m.draft = text.clone();
+                    }
+                    if let Some(m) = self.overlay_ui.workbench.memory_entries.get_mut(idx) {
+                        m.draft = text.clone();
+                    }
+                    receiver = "studio_overlay".to_string();
                 } else if id == "asset-source-input" {
                     self.workbench.asset_source_path = text.clone();
                     self.overlay_ui.workbench.asset_source_path = text.clone();
@@ -3173,6 +3669,30 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         return Some(StudioOverlayMsg::AuditionAsset(idx));
     }
     if let Some(idx) = id
+        .strip_prefix("diag-item-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::JumpToDiagnostic(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("hierarchy-node-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::SelectHierarchyNode(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("memory-save-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::SaveMemoryEntry(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("memory-delete-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::DeleteMemoryEntry(idx));
+    }
+    if let Some(idx) = id
         .strip_prefix("workbench-file-")
         .and_then(|s| s.parse::<usize>().ok())
     {
@@ -3181,7 +3701,22 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
     match id {
         "workbench-toggle" => Some(StudioOverlayMsg::ToggleWorkbench),
         "workbench-tab-files" => Some(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Files)),
+        "workbench-tab-hierarchy" => Some(StudioOverlayMsg::SelectWorkbenchTab(
+            WorkbenchTab::Hierarchy,
+        )),
+        "workbench-tab-diagnostics" => Some(StudioOverlayMsg::SelectWorkbenchTab(
+            WorkbenchTab::Diagnostics,
+        )),
         "workbench-tab-assets" => Some(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Assets)),
+        "workbench-tab-memory" => Some(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Memory)),
+        "source-save-btn" => Some(StudioOverlayMsg::SourceEditorSave),
+        "source-revert-btn" => Some(StudioOverlayMsg::SourceEditorRevert),
+        "memory-add-btn" => Some(StudioOverlayMsg::AddMemoryEntry),
+        "asset-browse-btn" => Some(StudioOverlayMsg::BrowseAssetFile),
+        "export-browse-btn" => Some(StudioOverlayMsg::BrowseExportDir),
+        "ai-scope-single" => Some(StudioOverlayMsg::SetAiScopeTier(ScopeTier::SingleInstance)),
+        "ai-scope-collection" => Some(StudioOverlayMsg::SetAiScopeTier(ScopeTier::Collection)),
+        "ai-scope-rule" => Some(StudioOverlayMsg::SetAiScopeTier(ScopeTier::GeneratorRule)),
         "rename-preview-btn" => Some(StudioOverlayMsg::PreviewCrossFileRename),
         "rename-apply-btn" => Some(StudioOverlayMsg::ApplyCrossFileRename),
         "asset-kind-png" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Png)),

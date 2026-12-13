@@ -2,6 +2,7 @@
 //! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
 use crate::cli::StudioCliArgs;
+use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::launcher::{
     prepare_launcher_prototype, LauncherCommand, LauncherMsg, LauncherSurfaceUi,
@@ -154,6 +155,7 @@ pub struct StudioShell {
     pub launcher_ui: LauncherSurfaceUi,
     pub runtime: Option<StudioRuntime>,
     pub provider_override: Option<Arc<dyn AgentPort>>,
+    pub file_dialog: Arc<dyn FileDialogPort>,
     pub launcher_jobs: BackgroundJobManager,
     pub prototype_coordinator: PrototypeCoordinator,
     pub pending_trial: Option<PendingLauncherTrial>,
@@ -222,14 +224,16 @@ impl StudioShell {
             None => None,
         };
 
+        let file_dialog = default_file_dialog();
         let runtime = if let Some(proj) = &args.project {
-            let rt = StudioRuntime::open_with_options(
+            let mut rt = StudioRuntime::open_with_options(
                 proj,
                 args.width,
                 args.height,
                 settings.clone(),
                 provider_override.clone(),
             )?;
+            rt.set_file_dialog_port(Arc::clone(&file_dialog));
             let kind = match rt.session.live.profile {
                 ProjectProfileKind::View3d => PrototypeKind::Game3D,
                 ProjectProfileKind::Scene2D => PrototypeKind::Game2D,
@@ -259,6 +263,7 @@ impl StudioShell {
             launcher_ui,
             runtime,
             provider_override,
+            file_dialog,
             launcher_jobs: BackgroundJobManager::new(),
             prototype_coordinator: PrototypeCoordinator::default(),
             pending_trial: None,
@@ -273,6 +278,13 @@ impl StudioShell {
 
     pub fn is_launcher(&self) -> bool {
         self.runtime.is_none()
+    }
+
+    pub fn set_file_dialog_port(&mut self, port: Arc<dyn FileDialogPort>) {
+        self.file_dialog = Arc::clone(&port);
+        if let Some(rt) = self.runtime.as_mut() {
+            rt.set_file_dialog_port(port);
+        }
     }
 
     /// Release any open workspace session + GPU 3D viewport and return to Launcher.
@@ -424,13 +436,14 @@ impl StudioShell {
         compositor: &mut StudioCompositor,
     ) -> Result<(), StudioError> {
         self.return_to_launcher(compositor);
-        let rt = StudioRuntime::open_with_options(
+        let mut rt = StudioRuntime::open_with_options(
             project_dir,
             self.width,
             self.height,
             self.settings.clone(),
             self.provider_override.clone(),
         )?;
+        rt.set_file_dialog_port(Arc::clone(&self.file_dialog));
         let kind = match rt.session.live.profile {
             ProjectProfileKind::View3d => PrototypeKind::Game3D,
             ProjectProfileKind::Scene2D => PrototypeKind::Game2D,
@@ -617,6 +630,17 @@ impl StudioShell {
                     self.launcher_ui.status_message =
                         "Discarded prototype trial (0 files written); prompt preserved."
                             .to_string();
+                }
+                LauncherCommand::BrowseOpenPath => {
+                    if let Some(folder) = self
+                        .file_dialog
+                        .pick_folder("Select AutoForge Project Folder")
+                    {
+                        let p = folder.to_string_lossy().into_owned();
+                        self.launcher_ui.open_project_path = p.clone();
+                        self.launcher_ui.status_message =
+                            format!("Selected project directory: {p}");
+                    }
                 }
                 LauncherCommand::OpenExistingProject(path) => {
                     if path.as_os_str().is_empty() || !path.is_dir() {
@@ -1293,6 +1317,7 @@ fn execute_launcher_script_step(
                     }
                     "settings-save" => shell.launcher_ui.update(LauncherMsg::SaveSettings),
                     "launcher-create" => shell.launcher_ui.update(LauncherMsg::CreatePrototype),
+                    "launcher-browse-btn" => shell.launcher_ui.update(LauncherMsg::BrowseOpenPath),
                     "launcher-open-btn" => shell.launcher_ui.update(LauncherMsg::OpenProjectPath),
                     "launcher-trial-interact" => {
                         shell.launcher_ui.update(LauncherMsg::TrialInteract)

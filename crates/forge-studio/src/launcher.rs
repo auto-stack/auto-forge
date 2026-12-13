@@ -37,6 +37,7 @@ pub enum LauncherMsg {
     ProjectNameChanged(String),
     PromptChanged(String),
     OpenPathChanged(String),
+    BrowseOpenPath,
     OpenProjectPath,
     ToggleSettings,
     BaseUrlChanged(String),
@@ -54,6 +55,7 @@ pub enum LauncherMsg {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LauncherCommand {
     CreatePrototype,
+    BrowseOpenPath,
     OpenExistingProject(PathBuf),
     TrialInteract,
     TrialAccept,
@@ -332,6 +334,8 @@ impl SurfaceUi for LauncherSurfaceUi {
                 )
                 .id(Id::from("launcher-open-path"))
                 .width(Length::Fill),
+                container(button(text("Browse...")).on_press(LauncherMsg::BrowseOpenPath))
+                    .id(Id::from("launcher-browse-btn")),
                 container(button(text("Open Project")).on_press(LauncherMsg::OpenProjectPath))
                     .id(Id::from("launcher-open-btn")),
             ]
@@ -405,6 +409,9 @@ impl SurfaceUi for LauncherSurfaceUi {
             LauncherMsg::ProjectNameChanged(v) => self.project_name = v,
             LauncherMsg::PromptChanged(v) => self.prompt_draft = v,
             LauncherMsg::OpenPathChanged(v) => self.open_project_path = v,
+            LauncherMsg::BrowseOpenPath => {
+                self.pending_cmd = Some(LauncherCommand::BrowseOpenPath);
+            }
             LauncherMsg::OpenProjectPath => {
                 self.pending_cmd = Some(LauncherCommand::OpenExistingProject(PathBuf::from(
                     self.open_project_path.trim(),

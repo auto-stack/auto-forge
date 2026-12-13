@@ -62,13 +62,13 @@
 > | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | **已完成并合入 `main`**（可折叠左侧 Workbench 抽屉、多文件树（排除 `.forge/`）、跨文件重命名预览/应用/Undo、`AssetWorkbench` + `AssetGenerationManager` 导入热替换/撤销与错误内联诊断、与 `Play` 模式强制隐藏，见 [018](../plans/archive/018-multifile-explorer-and-asset-workbench-ui.md)） |
 > | **PLAN-019** · Windowed Standalone `.exe` Player & One-Click Export | `PLAN-016`、`PLAN-017`、`PLAN-014` | **已完成并合入 `main`**（`forge-player.exe` 零创作依赖升级为 App/2D/`Scene3d` 真 GPU 窗口运行器 + `--smoke-frames`/`--verify`，`Studio` 交付 `Bundle .exe` 弹窗与门禁零写入拦截，见 [019](../plans/archive/019-windowed-standalone-player-and-one-click-export.md)） |
 >
-> **第 3.5 波（Wave 3.5 · 020–023 · Windows 桌面日常可用打磨）**：`020 → 021 → 022 → 023`。打通真窗口指针分流与点选、异步不卡顿任务流与启动页完整体验、富控件/2D精灵/音频/3D交互、以及源码编辑/诊断/层级/作用域/记忆/系统文件框高阶工作台。
+> **第 3.5 波（Wave 3.5 · 020–023 · Windows 桌面日常可用打磨）**：`020 → 021 → 022 → 023` — **已全部实施、复审、归档并合入 `main`**。打通真窗口指针分流与点选、异步不卡顿任务流与启动页完整体验、富控件/2D精灵/音频/3D交互、以及源码编辑/诊断/层级/作用域/记忆/系统文件框高阶工作台。
 >
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
 > | **PLAN-020** · Windowed Pointer Routing & Toolbar Cleanup | `PLAN-017`、`PLAN-019` | **已完成并合入 `main`**（`forge-studio` `26/26` 全绿，`WindowedStudioApp` + `StudioCompositor::route_window_left_click` 严格单接收者分流、2D/3D/App 拾取与 `Export AC`/`A2R` 收口，见 [020](../plans/archive/020-windowed-pointer-routing-and-toolbar-cleanup.md)） |
 > | **PLAN-021** · Async Background Jobs & Launcher Flow | `PLAN-015`、`PLAN-020` | **已完成并合入 `main`**（`forge-studio` 全绿 / `plan021_async_launcher` `4/4` 通过，`BackgroundJobManager` 8 MB 后台线程 + 流式进展 + 真 `CancelToken`、Launcher 打开任意工程及试玩确认流，见 [021](../plans/archive/021-async-background-jobs-and-launcher-workflow.md)） |
 > | **PLAN-022** · Rich Product Rendering, Sprites, Audio & 3D Player | `PLAN-019`、`PLAN-020` | **已完成并合入 `main`**（`forge-studio` `33/33` / `forge-outputs` `20/20` / `forge-runtime` `10/10` 全绿，`view_tree` 富控件、PNG 精灵绘制与 `discover_2d_components` 泛化、`AudioEngine` 试听与 `MockBackend`、`forge-player` `--send`/3D 轨道相机交互，见 [022](../plans/archive/022-rich-product-rendering-sprites-audio-and-3d-player.md)） |
-> | **PLAN-023** · Creator Power Panels & Native File Dialogs | `PLAN-018`、`PLAN-020`、`PLAN-021` | 多行源码编辑器与诊断跳转、2D/3D 层级大纲、AI 作用域切换器、`.forge/memory.json` 管理界面与 Windows 原生文件/目录框 |
+> | **PLAN-023** · Creator Power Panels & Native File Dialogs | `PLAN-018`、`PLAN-020`、`PLAN-021` | **已完成并合入 `main`**（`forge-studio` `37/37` / `plan023_creator_panels` `4/4` 全绿，`file_dialog.rs` Windows 原生文件/目录框、多行 `.at` 源码编辑器 + 错源前门 + 诊断跳转 + `Undo`、UI/2D/3D 层级大纲与高亮联动、`ai-scope-*` 确认门与 `.forge/memory.json` 管理，见 [023](../plans/archive/023-creator-power-panels-editor-diagnostics-hierarchy-memory.md)） |
 >
-> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `020–023` 完成前继续保持具名 `NOT_RUN`。
+> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `020–023` 基础上按需推进，当前保持具名 `NOT_RUN`。

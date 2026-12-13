@@ -4,7 +4,7 @@
 use forge_agent::ProposalFilePatch;
 use forge_app::{
     resolve_slot_binding, CreationSlot, ForgeAppSession, ProjectMemoryStore, ScopePreview,
-    SlotBindingState, SlotQuestion,
+    ScopeTier, SlotBindingState, SlotQuestion,
 };
 use forge_project::{FileEditKind, ForgeProject, SourceEntryKind, SourceKey};
 
@@ -60,10 +60,11 @@ pub struct CreationSlotCard {
 }
 
 /// All authoring UI state hosted by `StudioRuntime` and rendered by `StudioOverlayUi`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AuthoringUiState {
     pub fields: Vec<InspectorFieldEntry>,
     pub ai_prompt: String,
+    pub ai_scope_tier: ScopeTier,
     pub ai_status: String,
     pub ai_in_flight: bool,
     pub ai_stage: String,
@@ -74,6 +75,26 @@ pub struct AuthoringUiState {
     pub scope_modal: Option<PendingScopeModal>,
     pub slots: Vec<CreationSlotCard>,
     pub preferences: Vec<String>,
+}
+
+impl Default for AuthoringUiState {
+    fn default() -> Self {
+        Self {
+            fields: Vec::new(),
+            ai_prompt: String::new(),
+            ai_scope_tier: ScopeTier::SingleInstance,
+            ai_status: String::new(),
+            ai_in_flight: false,
+            ai_stage: String::new(),
+            ai_stream_chars: 0,
+            ai_stream_preview: String::new(),
+            active_job_id: None,
+            pending_proposal: None,
+            scope_modal: None,
+            slots: Vec::new(),
+            preferences: Vec::new(),
+        }
+    }
 }
 
 impl AuthoringUiState {

@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-023
-status: drafting
+status: done
 feature_name: AutoForge Creator Power Panels · 源码编辑、诊断日志、层级大纲、AI作用域切换、项目记忆与原生文件框
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-018, auto-forge/PLAN-020, auto-forge/PLAN-021]
 supersedes_spec_components: []
@@ -79,20 +79,21 @@ Windows `x86_64`、`forge-studio`、`forge-project`、`forge-runtime`、`forge-a
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `iced` 编辑控件与 `ProjectMemoryStore` / `FileDialog` 封装边界，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan023_creator_panels.rs` 测试骨架。[AC-01]
-- [ ] T-03 / work（T-02）实现 `file_dialog.rs`、源码编辑/诊断/层级树与测试桩。[AC-02]
-- [ ] T-04 / work（T-03）实现 AI 作用域切换与 `.forge/memory.json` 管理面板并打通全部 4 项测试。[AC-02]
-- [ ] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings` 与全工作区回归。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查错源保留旧运行态与记忆隔离。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引/路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `iced` 编辑控件与 `ProjectMemoryStore` / `FileDialog` 封装边界，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio/src/file_dialog.rs` 与 `plan023_creator_panels.rs` 测试骨架。[AC-01]
+- [x] T-03 / work（T-02）实现源码编辑/诊断跳转/层级大纲与高亮联动。[AC-02]
+- [x] T-04 / work（T-03）实现 AI 作用域切换与 `.forge/memory.json` 管理面板并打通全部 4 项测试。[AC-02]
+- [x] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings` 与全 `forge-studio` 回归。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查错源不落盘/保留旧运行态与 `.forge/memory.json` 出包零泄漏。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引/路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-023/auto-forge`，分支 `codex/plan-forge-023-dev`，记录目录 `D:/autostack/plan-artifacts/plan-023/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-023 r1 · outcome: pass（规划静态检查）。
+2026-12-13 · stage: review+merge · PLAN-023 r1 · outcome: pass（`fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 零禁用依赖、`plan023_creator_panels` `4/4`、`forge-studio` `37/37` 全绿，已归档并合入 `main`）。
 
 ## 10. 待澄清事项
 

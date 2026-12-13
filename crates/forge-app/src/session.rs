@@ -443,6 +443,18 @@ impl ForgeAppSession {
         Ok(outcome)
     }
 
+    pub fn apply_changeset_live(
+        &mut self,
+        changeset: Changeset,
+        fault: Option<PublishFault>,
+    ) -> Result<LiveAcceptOutcome, ForgeAppError> {
+        if self.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let (_, outcome) = self.apply_changeset_with_live_edit(changeset, fault)?;
+        Ok(outcome)
+    }
+
     pub(crate) fn apply_changeset_with_live_edit(
         &mut self,
         changeset: Changeset,
