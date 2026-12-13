@@ -32,6 +32,7 @@ impl OutputBackend {
 pub enum ProductShape {
     WidgetApp,
     Topdown2d,
+    Scene3d,
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +111,9 @@ pub(crate) fn load_verified_package_sources(
         &req.grants,
     )?;
 
-    let shape = if sources.values().any(|s| s.contains("view-2d")) {
+    let shape = if sources.values().any(|s| s.contains("view-3d")) {
+        ProductShape::Scene3d
+    } else if sources.values().any(|s| s.contains("view-2d")) {
         ProductShape::Topdown2d
     } else {
         ProductShape::WidgetApp

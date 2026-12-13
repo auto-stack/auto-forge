@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-014
-status: drafting
+status: completed
 feature_name: AutoForge 3D Native Outputs & Telemetry · 3D 原生产物三端闭环与体验基线
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-011, auto-forge/PLAN-012]
 supersedes_spec_components: [docs/specs/product-acceptance.md]
@@ -76,20 +76,21 @@ Windows `x86_64`、`autographics-auto-driver`（`PreparedLightingEnv`, `Lighting
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `PreparedLightingEnv` 的 `prepare_ac`/`prepare_a2r` 实际支撑库、profile 与能力集，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-outputs/tests/plan014_3d_outputs.rs` 与 `Scene3d` 验收夹具。[AC-01]
-- [ ] T-03 / work（T-02）在 `forge-outputs` 实现 `ProductShape::Scene3d` 的 AC/A2R 冷构建与 GPU `compare_png` 校验。[AC-02]
-- [ ] T-04 / work（T-03）实现 `crates/forge-app/src/telemetry.rs` 体验耗时采样与报告，通过全部 4 用例。[AC-02]
-- [ ] T-05 / work（T-04）复跑全工作区测试、`fmt` 与 `clippy` 零警告。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查 3D 三端图像对比证据、遥测真实性与未做平台 `NOT_RUN` 边界。[AC-04]
-- [ ] T-07 / merge（T-06 通过）更新 `product-acceptance.md` 与 Spec、归档计划并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试并执行 `wt-guard.ps1` 清理工作树。[AC-05]
+- [x] T-01 / work（前置）核 `PreparedLightingEnv` 的 `prepare_ac`/`prepare_a2r` 实际支撑库、profile 与能力集，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-outputs/tests/plan014_3d_outputs.rs` 与 `Scene3d` 验收夹具。[AC-01]
+- [x] T-03 / work（T-02）在 `forge-outputs` 实现 `ProductShape::Scene3d` 的 AC/A2R 冷构建与 GPU `compare_png` 校验。[AC-02]
+- [x] T-04 / work（T-03）实现 `crates/forge-app/src/telemetry.rs` 体验耗时采样与报告，通过全部 4 用例。[AC-02]
+- [x] T-05 / work（T-04）复跑全工作区测试、`fmt` 与 `clippy` 零警告。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查 3D 三端图像对比证据、遥测真实性与未做平台 `NOT_RUN` 边界。[AC-04]
+- [x] T-07 / merge（T-06 通过）更新 `product-acceptance.md` 与 Spec、归档计划并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试并执行 `wt-guard.ps1` 清理工作树。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-014/auto-forge`，分支 `codex/plan-forge-014-dev`，记录目录 `D:/autostack/plan-artifacts/plan-014/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-014 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 DAG 与 3D 三端边界已核。next: work，PLAN-011 与 PLAN-012 均合入后按 T-01 启动。
+2026-12-13 · stage: review/merge · PLAN-014 r1 · outcome: pass（`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与 `cargo test --workspace -- --test-threads=1` `74/74` 全绿，`compare_png` AV/AC/A2R 最大像素通道差 `0`，`docs/specs/3d-native-outputs-and-telemetry.md` 与 `docs/specs/product-acceptance.md` 已更新并归档合入 `main`）。
 
 ## 10. 待澄清事项
 

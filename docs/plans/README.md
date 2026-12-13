@@ -17,6 +17,6 @@
 | [011](archive/011-native-view3d-and-gpu-3d-viewport.md) | AutoForge Native `view-3d` · 原生 3D 场景解析、GPU 实时渲染与同帧拾取 | r1 | completed 8/8 (archived) |
 | [012](archive/012-standalone-distributable-exe-bundler.md) | AutoForge Standalone Bundler · 独立可分发 `.exe` 产物打包与冷跑验证 | r1 | completed 8/8 (archived) |
 | [013](archive/013-multifile-projects-scope-and-asset-workbench.md) | AutoForge Multi-File & Workbench · 多文件重绑定、三级作用域与资产工作台 | r1 | completed 8/8 (archived) |
-| [014](014-3d-native-outputs-and-telemetry.md) | AutoForge 3D Native Outputs & Telemetry · 3D 原生产物三端闭环与体验基线 | r1 | drafting 0/8 |
+| [014](archive/014-3d-native-outputs-and-telemetry.md) | AutoForge 3D Native Outputs & Telemetry · 3D 原生产物三端闭环与体验基线 | r1 | completed 8/8 (archived) |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。

@@ -1,6 +1,6 @@
 # AutoForge V2 创作与交付路线
 
-2026-12-13 · **第一波（001–008）已全部实施、复审、归档并合入 `main`**（Windows x86_64，49/49 集成测试通过）；**第二波（009–014）已纳入下一阶段规划**。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
+2026-12-13 · **第一波（001–008）与第二波（009–014）已全部实施、复审、归档并合入 `main`**（Windows x86_64，74/74 集成测试全绿）。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
 
 ## 第一波执行顺序（001–008 · 已完成）
 
@@ -50,6 +50,6 @@
 | **PLAN-011** · Native AGE `view-3d` & Real GPU 3D Viewport | `PLAN-010`、`auto-ui` (`LightingEnvSession`/`MeshPipeline`) | **已完成并合入 `main`**（`62/62` 全绿，`ProjectProfileKind::View3d` + `view3d_gpu.rs` 真 `wgpu` 3D 光照渲染、同帧 `raycast` 拾取与 `auto-forge.exe` 3D 视口接入，见 [011](../plans/archive/011-native-view3d-and-gpu-3d-viewport.md)） |
 | **PLAN-012** · Standalone Distributable `.exe` Product Bundler | `PLAN-009`（可与 `011` 并行） | **已完成并合入 `main`**（`66/66` 全绿，`crates/forge-player` 零创作/Agent 依赖并通过 `cargo tree` 审计，`forge.standalone-bundle/1` 打包 AC/A2R 独立 `.exe` 目录且通过中文+空格隔离冷启动，见 [012](../plans/archive/012-standalone-distributable-exe-bundler.md)） |
 | **PLAN-013** · Multi-File Projects, Collection/Rule Scope & Asset Workbench | `PLAN-010` | **已完成并合入 `main`**（`70/70` 全绿，`forge-project::refactor` 多文件引用图与原子跨文件重命名、`TargetScope::GeneratorRule` 三级作用域确认、与 `forge-app::assets` 授权资产热更新工作台，见 [013](../plans/archive/013-multifile-projects-scope-and-asset-workbench.md)） |
-| **PLAN-014** · 3D Native Outputs (AC/A2R) & Experience Telemetry | `PLAN-011`、`PLAN-012`、`auto-ui` `Wave2Module`/`Wave3Module` | 打通 3D 场景的 AC 与 A2R 原生输出并扩充 `FORGE-OUTPUTS-3/1`；建立真实桌面端 1–3s / 3–10s / 10–30s 体验耗时基线回归 |
+| **PLAN-014** · 3D Native Outputs (AC/A2R) & Experience Telemetry | `PLAN-011`、`PLAN-012`、`auto-ui` `Wave2Module`/`Wave3Module` | **已完成并合入 `main`**（`74/74` 全绿，`ProductShape::Scene3d` 原生 AC/A2R 冷输出、`compare_png` AV/AC/A2R 像素零差异对比、以及 `forge-app::telemetry` 体验耗时基线与失败采样，见 [014](../plans/archive/014-3d-native-outputs-and-telemetry.md)） |
 
 > **第三波（Wave 3 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `009–014` 完成前保持具名 `NOT_RUN`。

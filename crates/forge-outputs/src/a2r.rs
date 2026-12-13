@@ -7,13 +7,18 @@ use crate::request::{
     atomic_stage_and_publish, load_verified_package_sources, OutputBackend, OutputError,
     OutputManifest, OutputRequest, ProductShape,
 };
+use crate::scene3d::{
+    scene3d_default_vp, scene3d_source_pairs, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+};
 use ace_core::source::age_component::compile_component_event_program_allow_stateless;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{checked_scene_instances, CheckedSceneInstance};
 use ace_core::source::packages::PACKAGES_CAPABILITY;
 use autographics_auto_driver::a2r_asset::{A2rAssetGuest, A2rAssetModule};
 use autographics_auto_driver::authoring::gfx_host_arms::{HostRow, NeutralGfxHost};
+use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
 use forge_project::model::sha256_hex;
+use glam::Vec3;
 use libloading::Library;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -282,6 +287,66 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                     source_hashes: pkg_manifest.files.clone(),
                     asset_licenses: asset_licenses.clone(),
                     entry_module: "src/main.at".into(),
+                })
+            }
+            ProductShape::Scene3d => {
+                let (pairs, entry) = scene3d_source_pairs(&sources);
+                let _lock = RUSTC_ENV_GUARD.lock().unwrap();
+                let prev_rustc = std::env::var_os("RUSTC");
+                std::env::set_var("RUSTC", &rustc_bin);
+
+                let eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
+                let vp = scene3d_default_vp(SCENE3D_DEFAULT_PIXELS, SCENE3D_DEFAULT_EYE);
+                let prep_res = PreparedLightingEnv::prepare_a2r(
+                    &pairs,
+                    &entry,
+                    &stage.join("scene3d"),
+                    SCENE3D_DEFAULT_PIXELS,
+                    eye,
+                    vp,
+                );
+                match prev_rustc {
+                    Some(v) => std::env::set_var("RUSTC", v),
+                    None => std::env::remove_var("RUSTC"),
+                }
+                prep_res.map_err(|e| OutputError::BuildFailed {
+                    backend: "a2r".into(),
+                    reason: e,
+                })?;
+
+                for rel in pkg_manifest.assets.keys() {
+                    let dst = stage.join(rel);
+                    if let Some(p) = dst.parent() {
+                        fs::create_dir_all(p)?;
+                    }
+                    fs::copy(req.source_package_dir.join(rel), dst)?;
+                }
+                for rel in pkg_manifest.files.keys() {
+                    let dst = stage.join(rel);
+                    if let Some(p) = dst.parent() {
+                        fs::create_dir_all(p)?;
+                    }
+                    fs::copy(req.source_package_dir.join(rel), dst)?;
+                }
+
+                // Strictly remove all generated `.rs` and MSVC linker side files from product dir!
+                cleanup_non_product_side_files(stage)?;
+
+                Ok(OutputManifest {
+                    format: "forge.output-product/1".into(),
+                    project_id: pkg_manifest.project_id.clone(),
+                    revision_seq: pkg_manifest.revision_seq,
+                    backend: OutputBackend::A2r,
+                    shape,
+                    abi: "a2r.mod/1".into(),
+                    uses_av_fallback: false,
+                    sdk_version: pkg_manifest.sdk_version.clone(),
+                    runtime_precondition:
+                        "Cold A2R Scene3d a2r.mod/1 native cdylib + agp::render3d; zero .rs shipped, zero AutoVM."
+                            .into(),
+                    source_hashes: pkg_manifest.files.clone(),
+                    asset_licenses: asset_licenses.clone(),
+                    entry_module: format!("src/{entry}.at"),
                 })
             }
         }
