@@ -10,6 +10,7 @@ pub mod topdown;
 pub mod view3d_gpu;
 pub mod world3d;
 
+pub use ace_av::age_component::ComponentFieldValue;
 pub use language::{
     LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedKind, VerifiedProject,
     VerifiedSceneShape, VerifiedWidgetElement,

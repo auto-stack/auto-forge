@@ -15,16 +15,21 @@ use agp::renderer::capture::{capture_png, sha256_hex};
 use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::error::RendererError;
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
+use forge_agent::{
+    AgentPort, Proposal, ProposalFilePatch, ProviderReply, ReplayProvider, ReplayStep,
+};
 use forge_app::{
     ForgeAppError, InteractionMode, PrototypeError, PrototypeKind, RecentProjectEntry,
     RecentProjectsStore,
 };
+use forge_project::FileEditKind;
 use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuSession};
 use forge_runtime::ProjectProfileKind;
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::{mouse, Event, Point, Size, SmolStr};
 use iced_wgpu::wgpu;
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,8 +74,58 @@ pub struct StudioShell {
     pub recents: RecentProjectsStore,
     pub launcher_ui: LauncherSurfaceUi,
     pub runtime: Option<StudioRuntime>,
+    pub provider_override: Option<Arc<dyn AgentPort>>,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Deserialize)]
+struct ReplaySpecPatch {
+    rel_path: String,
+    kind: Option<String>,
+    new_content: String,
+}
+
+#[derive(Deserialize)]
+struct ReplaySpecEntry {
+    explanation: String,
+    edits: Vec<ReplaySpecPatch>,
+}
+
+fn load_replay_provider(path: &Path) -> Result<Arc<dyn AgentPort>, StudioError> {
+    let raw = fs::read_to_string(path)?;
+    let specs: Vec<ReplaySpecEntry> = serde_json::from_str(&raw)?;
+    let steps: Vec<ReplayStep> = specs
+        .into_iter()
+        .map(|spec| {
+            ReplayStep::Dynamic(Box::new(move |job_id, ctx, _cancel| {
+                let edits = spec
+                    .edits
+                    .iter()
+                    .map(|p| ProposalFilePatch {
+                        rel_path: p.rel_path.clone(),
+                        kind: match p.kind.as_deref() {
+                            Some("Create") => FileEditKind::Create,
+                            _ => FileEditKind::Modify,
+                        },
+                        new_content: p.new_content.clone(),
+                    })
+                    .collect();
+                Ok(ProviderReply::Proposed(Proposal {
+                    job_id: job_id.to_string(),
+                    base_revision: ctx.base_revision.clone(),
+                    context_hash: ctx.context_hash.clone(),
+                    scope: ctx.scope.clone(),
+                    edits,
+                    assets: Vec::new(),
+                    explanation: spec.explanation.clone(),
+                    requested_tools: Vec::new(),
+                    requested_grants: Vec::new(),
+                }))
+            }))
+        })
+        .collect();
+    Ok(Arc::new(ReplayProvider::new(steps)))
 }
 
 impl StudioShell {
@@ -80,9 +135,19 @@ impl StudioShell {
         let settings = load_settings(&home_dir);
         let mut recents = RecentProjectsStore::open(recent_store_path(&home_dir))?;
         let launcher_ui = LauncherSurfaceUi::new(&settings, recents.entries());
+        let provider_override = match &args.replay_provider {
+            Some(path) => Some(load_replay_provider(path)?),
+            None => None,
+        };
 
         let runtime = if let Some(proj) = &args.project {
-            let rt = StudioRuntime::open(proj, args.width, args.height)?;
+            let rt = StudioRuntime::open_with_options(
+                proj,
+                args.width,
+                args.height,
+                settings.clone(),
+                provider_override.clone(),
+            )?;
             let kind = match rt.session.live.profile {
                 ProjectProfileKind::View3d => PrototypeKind::Game3D,
                 ProjectProfileKind::Scene2D => PrototypeKind::Game2D,
@@ -111,6 +176,7 @@ impl StudioShell {
             recents,
             launcher_ui,
             runtime,
+            provider_override,
             width: args.width,
             height: args.height,
         };
@@ -141,7 +207,13 @@ impl StudioShell {
         compositor: &mut StudioCompositor,
     ) -> Result<(), StudioError> {
         self.return_to_launcher(compositor);
-        let rt = StudioRuntime::open(project_dir, self.width, self.height)?;
+        let rt = StudioRuntime::open_with_options(
+            project_dir,
+            self.width,
+            self.height,
+            self.settings.clone(),
+            self.provider_override.clone(),
+        )?;
         let kind = match rt.session.live.profile {
             ProjectProfileKind::View3d => PrototypeKind::Game3D,
             ProjectProfileKind::Scene2D => PrototypeKind::Game2D,
@@ -968,11 +1040,27 @@ impl ApplicationHandler for WindowedStudioApp {
                 if pressed {
                     if let Some(shell) = self.shell.as_mut() {
                         if let Some(rt) = shell.runtime.as_mut() {
-                            if matches!(event.logical_key, Key::Named(NamedKey::Escape))
-                                && rt.session.dispatcher.mode == InteractionMode::Play
-                            {
-                                rt.session.set_mode(InteractionMode::Create);
-                                rt.sync_surfaces();
+                            if rt.session.dispatcher.mode == InteractionMode::Play {
+                                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                                    rt.session.set_mode(InteractionMode::Create);
+                                    rt.sync_surfaces();
+                                } else if let Key::Character(ref ch) = event.logical_key {
+                                    rt.product_keys_received.push(ch.to_string());
+                                    if rt.session.live.dispatch_event(ch.as_str(), &[]).is_ok() {
+                                        rt.product_events_dispatched += 1;
+                                    }
+                                    rt.sync_surfaces();
+                                }
+                            } else if self.modifiers.control() {
+                                if let Key::Character(ref ch) = event.logical_key {
+                                    if ch.eq_ignore_ascii_case("z") {
+                                        let _ = rt.perform_undo();
+                                        rt.sync_surfaces();
+                                    } else if ch.eq_ignore_ascii_case("y") {
+                                        let _ = rt.perform_redo();
+                                        rt.sync_surfaces();
+                                    }
+                                }
                             }
                         }
                     }

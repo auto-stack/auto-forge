@@ -23,6 +23,7 @@ pub struct StudioCliArgs {
     pub smoke_out: Option<PathBuf>,
     pub report: Option<PathBuf>,
     pub script: Option<PathBuf>,
+    pub replay_provider: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
 }
@@ -42,6 +43,7 @@ impl StudioCliArgs {
         let mut smoke_out: Option<PathBuf> = None;
         let mut report: Option<PathBuf> = None;
         let mut script: Option<PathBuf> = None;
+        let mut replay_provider: Option<PathBuf> = None;
         let mut width: u32 = 1024;
         let mut height: u32 = 640;
 
@@ -77,6 +79,12 @@ impl StudioCliArgs {
                     let val = iter.next().ok_or(CliError::MissingValue("--script"))?;
                     script = Some(PathBuf::from(val));
                 }
+                "--replay-provider" => {
+                    let val = iter
+                        .next()
+                        .ok_or(CliError::MissingValue("--replay-provider"))?;
+                    replay_provider = Some(PathBuf::from(val));
+                }
                 "--width" => {
                     let val = iter.next().ok_or(CliError::MissingValue("--width"))?;
                     width = val
@@ -108,6 +116,7 @@ impl StudioCliArgs {
             smoke_out,
             report,
             script,
+            replay_provider,
             width,
             height,
         })
