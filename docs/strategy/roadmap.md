@@ -52,4 +52,14 @@
 | **PLAN-013** · Multi-File Projects, Collection/Rule Scope & Asset Workbench | `PLAN-010` | **已完成并合入 `main`**（`70/70` 全绿，`forge-project::refactor` 多文件引用图与原子跨文件重命名、`TargetScope::GeneratorRule` 三级作用域确认、与 `forge-app::assets` 授权资产热更新工作台，见 [013](../plans/archive/013-multifile-projects-scope-and-asset-workbench.md)） |
 | **PLAN-014** · 3D Native Outputs (AC/A2R) & Experience Telemetry | `PLAN-011`、`PLAN-012`、`auto-ui` `Wave2Module`/`Wave3Module` | **已完成并合入 `main`**（`74/74` 全绿，`ProductShape::Scene3d` 原生 AC/A2R 冷输出、`compare_png` AV/AC/A2R 像素零差异对比、以及 `forge-app::telemetry` 体验耗时基线与失败采样，见 [014](../plans/archive/014-3d-native-outputs-and-telemetry.md)） |
 
-> **第三波（Wave 3 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `009–014` 完成前保持具名 `NOT_RUN`。
+> **第三波（Wave 3 · 015–019 · Windows 桌面完整创作体验）**：`015 → 016 → 017 / 018 → 019`。先将 Windows 桌面端的日常启动、AI/手工双向创作、2D/3D 实时视口、多文件/资产工作台与独立窗口化 `.exe` 导出打磨至良好可用体验，再进入跨平台扩展。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-015** · Desktop Launcher & Prompt-to-Prototype UI | `PLAN-010`、`PLAN-011` | 无 `--project` 双击直入桌面 Launcher、App / 2D / 3D Prompt 新建页、最近工程列表与本地模型/凭证设置隔离面板 |
+> | **PLAN-016** · Interactive AI Bar, Editable Inspector & Scope Dialogs | `PLAN-015`、`PLAN-013` | `winit` 键盘文本路由、底部 AI 对话预览流、可编辑属性 Inspector、`Ctrl+Z`/`Ctrl+Y`、`ScopeCoordinator` 三级确认弹窗与 `CreationSlot` 引导 |
+> | **PLAN-017** · Live 2D Canvas & Interactive 3D Viewport | `PLAN-015`、`PLAN-011` | `Scene2D` 真实着色 2D 画布绘制/选中框与 WASD 控制；3D 右键旋转/中键平移/滚轮缩放相机、选中高亮及同帧拾取保持同步 |
+> | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | 可折叠左侧工程文件树与跨文件重命名预览（`plan_cross_file_rename`）、PNG/Mesh/Audio 资产工作台导入与热替换 UI |
+> | **PLAN-019** · Windowed Standalone `.exe` Player & One-Click Export | `PLAN-016`、`PLAN-017`、`PLAN-014` | 零创作依赖的 `forge-player.exe` 升级为 App / 2D / 3D 真 GPU 窗口运行器（保留 `--verify`），并在 Studio 提供一键导出 `.exe` 弹窗与门禁诊断 |
+>
+> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `015–019` 完成前继续保持具名 `NOT_RUN`。
