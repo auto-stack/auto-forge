@@ -13,6 +13,7 @@ pub mod launcher;
 pub mod script;
 pub mod settings;
 pub mod studio_app;
+pub mod workbench;
 
 pub use cli::StudioCliArgs;
 pub use compositor::{

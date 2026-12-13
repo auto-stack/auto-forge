@@ -706,18 +706,20 @@ fn render_2d_framebuffer_hash(
         let cy = (h as f32 * 0.5) - (shape.y - viewport.pan_y) * viewport.zoom;
         let hw = (shape.width * 0.5 * viewport.zoom).max(1.0);
         let hh = (shape.height * 0.5 * viewport.zoom).max(1.0);
+        if !cx.is_finite() || !cy.is_finite() || !hw.is_finite() || !hh.is_finite() {
+            continue;
+        }
 
-        let x0 = ((cx - hw).floor() as isize).max(0) as usize;
-        let x1 = ((cx + hw).ceil() as isize).min(w as isize) as usize;
-        let y0 = ((cy - hh).floor() as isize).max(0) as usize;
-        let y1 = ((cy + hh).ceil() as isize).min(h as isize) as usize;
+        let x0 = ((cx - hw).floor() as isize).clamp(0, w as isize) as usize;
+        let x1 = ((cx + hw).ceil() as isize).clamp(0, w as isize) as usize;
+        let y0 = ((cy - hh).floor() as isize).clamp(0, h as isize) as usize;
+        let y1 = ((cy + hh).ceil() as isize).clamp(0, h as isize) as usize;
         for py in y0..y1 {
             for px in x0..x1 {
                 let idx = (py * w + px) * 4;
-                buf[idx] = r;
-                buf[idx + 1] = g;
-                buf[idx + 2] = b;
-                buf[idx + 3] = a;
+                if let Some(pixel) = buf.get_mut(idx..idx + 4) {
+                    pixel.copy_from_slice(&[r, g, b, a]);
+                }
             }
         }
     }
