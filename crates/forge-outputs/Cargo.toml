@@ -27,3 +27,7 @@ tempfile = { workspace = true }
 [[test]]
 name = "plan004_output"
 path = "tests/plan004_output.rs"
+
+[[test]]
+name = "plan012_bundle"
+path = "tests/plan012_bundle.rs"

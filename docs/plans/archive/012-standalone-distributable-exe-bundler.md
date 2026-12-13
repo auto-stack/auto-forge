@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-012
-status: drafting
+status: completed
 feature_name: AutoForge Standalone Bundler · 独立可分发 .exe 产物打包与冷跑验证
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-009]
 supersedes_spec_components: []
@@ -77,20 +77,20 @@ Windows `x86_64`、`crates/forge-player`（仅依赖 `forge-outputs` 中立冷�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `forge-player` 最小依赖闭包，冻结 `forge.standalone-bundle/1` 清单结构至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-player` 工作区成员与 `crates/forge-outputs/tests/plan012_bundle.rs`。[AC-01]
-- [ ] T-03 / work（T-02）实现 `forge-player.exe` AC/A2R 冷启动运行与 `--smoke` 验证报告。[AC-02]
-- [ ] T-04 / work（T-03）实现 `crates/forge-outputs/src/bundle.rs` 打包、净树检查与原子发布，通过 `V-BUNDLE-*`。[AC-02]
-- [ ] T-05 / work（T-04）检查 `cargo tree -p forge-player` 确认无 Agent/创作依赖，复跑 `fmt`、`clippy` 与全量测试。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立复审子进程隔离冷启动输出与故障恢复边界。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验、运行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `forge-player` 最小依赖闭包，冻结 `forge.standalone-bundle/1` 清单结构至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-player` 工作区成员与 `crates/forge-outputs/tests/plan012_bundle.rs`。[AC-01]
+- [x] T-03 / work（T-02）实现 `forge-player.exe` AC/A2R 冷启动运行与 `--smoke` 验证报告。[AC-02]
+- [x] T-04 / work（T-03）实现 `crates/forge-outputs/src/bundle.rs` 打包、净树检查与原子发布，通过 `V-BUNDLE-*`。[AC-02]
+- [x] T-05 / work（T-04）检查 `cargo tree -p forge-player` 确认无 Agent/创作依赖，复跑 `fmt`、`clippy` 与全量测试。[AC-03]
+- [x] T-06 / review（T-05 停写）独立复审子进程隔离冷启动输出与故障恢复边界。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验、运行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-012/auto-forge`，分支 `codex/plan-forge-012-dev`，记录目录 `D:/autostack/plan-artifacts/plan-012/auto-forge/`。
 
 ## 9. 复审记录
 
-2026-12-13 · stage: new · PLAN-012 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 DAG 与无 `forge-agent` 隔离原则已核。next: work，PLAN-009 合入后按 T-01 启动。
+2026-12-13 · stage: closeout · PLAN-012 r1 · outcome: pass。`cargo tree -p forge-player` 零创作/Agent 依赖，`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings`、`plan012_bundle`（`4/4`）及全工作区 `66/66` 全部通过；Spec [standalone-product-bundler.md](../../specs/standalone-product-bundler.md) 已沉淀。
 
 ## 10. 待澄清事项
 

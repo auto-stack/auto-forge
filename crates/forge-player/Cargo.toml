@@ -1,0 +1,22 @@
+[package]
+name = "forge-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone cold product host (forge-player.exe) for AC and A2R AutoForge distributable bundles — zero editor, agent, or LLM dependencies"
+
+[[bin]]
+name = "forge-player"
+path = "src/main.rs"
+
+[dependencies]
+ace-core = { path = "../../../auto-lang/crates/core" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }
+ace-native = { path = "../../../auto-lang/crates/native" }
+autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
+libloading = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
