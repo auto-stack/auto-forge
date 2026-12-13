@@ -23,8 +23,12 @@ widget App {
         PreviewChange
         AcceptChange
         RejectChange
+        ConfirmReset
+        CancelReset
         UndoChange
         RedoChange
+        ExportAc
+        ExportA2r
     }
 
     model {
@@ -34,12 +38,16 @@ widget App {
         var last_recent str = "None"
         var first_interactive_ms int = 0
         var creating_prototype bool = false
+        var active_scene_kind str = "widget"
         var mode str = "Create"
         var pick_active bool = false
         var selected_path str = ""
         var selected_value str = ""
         var prompt_draft str = ""
         var pending_preview bool = false
+        var needs_reset_confirm bool = false
+        var reset_scope_text str = ""
+        var export_status str = "Not exported"
         var status_text str = "Ready"
         var revision_seq int = 0
     }
@@ -82,9 +90,14 @@ widget App {
                 button "Preview" { onclick: .PreviewChange }
                 button "Accept" { onclick: .AcceptChange }
                 button "Reject" { onclick: .RejectChange }
+                button "Confirm Reset" { onclick: .ConfirmReset }
+                button "Cancel Reset" { onclick: .CancelReset }
                 button "Undo" { onclick: .UndoChange }
                 button "Redo" { onclick: .RedoChange }
+                button "Export AC" { onclick: .ExportAc }
+                button "Export A2R" { onclick: .ExportA2r }
             }
+            text `SceneKind: ${.active_scene_kind} | Export: ${.export_status} | Reset: ${.reset_scope_text}`
             text `Status: ${.status_text} (${.first_interactive_ms} ms)`
             style: "gap-3 p-4"
         }
@@ -164,21 +177,44 @@ widget App {
         .AcceptChange -> {
             .creating_prototype = false
             .pending_preview = false
+            .needs_reset_confirm = false
+            .reset_scope_text = ""
             .revision_seq += 1
             .status_text = "Accepted"
         }
         .RejectChange -> {
             .creating_prototype = false
             .pending_preview = false
+            .needs_reset_confirm = false
+            .reset_scope_text = ""
             .status_text = "Rejected"
+        }
+        .ConfirmReset -> {
+            .pending_preview = false
+            .needs_reset_confirm = false
+            .reset_scope_text = ""
+            .revision_seq += 1
+            .status_text = "Incompatible reset confirmed"
+        }
+        .CancelReset -> {
+            .pending_preview = false
+            .needs_reset_confirm = false
+            .reset_scope_text = ""
+            .status_text = "Reset cancelled; kept previous live session"
         }
         .UndoChange -> {
             .revision_seq += 1
-            .status_text = "Undone (runtime reset)"
+            .status_text = "Undone (preserving compatible state)"
         }
         .RedoChange -> {
             .revision_seq += 1
             .status_text = "Redone (runtime reset)"
+        }
+        .ExportAc -> {
+            .export_status = "AC export requested"
+        }
+        .ExportA2r -> {
+            .export_status = "A2R export requested"
         }
     }
 }

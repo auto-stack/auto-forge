@@ -9,16 +9,17 @@ description = "AutoForge V2 application shell, Create/Edit/Play event dispatch, 
 forge-project = { path = "../forge-project" }
 forge-runtime = { path = "../forge-runtime" }
 forge-agent = { path = "../forge-agent" }
+forge-outputs = { path = "../forge-outputs" }
 ace-av = { path = "../../../auto-lang/crates/av" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
 glam = "0.34"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 
 [[test]]
 name = "plan001_app"
@@ -39,3 +40,7 @@ path = "tests/plan003_journey.rs"
 [[test]]
 name = "plan007_world3d"
 path = "tests/plan007_world3d.rs"
+
+[[test]]
+name = "plan009_unified"
+path = "tests/plan009_unified.rs"

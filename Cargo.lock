@@ -2453,6 +2453,7 @@ dependencies = [
  "ace-av",
  "agp",
  "forge-agent",
+ "forge-outputs",
  "forge-project",
  "forge-runtime",
  "glam 0.34.3",
