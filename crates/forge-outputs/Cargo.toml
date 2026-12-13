@@ -14,6 +14,9 @@ ace-av-core = { path = "../../../auto-lang/crates/av-core" }
 ace-native = { path = "../../../auto-lang/crates/native" }
 ace-a2x-rust = { path = "../../../auto-lang/crates/a2x-rust" }
 autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
+agp = { path = "../../../auto-ui/crates/autographics-prototype" }
+glam = "0.34"
+image = { version = "0.25", default-features = false, features = ["png"] }
 libloading = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,6 +25,7 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+forge-app = { path = "../forge-app" }
 tempfile = { workspace = true }
 
 [[test]]
@@ -31,3 +35,7 @@ path = "tests/plan004_output.rs"
 [[test]]
 name = "plan012_bundle"
 path = "tests/plan012_bundle.rs"
+
+[[test]]
+name = "plan014_3d_outputs"
+path = "tests/plan014_3d_outputs.rs"

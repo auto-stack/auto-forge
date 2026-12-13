@@ -10,10 +10,12 @@ pub mod progressive;
 pub mod prototype;
 pub mod scope;
 pub mod session;
+pub mod telemetry;
 pub mod world3d;
 
 pub use assets::{AssetImportRequest, AssetKind, AssetWorkbench, ImportedAssetReceipt};
 pub use scope::{ScopeCoordinator, ScopePreview, ScopeTier};
+pub use telemetry::{TargetBandsMs, TelemetryCollector, TelemetryReport, TelemetrySample};
 
 pub use journey::{
     notes_favorites_starter_template, BackendAcceptanceStatus, JourneyEvidenceEntry,

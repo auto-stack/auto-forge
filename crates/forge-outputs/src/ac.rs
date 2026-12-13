@@ -3,6 +3,9 @@ use crate::request::{
     atomic_stage_and_publish, load_verified_package_sources, OutputBackend, OutputError,
     OutputManifest, OutputRequest, ProductShape,
 };
+use crate::scene3d::{
+    scene3d_default_vp, scene3d_source_pairs, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+};
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{
     checked_scene_instances, compile_age_package, AgePackageDescription, AgeRowLayer,
@@ -14,6 +17,8 @@ use ace_native::acmod_load::{parse_receipt, verify, LoadedModule, Receipt};
 use autographics_auto_driver::ac_asset::{AcAssetGuest, AcAssetModule};
 use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::{HostRow, NeutralGfxHost};
+use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,18 +43,22 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
             reason: "build_ac_output requires OutputBackend::Ac".into(),
         });
     }
-    let text_lib = req
+    let (pkg_manifest, sources, shape) = load_verified_package_sources(req)?;
+    let opt_text_lib = req
         .ac_text_runtime_lib
         .as_ref()
         .filter(|p| p.is_file())
-        .cloned()
-        .ok_or_else(|| {
+        .cloned();
+    let require_text_lib = || -> Result<PathBuf, OutputError> {
+        opt_text_lib.clone().ok_or_else(|| {
             OutputError::Gate(GateError::MissingTool(
                 "ACE_TEXT_RUNTIME_LIB (ac_text_runtime.lib)".into(),
             ))
-        })?;
-
-    let (pkg_manifest, sources, shape) = load_verified_package_sources(req)?;
+        })
+    };
+    if shape != ProductShape::Scene3d {
+        let _ = require_text_lib()?;
+    }
     let asset_licenses: BTreeMap<String, String> = pkg_manifest
         .assets
         .iter()
@@ -59,6 +68,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
     atomic_stage_and_publish(&req.output_root, req.simulate_publish_fault, |stage| {
         match shape {
             ProductShape::WidgetApp => {
+                let text_lib = require_text_lib()?;
                 let (rel_path, source) =
                     sources
                         .iter()
@@ -129,6 +139,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                 })
             }
             ProductShape::Topdown2d => {
+                let text_lib = require_text_lib()?;
                 let pairs = topdown_source_pairs(&sources);
                 let desc = compile_topdown_desc(&pairs)?;
                 let _lock = ENV_GUARD.lock().unwrap();
@@ -216,6 +227,65 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                     source_hashes: pkg_manifest.files.clone(),
                     asset_licenses: asset_licenses.clone(),
                     entry_module: "src/main.at".into(),
+                })
+            }
+            ProductShape::Scene3d => {
+                let (pairs, entry) = scene3d_source_pairs(&sources);
+                let _lock = ENV_GUARD.lock().unwrap();
+                let prev_text_lib = std::env::var_os("ACE_TEXT_RUNTIME_LIB");
+                if let Some(lib) = &opt_text_lib {
+                    std::env::set_var("ACE_TEXT_RUNTIME_LIB", lib);
+                }
+                let eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
+                let vp = scene3d_default_vp(SCENE3D_DEFAULT_PIXELS, SCENE3D_DEFAULT_EYE);
+                let prep_res = PreparedLightingEnv::prepare_ac(
+                    &pairs,
+                    &entry,
+                    &stage.join("scene3d"),
+                    SCENE3D_DEFAULT_PIXELS,
+                    eye,
+                    vp,
+                );
+                match prev_text_lib {
+                    Some(v) => std::env::set_var("ACE_TEXT_RUNTIME_LIB", v),
+                    None => std::env::remove_var("ACE_TEXT_RUNTIME_LIB"),
+                }
+                prep_res.map_err(|e| OutputError::BuildFailed {
+                    backend: "ac".into(),
+                    reason: e,
+                })?;
+
+                for rel in pkg_manifest.assets.keys() {
+                    let dst = stage.join(rel);
+                    if let Some(p) = dst.parent() {
+                        fs::create_dir_all(p)?;
+                    }
+                    fs::copy(req.source_package_dir.join(rel), dst)?;
+                }
+                for rel in pkg_manifest.files.keys() {
+                    let dst = stage.join(rel);
+                    if let Some(p) = dst.parent() {
+                        fs::create_dir_all(p)?;
+                    }
+                    fs::copy(req.source_package_dir.join(rel), dst)?;
+                }
+                cleanup_ac_intermediates(stage)?;
+
+                Ok(OutputManifest {
+                    format: "forge.output-product/1".into(),
+                    project_id: pkg_manifest.project_id.clone(),
+                    revision_seq: pkg_manifest.revision_seq,
+                    backend: OutputBackend::Ac,
+                    shape,
+                    abi: "ac.mod/1".into(),
+                    uses_av_fallback: false,
+                    sdk_version: pkg_manifest.sdk_version.clone(),
+                    runtime_precondition:
+                        "Cold AC Scene3d ac.mod/1 native module + agp::render3d; zero AutoVM."
+                            .into(),
+                    source_hashes: pkg_manifest.files.clone(),
+                    asset_licenses: asset_licenses.clone(),
+                    entry_module: format!("src/{entry}.at"),
                 })
             }
         }

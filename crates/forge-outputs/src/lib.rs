@@ -8,6 +8,7 @@ pub mod bundle;
 pub mod gate;
 pub mod receipt;
 pub mod request;
+pub mod scene3d;
 
 pub use a2r::{build_a2r_output, A2rTopdownRunner, A2rWidgetRunner};
 pub use ac::{build_ac_output, AcTopdownRunner, AcWidgetRunner};
@@ -23,3 +24,7 @@ pub use receipt::{
     THREE_BACKEND_RECEIPT_FORMAT,
 };
 pub use request::{OutputBackend, OutputError, OutputManifest, OutputRequest, ProductShape};
+pub use scene3d::{
+    scene3d_default_vp, scene3d_source_pairs, verify_scene3d_three_backend_parity,
+    Scene3dColdRunner, Scene3dParityReport, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+};
