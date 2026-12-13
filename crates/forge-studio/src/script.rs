@@ -86,6 +86,16 @@ pub enum StudioScriptAction {
     ClickLauncherButton { id: String },
     /// Return from active project workspace back to Launcher (`Home`).
     ReturnHome,
+    /// Orbit active 3D viewport camera around its target (`view-3d` projects).
+    OrbitCamera { delta_yaw: f32, delta_pitch: f32 },
+    /// Pan active 3D viewport camera in view-plane screen space (`view-3d` projects).
+    PanCamera { dx: f32, dy: f32 },
+    /// Zoom active 3D viewport camera (`delta > 0` zooms in).
+    ZoomCamera { delta: f32 },
+    /// Perform same-frame 3D viewport `raycast` pick at normalized screen coordinates.
+    Pick3d { norm_x: f32, norm_y: f32 },
+    /// Resize the compositor surface and all attached 2D/3D viewports cleanly.
+    ResizeViewport { width: u32, height: u32 },
     /// Capture the composited GPU frame to a PNG file immediately after rendering.
     CapturePng { path: PathBuf },
 }

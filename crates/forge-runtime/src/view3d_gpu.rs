@@ -98,6 +98,21 @@ pub struct FrozenView3dInstance {
 }
 
 #[derive(Clone)]
+struct BasePrimitiveVisual {
+    instance_name: String,
+    key: (String, String),
+    matrix: Mat4,
+    color: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+    emissive: [f32; 3],
+    normal_scale: f32,
+    transparent: bool,
+    blending: BlendMode,
+    view_space: bool,
+}
+
+#[derive(Clone)]
 struct FrozenView3dFrame {
     camera: Camera3d,
     width: u32,
@@ -111,6 +126,7 @@ struct ProjectedGpuScene {
     frame: LightingEnvFrame,
     camera: Camera3d,
     instances: Vec<FrozenView3dInstance>,
+    base_primitives: Vec<BasePrimitiveVisual>,
 }
 
 /// Real GPU-backed `view-3d` scene host synchronized frame-for-frame with `raycast`.
@@ -121,6 +137,11 @@ pub struct View3dGpuSession {
     store: MeshStore,
     frame: LightingEnvFrame,
     camera: Camera3d,
+    orbit_yaw: f32,
+    orbit_pitch: f32,
+    orbit_distance: f32,
+    base_primitives: Vec<BasePrimitiveVisual>,
+    highlighted_instance: Option<String>,
     revision_seq: u64,
     instances: Vec<FrozenView3dInstance>,
     frozen: FrozenView3dFrame,
@@ -191,6 +212,7 @@ impl View3dGpuSession {
             tr.active_sessions.fetch_add(1, Ordering::SeqCst);
         }
 
+        let (orbit_yaw, orbit_pitch, orbit_distance) = orbit_from_camera(&projected.camera);
         Ok(Self {
             gpu,
             target,
@@ -198,6 +220,11 @@ impl View3dGpuSession {
             store,
             frame: projected.frame,
             camera: projected.camera,
+            orbit_yaw,
+            orbit_pitch,
+            orbit_distance,
+            base_primitives: projected.base_primitives,
+            highlighted_instance: None,
             revision_seq,
             instances: projected.instances,
             frozen,
@@ -231,8 +258,16 @@ impl View3dGpuSession {
         self.store = next_store;
         self.frame = projected.frame;
         self.camera = projected.camera;
+        let (yaw, pitch, dist) = orbit_from_camera(&self.camera);
+        self.orbit_yaw = yaw;
+        self.orbit_pitch = pitch;
+        self.orbit_distance = dist;
+        self.base_primitives = projected.base_primitives;
         self.instances = projected.instances;
         self.revision_seq = revision_seq;
+        if let Some(hl) = self.highlighted_instance.clone() {
+            self.set_highlighted_instance(Some(&hl))?;
+        }
         Ok(())
     }
 
@@ -272,6 +307,117 @@ impl View3dGpuSession {
         }
         self.camera.eye = Vec3::from_array(eye);
         self.camera.target = Vec3::from_array(target);
+        let (yaw, pitch, dist) = orbit_from_camera(&self.camera);
+        self.orbit_yaw = yaw;
+        self.orbit_pitch = pitch;
+        self.orbit_distance = dist;
+        self.apply_camera_to_frame()
+    }
+
+    /// Orbit camera around `camera.target` while clamping pitch and preserving `orbit_distance`.
+    pub fn orbit_camera(&mut self, delta_yaw: f32, delta_pitch: f32) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        self.orbit_yaw += delta_yaw;
+        self.orbit_pitch = (self.orbit_pitch + delta_pitch).clamp(-1.45, 1.45);
+        self.recompute_eye_from_orbit()
+    }
+
+    /// Translate both camera eye and target in view-aligned right/up screen directions.
+    pub fn pan_camera(&mut self, dx: f32, dy: f32) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        let forward = (self.camera.target - self.camera.eye).normalize_or_zero();
+        let right = forward.cross(self.camera.up).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let scale = self.orbit_distance * 0.0025;
+        let delta = right * (-dx * scale) + up * (dy * scale);
+        self.camera.eye += delta;
+        self.camera.target += delta;
+        self.apply_camera_to_frame()
+    }
+
+    /// Adjust spherical orbit distance (`wheel_delta > 0` zooms in, `< 0` zooms out).
+    pub fn zoom_camera(&mut self, wheel_delta: f32) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        let factor = (1.0 - wheel_delta * 0.12).clamp(0.4, 2.0);
+        self.orbit_distance = (self.orbit_distance * factor).clamp(0.8, 120.0);
+        self.recompute_eye_from_orbit()
+    }
+
+    /// Highlight (or clear highlight on) a rendered 3D instance without altering pick geometry.
+    pub fn set_highlighted_instance(&mut self, name: Option<&str>) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        self.highlighted_instance = name.map(str::to_string);
+        let batches = self
+            .base_primitives
+            .iter()
+            .map(|prim| {
+                let is_selected = self
+                    .highlighted_instance
+                    .as_deref()
+                    .map(|sel| sel == prim.instance_name)
+                    .unwrap_or(false);
+                let color = if is_selected {
+                    [1.0, 0.90, 0.22, 1.0]
+                } else {
+                    prim.color
+                };
+                let emissive = if is_selected {
+                    [1.0, 0.72, 0.15]
+                } else {
+                    prim.emissive
+                };
+                let item = InstancedLitItem::admit(
+                    prim.matrix,
+                    color,
+                    prim.metallic,
+                    prim.roughness,
+                    emissive,
+                )
+                .and_then(|it| it.with_normal_scale(prim.normal_scale))
+                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+                InstancedLitBatch::admit(prim.key.clone(), vec![item])
+                    .map_err(|e| View3dGpuError::Scene(e.to_string()))
+                    .map(|b| {
+                        b.with_material(prim.transparent, prim.blending, MaterialMaps::default())
+                            .with_view_space(prim.view_space)
+                    })
+            })
+            .collect::<Result<Vec<_>, View3dGpuError>>()?;
+        self.frame.batches = batches;
+        self.pipeline
+            .set_lighting_env_frame(&self.gpu, Some(self.frame.clone()))
+            .map_err(|e| View3dGpuError::Renderer(RendererError::ReportIo(e.to_string())))?;
+        Ok(())
+    }
+
+    pub fn camera_eye_target(&self) -> ([f32; 3], [f32; 3]) {
+        (self.camera.eye.to_array(), self.camera.target.to_array())
+    }
+
+    pub fn highlighted_instance(&self) -> Option<&str> {
+        self.highlighted_instance.as_deref()
+    }
+
+    fn recompute_eye_from_orbit(&mut self) -> Result<(), View3dGpuError> {
+        let cos_p = self.orbit_pitch.cos();
+        let offset = Vec3::new(
+            self.orbit_distance * cos_p * self.orbit_yaw.sin(),
+            self.orbit_distance * self.orbit_pitch.sin(),
+            self.orbit_distance * cos_p * self.orbit_yaw.cos(),
+        );
+        self.camera.eye = self.camera.target + offset;
+        self.apply_camera_to_frame()
+    }
+
+    fn apply_camera_to_frame(&mut self) -> Result<(), View3dGpuError> {
         let vp = self.camera.view_proj();
         self.frame.eye_pos = self.camera.eye;
         self.frame.camera_vp = Some(vp);
@@ -523,6 +669,7 @@ fn project_observed_scene(
     let mut models: BTreeMap<(String, String), Arc<ModelData>> = BTreeMap::new();
     let mut batches: Vec<InstancedLitBatch> = Vec::new();
     let mut instances: Vec<FrozenView3dInstance> = Vec::new();
+    let mut base_primitives: Vec<BasePrimitiveVisual> = Vec::new();
 
     if let Some(proc_scene) = &observed.procedural {
         for prim in &proc_scene.primitives {
@@ -548,9 +695,10 @@ fn project_observed_scene(
                 rot,
                 Vec3::from_array(prim.position),
             );
+            let color = [prim.color[0], prim.color[1], prim.color[2], prim.opacity];
             let item = InstancedLitItem::admit(
                 matrix,
-                [prim.color[0], prim.color[1], prim.color[2], prim.opacity],
+                color,
                 prim.metallic,
                 prim.roughness,
                 prim.emissive,
@@ -560,11 +708,24 @@ fn project_observed_scene(
             let blending = BlendMode::parse(&prim.blending)
                 .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
             batches.push(
-                InstancedLitBatch::admit(key, vec![item])
+                InstancedLitBatch::admit(key.clone(), vec![item])
                     .map_err(|e| View3dGpuError::Scene(e.to_string()))?
                     .with_material(prim.transparent, blending, MaterialMaps::default())
                     .with_view_space(prim.view_space),
             );
+            base_primitives.push(BasePrimitiveVisual {
+                instance_name: prim.name.clone(),
+                key,
+                matrix,
+                color,
+                metallic: prim.metallic,
+                roughness: prim.roughness,
+                emissive: prim.emissive,
+                normal_scale: prim.normal_scale,
+                transparent: prim.transparent,
+                blending,
+                view_space: prim.view_space,
+            });
 
             let source_key =
                 source_index.and_then(|idx| find_instance_source_key(idx, node_name, &prim.name));
@@ -695,7 +856,16 @@ fn project_observed_scene(
         frame,
         camera,
         instances,
+        base_primitives,
     })
+}
+
+fn orbit_from_camera(cam: &Camera3d) -> (f32, f32, f32) {
+    let offset = cam.eye - cam.target;
+    let dist = offset.length().max(0.8);
+    let pitch = (offset.y / dist).clamp(-1.0, 1.0).asin().clamp(-1.45, 1.45);
+    let yaw = offset.x.atan2(offset.z);
+    (yaw, pitch, dist)
 }
 
 fn find_instance_source_key(

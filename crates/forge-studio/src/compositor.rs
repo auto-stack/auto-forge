@@ -23,8 +23,8 @@ use forge_app::{
     RecentProjectsStore,
 };
 use forge_project::FileEditKind;
-use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuSession};
-use forge_runtime::ProjectProfileKind;
+use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuPickOutcome, View3dGpuSession};
+use forge_runtime::{ProjectProfileKind, Selection};
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::{mouse, Event, Point, Size, SmolStr};
@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -373,7 +373,237 @@ impl StudioCompositor {
             }
             Some(_) => {}
         }
+        if let Some(v3d) = self.view3d.as_mut() {
+            if v3d.target_view().width != self.width || v3d.target_view().height != self.height {
+                v3d.resize(self.width, self.height)?;
+            }
+            let target_hl = if runtime.session.dispatcher.mode == InteractionMode::Play {
+                None
+            } else {
+                runtime.selected_instance_name()
+            };
+            if v3d.highlighted_instance() != target_hl {
+                v3d.set_highlighted_instance(target_hl)?;
+            }
+        }
         Ok(())
+    }
+
+    pub fn overlay_occluder_rects(&mut self, runtime: &StudioRuntime) -> Vec<[f32; 4]> {
+        if !runtime.overlay_drawn() {
+            return Vec::new();
+        }
+        let ids = [
+            "studio-toolbar",
+            "studio-inspector",
+            "studio-ai-bar",
+            "studio-scope-modal",
+        ];
+        ids.iter()
+            .filter_map(|wid| {
+                self.studio_surface
+                    .widget_bounds(&runtime.overlay_ui, Id::from((*wid).to_string()))
+                    .map(|b| [b.x, b.y, b.width, b.height])
+            })
+            .collect()
+    }
+
+    /// Execute one workspace script action across both `StudioCompositor` (`view3d` / resize)
+    /// and `StudioRuntime` (`StudioOverlayUi` / `ForgeAppSession`).
+    pub fn execute_workspace_script_step(
+        &mut self,
+        step_idx: usize,
+        action: &StudioScriptAction,
+        runtime: &mut StudioRuntime,
+    ) -> Result<ActionTrace, StudioError> {
+        let mode_before = StudioModeLabel::as_str(runtime.session.dispatcher.mode).to_string();
+        let events_before = runtime.product_events_dispatched;
+        let mut receiver = "compositor".to_string();
+        let mut error = None;
+
+        match action {
+            StudioScriptAction::OrbitCamera {
+                delta_yaw,
+                delta_pitch,
+            } => {
+                self.sync_view3d(runtime)?;
+                if let Some(v3d) = self.view3d.as_mut() {
+                    v3d.orbit_camera(*delta_yaw, *delta_pitch)?;
+                    v3d.render_gpu_frame()?;
+                    receiver = "viewport3d".to_string();
+                } else {
+                    error = Some("no active 3D viewport".to_string());
+                }
+                Ok(ActionTrace {
+                    step: step_idx,
+                    kind: "orbit_camera".to_string(),
+                    receiver,
+                    overlay_drawn: runtime.overlay_drawn(),
+                    mode_before,
+                    mode_after: StudioModeLabel::as_str(runtime.session.dispatcher.mode)
+                        .to_string(),
+                    product_events_before: events_before,
+                    product_events_after: runtime.product_events_dispatched,
+                    selected_node_after: runtime.selected_node.clone(),
+                    revision_after: format!("r{}", runtime.session.project.revision.seq),
+                    png_sha256: None,
+                    error,
+                })
+            }
+            StudioScriptAction::PanCamera { dx, dy } => {
+                self.sync_view3d(runtime)?;
+                if let Some(v3d) = self.view3d.as_mut() {
+                    v3d.pan_camera(*dx, *dy)?;
+                    v3d.render_gpu_frame()?;
+                    receiver = "viewport3d".to_string();
+                } else {
+                    error = Some("no active 3D viewport".to_string());
+                }
+                Ok(ActionTrace {
+                    step: step_idx,
+                    kind: "pan_camera".to_string(),
+                    receiver,
+                    overlay_drawn: runtime.overlay_drawn(),
+                    mode_before,
+                    mode_after: StudioModeLabel::as_str(runtime.session.dispatcher.mode)
+                        .to_string(),
+                    product_events_before: events_before,
+                    product_events_after: runtime.product_events_dispatched,
+                    selected_node_after: runtime.selected_node.clone(),
+                    revision_after: format!("r{}", runtime.session.project.revision.seq),
+                    png_sha256: None,
+                    error,
+                })
+            }
+            StudioScriptAction::ZoomCamera { delta } => {
+                self.sync_view3d(runtime)?;
+                if let Some(v3d) = self.view3d.as_mut() {
+                    v3d.zoom_camera(*delta)?;
+                    v3d.render_gpu_frame()?;
+                    receiver = "viewport3d".to_string();
+                } else {
+                    error = Some("no active 3D viewport".to_string());
+                }
+                Ok(ActionTrace {
+                    step: step_idx,
+                    kind: "zoom_camera".to_string(),
+                    receiver,
+                    overlay_drawn: runtime.overlay_drawn(),
+                    mode_before,
+                    mode_after: StudioModeLabel::as_str(runtime.session.dispatcher.mode)
+                        .to_string(),
+                    product_events_before: events_before,
+                    product_events_after: runtime.product_events_dispatched,
+                    selected_node_after: runtime.selected_node.clone(),
+                    revision_after: format!("r{}", runtime.session.project.revision.seq),
+                    png_sha256: None,
+                    error,
+                })
+            }
+            StudioScriptAction::Pick3d { norm_x, norm_y } => {
+                self.sync_view3d(runtime)?;
+                let occluders = self.overlay_occluder_rects(runtime);
+                if let Some(v3d) = self.view3d.as_mut() {
+                    v3d.render_gpu_frame()?;
+                    if runtime.session.dispatcher.mode == InteractionMode::Play {
+                        receiver = "product".to_string();
+                        runtime.product_events_dispatched += 1;
+                    } else {
+                        let px = norm_x.clamp(0.0, 1.0) * self.width as f32;
+                        let py = norm_y.clamp(0.0, 1.0) * self.height as f32;
+                        match v3d.pick_at_logical_point(
+                            px,
+                            py,
+                            runtime.session.project.revision.seq,
+                            &occluders,
+                        )? {
+                            View3dGpuPickOutcome::BlockedByUiOverlay => {
+                                receiver = "studio_overlay".to_string();
+                                error = Some("3D pick blocked by UI overlay".to_string());
+                            }
+                            View3dGpuPickOutcome::Hit {
+                                instance_name,
+                                source_key,
+                                ..
+                            } => {
+                                let sel = Selection {
+                                    project_id: runtime.session.project.revision.project_id.clone(),
+                                    revision_seq: runtime.session.project.revision.seq,
+                                    session_id: runtime.session.live.session_id,
+                                    frame_seq: runtime.session.live.frame_seq,
+                                    source_key: source_key.clone(),
+                                    instance_path: vec![instance_name.clone()],
+                                    is_readonly: false,
+                                    readonly_reason: None,
+                                };
+                                runtime.session.inspector =
+                                    Some(runtime.session.build_inspector(&sel));
+                                runtime.session.selection = Some(sel);
+                                runtime.last_selected_key = source_key;
+                                v3d.set_highlighted_instance(Some(&instance_name))?;
+                                runtime.sync_surfaces();
+                                receiver = "studio_overlay".to_string();
+                            }
+                            View3dGpuPickOutcome::SkyOrEmpty
+                            | View3dGpuPickOutcome::OutOfBounds => {
+                                runtime.session.selection = None;
+                                runtime.session.inspector = None;
+                                v3d.set_highlighted_instance(None)?;
+                                runtime.sync_surfaces();
+                                receiver = "viewport3d".to_string();
+                            }
+                            View3dGpuPickOutcome::FrameRevisionMismatch { expected, got } => {
+                                error = Some(format!(
+                                    "frame revision mismatch (expected {expected}, got {got})"
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    error = Some("no active 3D viewport".to_string());
+                }
+                Ok(ActionTrace {
+                    step: step_idx,
+                    kind: "pick_3d".to_string(),
+                    receiver,
+                    overlay_drawn: runtime.overlay_drawn(),
+                    mode_before,
+                    mode_after: StudioModeLabel::as_str(runtime.session.dispatcher.mode)
+                        .to_string(),
+                    product_events_before: events_before,
+                    product_events_after: runtime.product_events_dispatched,
+                    selected_node_after: runtime.selected_node.clone(),
+                    revision_after: format!("r{}", runtime.session.project.revision.seq),
+                    png_sha256: None,
+                    error,
+                })
+            }
+            StudioScriptAction::ResizeViewport { width, height } => {
+                let w = (*width).max(320);
+                let h = (*height).max(240);
+                self.resize(w, h, 1.0)?;
+                runtime.width = w;
+                runtime.height = h;
+                runtime.refit_2d_viewport();
+                runtime.sync_surfaces();
+                Ok(ActionTrace {
+                    step: step_idx,
+                    kind: format!("resize_viewport:{w}x{h}"),
+                    receiver: "compositor".to_string(),
+                    overlay_drawn: runtime.overlay_drawn(),
+                    mode_before,
+                    mode_after: StudioModeLabel::as_str(runtime.session.dispatcher.mode)
+                        .to_string(),
+                    product_events_before: events_before,
+                    product_events_after: runtime.product_events_dispatched,
+                    selected_node_after: runtime.selected_node.clone(),
+                    revision_after: format!("r{}", runtime.session.project.revision.seq),
+                    png_sha256: None,
+                    error: None,
+                })
+            }
+            _ => Ok(runtime.execute_script_step(step_idx, action, &mut self.studio_surface)?),
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<(), StudioError> {
@@ -781,8 +1011,7 @@ pub fn run_headless_smoke(args: &StudioCliArgs) -> Result<SmokeReport, StudioErr
                     }
                     _ => {
                         let rt = shell.runtime.as_mut().expect("checked");
-                        let t =
-                            rt.execute_script_step(idx, action, &mut compositor.studio_surface)?;
+                        let t = compositor.execute_workspace_script_step(idx, action, rt)?;
                         shell.process_pending_commands(&mut compositor);
                         t
                     }
@@ -868,6 +1097,9 @@ pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
         blit: None,
         compositor: None,
         cursor: [0.0, 0.0],
+        last_cursor: [0.0, 0.0],
+        right_dragging: false,
+        middle_dragging: false,
         modifiers: keyboard::Modifiers::default(),
         pending_events: Vec::new(),
     };
@@ -947,6 +1179,9 @@ struct WindowedStudioApp {
     blit: Option<FullScreenBlit>,
     compositor: Option<StudioCompositor>,
     cursor: [f32; 2],
+    last_cursor: [f32; 2],
+    right_dragging: bool,
+    middle_dragging: bool,
     modifiers: keyboard::Modifiers,
     pending_events: Vec<Event>,
 }
@@ -999,27 +1234,70 @@ impl ApplicationHandler for WindowedStudioApp {
                     self.window.as_ref(),
                 ) {
                     let scale = win.scale_factor() as f32;
-                    let _ = target.handle_resize(&comp.gpu, size.width.max(1), size.height.max(1));
-                    let _ = comp.resize(size.width.max(1), size.height.max(1), scale);
+                    let w = size.width.max(1);
+                    let h = size.height.max(1);
+                    let _ = target.handle_resize(&comp.gpu, w, h);
+                    let _ = comp.resize(w, h, scale);
+                    if let Some(shell) = self.shell.as_mut() {
+                        shell.width = w;
+                        shell.height = h;
+                        if let Some(rt) = shell.runtime.as_mut() {
+                            rt.width = w;
+                            rt.height = h;
+                            rt.session.viewport.width = w as f32 / scale;
+                            rt.session.viewport.height = h as f32 / scale;
+                            rt.session.viewport.scale_factor = scale;
+                            rt.sync_surfaces();
+                        }
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = [position.x as f32, position.y as f32];
+                let next = [position.x as f32, position.y as f32];
+                let dx = next[0] - self.last_cursor[0];
+                let dy = next[1] - self.last_cursor[1];
+                self.cursor = next;
+                self.last_cursor = next;
+                if let Some(comp) = self.compositor.as_mut() {
+                    if let Some(v3d) = comp.view3d.as_mut() {
+                        if self.right_dragging {
+                            let _ = v3d.orbit_camera(dx * 0.008, dy * 0.008);
+                        } else if self.middle_dragging {
+                            let _ = v3d.pan_camera(dx, dy);
+                        }
+                    }
+                }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let ev = match state {
-                    ElementState::Pressed => {
-                        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                    }
-                    ElementState::Released => {
-                        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                    }
+            WindowEvent::MouseInput { state, button, .. } => match button {
+                MouseButton::Left => {
+                    let ev = match state {
+                        ElementState::Pressed => {
+                            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                        }
+                        ElementState::Released => {
+                            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                        }
+                    };
+                    self.pending_events.push(ev);
+                }
+                MouseButton::Right => {
+                    self.right_dragging = state == ElementState::Pressed;
+                }
+                MouseButton::Middle => {
+                    self.middle_dragging = state == ElementState::Pressed;
+                }
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scroll_y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 32.0,
                 };
-                self.pending_events.push(ev);
+                if let Some(comp) = self.compositor.as_mut() {
+                    if let Some(v3d) = comp.view3d.as_mut() {
+                        let _ = v3d.zoom_camera(scroll_y);
+                    }
+                }
             }
             WindowEvent::ModifiersChanged(new_mods) => {
                 let state = new_mods.state();
@@ -1046,9 +1324,21 @@ impl ApplicationHandler for WindowedStudioApp {
                                     rt.sync_surfaces();
                                 } else if let Key::Character(ref ch) = event.logical_key {
                                     rt.product_keys_received.push(ch.to_string());
-                                    if rt.session.live.dispatch_event(ch.as_str(), &[]).is_ok() {
-                                        rt.product_events_dispatched += 1;
-                                    }
+                                    rt.handle_play_key(ch.as_str());
+                                    rt.sync_surfaces();
+                                } else if matches!(
+                                    event.logical_key,
+                                    Key::Named(
+                                        NamedKey::ArrowUp
+                                            | NamedKey::ArrowDown
+                                            | NamedKey::ArrowLeft
+                                            | NamedKey::ArrowRight
+                                            | NamedKey::Space
+                                    )
+                                ) {
+                                    let k = format!("{:?}", event.logical_key);
+                                    rt.product_keys_received.push(k.clone());
+                                    rt.handle_play_key(&k);
                                     rt.sync_surfaces();
                                 }
                             } else if self.modifiers.control() {
