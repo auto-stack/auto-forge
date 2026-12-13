@@ -72,10 +72,31 @@ pub fn validate_proposal(
         TargetScope::ExplicitCollection {
             confirmed: false, ..
         }
+        | TargetScope::GeneratorRule {
+            confirmed: false, ..
+        }
         | TargetScope::ProjectWide { confirmed: false } => {
             return Err(AgentError::ClarificationRequired(
-                "collection or project-wide scope requires explicit user confirmation".into(),
+                "collection, generator-rule, or project-wide scope requires explicit user confirmation".into(),
             ));
+        }
+        TargetScope::ExplicitCollection {
+            keys,
+            confirmed: true,
+        } if keys.is_empty() => {
+            return Err(AgentError::ScopeViolation(
+                "explicit collection scope is empty; clarify targets or fall back to SingleInstance".into(),
+            ));
+        }
+        TargetScope::GeneratorRule {
+            rule_key,
+            confirmed: true,
+            ..
+        } if rule_key.decl.trim().is_empty() || current_index.get(rule_key).is_none() => {
+            return Err(AgentError::ScopeViolation(format!(
+                "generator-rule target `{}` is missing or ambiguous; clarify or fall back to SingleInstance",
+                rule_key.canonical()
+            )));
         }
         _ => {}
     }
@@ -107,18 +128,47 @@ pub fn validate_proposal(
     for patch in &proposal.edits {
         check_path_within_root(root, &patch.rel_path)?;
 
-        // Enforce SingleInstance scope boundary: cannot modify files unrelated to the target
-        // declaration unless the scope is EmptyBaseline, ExplicitCollection, or ProjectWide.
-        if let TargetScope::SingleInstance { key } = &ctx.scope {
-            if let Some(target_entry) = current_index.get(key) {
-                if patch.rel_path != target_entry.span.rel_path {
+        // Enforce scope boundaries per tier.
+        match &ctx.scope {
+            TargetScope::SingleInstance { key } => {
+                if let Some(target_entry) = current_index.get(key) {
+                    if patch.rel_path != target_entry.span.rel_path {
+                        return Err(AgentError::ScopeViolation(format!(
+                            "single-instance edit to `{}` cannot modify unrelated file `{}`",
+                            key.canonical(),
+                            patch.rel_path
+                        )));
+                    }
+                }
+            }
+            TargetScope::ExplicitCollection { keys, .. } => {
+                let allowed = keys.iter().any(|k| {
+                    current_index
+                        .get(k)
+                        .is_some_and(|e| e.span.rel_path == patch.rel_path)
+                });
+                if !allowed {
                     return Err(AgentError::ScopeViolation(format!(
-                        "single-instance edit to `{}` cannot modify unrelated file `{}`",
-                        key.canonical(),
+                        "explicit-collection edit cannot modify out-of-scope file `{}`",
                         patch.rel_path
                     )));
                 }
             }
+            TargetScope::GeneratorRule { rule_key, .. } => {
+                let rule_file_match = current_index
+                    .get(rule_key)
+                    .is_some_and(|e| e.span.rel_path == patch.rel_path);
+                let existing_source =
+                    patch.rel_path.ends_with(".at") && current_files.contains_key(&patch.rel_path);
+                if !rule_file_match && !existing_source {
+                    return Err(AgentError::ScopeViolation(format!(
+                        "generator-rule edit to `{}` cannot touch non-source or unlisted file `{}`",
+                        rule_key.canonical(),
+                        patch.rel_path
+                    )));
+                }
+            }
+            TargetScope::ProjectWide { .. } | TargetScope::EmptyBaseline { .. } => {}
         }
 
         let expected_base_sha = match patch.kind {

@@ -8,6 +8,7 @@
 pub mod auth;
 pub mod journal;
 pub mod model;
+pub mod refactor;
 pub mod source_map;
 pub mod source_package;
 pub mod store;
@@ -17,6 +18,10 @@ pub use journal::{PublishFault, RecoveryReport, TransactionState};
 pub use model::{
     AssetEdit, Changeset, EditIntent, EditKind, FileEdit, FileEditKind, ProjectError,
     ProjectRevision, SourceKey, SourceSpan,
+};
+pub use refactor::{
+    build_multifile_reference_graph, plan_cross_file_rename, CrossFileRenamePreview,
+    MultiFileReference, MultiFileReferenceKind,
 };
 pub use source_map::{plan_changeset_from_intent, SourceEntry, SourceEntryKind, SourceIndex};
 pub use source_package::{

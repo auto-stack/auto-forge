@@ -44,3 +44,7 @@ path = "tests/plan007_world3d.rs"
 [[test]]
 name = "plan009_unified"
 path = "tests/plan009_unified.rs"
+
+[[test]]
+name = "plan013_workbench"
+path = "tests/plan013_workbench.rs"

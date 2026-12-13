@@ -42,6 +42,11 @@ pub enum TargetScope {
         keys: Vec<SourceKey>,
         confirmed: bool,
     },
+    GeneratorRule {
+        rule_key: SourceKey,
+        affected_summary: String,
+        confirmed: bool,
+    },
     ProjectWide {
         confirmed: bool,
     },
@@ -225,6 +230,8 @@ pub struct JobRecord {
     pub diagnostics: Vec<SourceDiagnostic>,
     pub repair_attempts: u32,
     pub max_repair_attempts: u32,
+    #[serde(default)]
+    pub pending_scope: Option<TargetScope>,
 }
 
 #[derive(Debug, Error)]

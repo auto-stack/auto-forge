@@ -83,6 +83,12 @@ pub enum ForgeAppError {
 
     #[error("editor action rejected in Play mode")]
     DisallowedInPlayMode,
+
+    #[error("scope error: {0}")]
+    Scope(String),
+
+    #[error("asset workbench error: {0}")]
+    AssetWorkbench(String),
 }
 
 pub struct PendingReset {

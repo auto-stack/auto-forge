@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-013
-status: drafting
+status: completed
 feature_name: AutoForge Multi-File & Workbench · 多文件重绑定、三级作用域与资产工作台
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-010]
 supersedes_spec_components: []
@@ -78,20 +78,21 @@ Rust 2021 工作区、`ace-core` 语法与包编译、`sha2` 内容摘要、`for
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `forge-project::SourceIndex` 与 `forge-agent::TargetScope`，冻结多文件与规则契约至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）创建 `tests/plan013_workbench.rs` 与多文件工程夹具。[AC-01]
-- [ ] T-03 / work（T-02）实现 `crates/forge-project/src/refactor.rs` 跨文件索引与重命名、撤销。[AC-02]
-- [ ] T-04 / work（T-03）扩展 `TargetScope::GeneratorRule` 及 `forge-app::{scope, assets}` 工作台。[AC-02]
-- [ ] T-05 / work（T-04）打通 `plan013_workbench` 4 用例，复跑 `fmt`、`clippy` 与全工作区回归。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立审阅权限门禁、资产安全边界与故障原子回滚。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试、运行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `forge-project::SourceIndex` 与 `forge-agent::TargetScope`，冻结多文件与规则契约至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）创建 `tests/plan013_workbench.rs` 与多文件工程夹具。[AC-01]
+- [x] T-03 / work（T-02）实现 `crates/forge-project/src/refactor.rs` 跨文件索引与重命名、撤销。[AC-02]
+- [x] T-04 / work（T-03）扩展 `TargetScope::GeneratorRule` 及 `forge-app::{scope, assets}` 工作台。[AC-02]
+- [x] T-05 / work（T-04）打通 `plan013_workbench` 4 用例，复跑 `fmt`、`clippy` 与全工作区回归。[AC-03]
+- [x] T-06 / review（T-05 停写）独立审阅权限门禁、资产安全边界与故障原子回滚。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试、运行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-013/auto-forge`，分支 `codex/plan-forge-013-dev`，记录目录 `D:/autostack/plan-artifacts/plan-013/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-013 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 DAG 与安全边界已核。next: work，PLAN-010 合入后按 T-01 启动。
+2026-12-13 · stage: review/merge · PLAN-013 r1 · outcome: pass（`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与 `cargo test --workspace -- --test-threads=1` `70/70` 全绿，`docs/specs/multifile-scope-and-assets.md` 已沉淀并归档合入 `main`）。
 
 ## 10. 待澄清事项
 
