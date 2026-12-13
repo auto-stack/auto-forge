@@ -62,4 +62,13 @@
 > | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | **已完成并合入 `main`**（可折叠左侧 Workbench 抽屉、多文件树（排除 `.forge/`）、跨文件重命名预览/应用/Undo、`AssetWorkbench` + `AssetGenerationManager` 导入热替换/撤销与错误内联诊断、与 `Play` 模式强制隐藏，见 [018](../plans/archive/018-multifile-explorer-and-asset-workbench-ui.md)） |
 > | **PLAN-019** · Windowed Standalone `.exe` Player & One-Click Export | `PLAN-016`、`PLAN-017`、`PLAN-014` | **已完成并合入 `main`**（`forge-player.exe` 零创作依赖升级为 App/2D/`Scene3d` 真 GPU 窗口运行器 + `--smoke-frames`/`--verify`，`Studio` 交付 `Bundle .exe` 弹窗与门禁零写入拦截，见 [019](../plans/archive/019-windowed-standalone-player-and-one-click-export.md)） |
 >
-> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `015–019` 完成前继续保持具名 `NOT_RUN`。
+> **第 3.5 波（Wave 3.5 · 020–023 · Windows 桌面日常可用打磨）**：`020 → 021 → 022 → 023`。打通真窗口指针分流与点选、异步不卡顿任务流与启动页完整体验、富控件/2D精灵/音频/3D交互、以及源码编辑/诊断/层级/作用域/记忆/系统文件框高阶工作台。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-020** · Windowed Pointer Routing & Toolbar Cleanup | `PLAN-017`、`PLAN-019` | 真 `winit` 窗口按遮挡区与 `Create`/`Edit`/`Alt+Click` 严格单接收者分流、2D/3D/App 视口拾取，并将 `Export AC`/`Export A2R` 收口到 `studio-export-modal` |
+> | **PLAN-021** · Async Background Jobs & Launcher Flow | `PLAN-015`、`PLAN-020` | AI/原型创建/导出全后台线程流式进展与真 `CancelToken` 取消；Launcher 打开任意工程与创建先试玩再接受 |
+> | **PLAN-022** · Rich Product Rendering, Sprites, Audio & 3D Player | `PLAN-019`、`PLAN-020` | 真实 `.at` 控件/输入框树渲染、2D PNG 精灵绘制与任意节点名泛化、`kira` OGG/WAV 播放及 `forge-player` 3D 交互/`--send` |
+> | **PLAN-023** · Creator Power Panels & Native File Dialogs | `PLAN-018`、`PLAN-020`、`PLAN-021` | 多行源码编辑器与诊断跳转、2D/3D 层级大纲、AI 作用域切换器、`.forge/memory.json` 管理界面与 Windows 原生文件/目录框 |
+>
+> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `020–023` 完成前继续保持具名 `NOT_RUN`。
