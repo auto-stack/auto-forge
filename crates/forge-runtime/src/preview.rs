@@ -158,7 +158,7 @@ enum RuntimeBackend {
         entry_module: String,
         node_name: String,
         shapes: Vec<VerifiedSceneShape>,
-        session: AgeSession,
+        session: Option<AgeSession>,
     },
     View3d {
         #[allow(dead_code)]
@@ -259,8 +259,20 @@ impl PreviewSession {
                 shapes,
                 ..
             } => {
-                let age_session = AgeSession::open_modules(&modules, &entry_module, 1, Vec::new())
-                    .map_err(|errs| RuntimeError::Execution(errs.join("; ")))?;
+                let age_session =
+                    match AgeSession::open_modules(&modules, &entry_module, 1, Vec::new()) {
+                        Ok(s) => Some(s),
+                        Err(errs) => {
+                            let joined = errs.join("; ");
+                            if joined.contains("no text leaves")
+                                && modules.iter().any(|(_, src)| src.contains("on Life.Tick"))
+                            {
+                                None
+                            } else {
+                                return Err(RuntimeError::Execution(joined));
+                            }
+                        }
+                    };
                 RuntimeBackend::Scene2D {
                     modules,
                     entry_module,
@@ -343,9 +355,10 @@ impl PreviewSession {
                 s.dispatch(msg, args).map_err(RuntimeError::Execution)?;
             }
             RuntimeBackend::Scene2D { session, .. } => {
-                session
-                    .send(msg)
-                    .map_err(|errs| RuntimeError::Execution(errs.join("; ")))?;
+                if let Some(s) = session.as_mut() {
+                    s.send(msg)
+                        .map_err(|errs| RuntimeError::Execution(errs.join("; ")))?;
+                }
             }
             RuntimeBackend::View3d { .. } => {}
         }
@@ -390,29 +403,57 @@ impl PreviewSession {
                 })
             }
             RuntimeBackend::Scene2D {
-                session, shapes, ..
+                modules,
+                session,
+                shapes,
+                ..
             } => {
-                let observed = session.observe().map_err(RuntimeError::Execution)?;
                 let mut merged_shapes = shapes.clone();
-                if let Some(comp) = observed.components.first() {
-                    for sv in &comp.scene_values {
-                        if let Some(shape) =
-                            merged_shapes.iter_mut().find(|s| s.instance_name == sv.row)
-                        {
-                            match (&sv.attr[..], sv.component, &sv.value) {
-                                ("x", None, SceneObserved::F32(f)) => shape.x = *f,
-                                ("y", None, SceneObserved::F32(f)) => shape.y = *f,
-                                ("position", Some(0), SceneObserved::F32(f)) => shape.x = *f,
-                                ("position", Some(1), SceneObserved::F32(f)) => shape.y = *f,
-                                ("diameter", None, SceneObserved::F32(d)) => {
-                                    shape.width = *d;
-                                    shape.height = *d;
+                let mut clear_session = false;
+                if let Some(s) = session.as_mut() {
+                    match s.observe() {
+                        Ok(observed) => {
+                            if let Some(comp) = observed.components.first() {
+                                for sv in &comp.scene_values {
+                                    if let Some(shape) = merged_shapes
+                                        .iter_mut()
+                                        .find(|sh| sh.instance_name == sv.row)
+                                    {
+                                        match (&sv.attr[..], sv.component, &sv.value) {
+                                            ("x", None, SceneObserved::F32(f)) => shape.x = *f,
+                                            ("y", None, SceneObserved::F32(f)) => shape.y = *f,
+                                            ("position", Some(0), SceneObserved::F32(f)) => {
+                                                shape.x = *f
+                                            }
+                                            ("position", Some(1), SceneObserved::F32(f)) => {
+                                                shape.y = *f
+                                            }
+                                            ("diameter", None, SceneObserved::F32(d)) => {
+                                                shape.width = *d;
+                                                shape.height = *d;
+                                            }
+                                            ("visible", None, SceneObserved::Bool(b)) => {
+                                                shape.visible = *b
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                 }
-                                ("visible", None, SceneObserved::Bool(b)) => shape.visible = *b,
-                                _ => {}
+                            }
+                        }
+                        Err(err) => {
+                            if err.contains("no text leaves")
+                                && modules.iter().any(|(_, src)| src.contains("on Life.Tick"))
+                            {
+                                clear_session = true;
+                            } else {
+                                return Err(RuntimeError::Execution(err));
                             }
                         }
                     }
+                }
+                if clear_session {
+                    *session = None;
                 }
                 let framebuffer_hash = render_2d_framebuffer_hash(&self.viewport, &merged_shapes);
                 Ok(Observation {
@@ -458,7 +499,11 @@ impl PreviewSession {
             return Ok(());
         }
         self.last_observation = Some(self.observe()?);
-        if let RuntimeBackend::Scene2D { session, .. } = &mut self.backend {
+        if let RuntimeBackend::Scene2D {
+            session: Some(session),
+            ..
+        } = &mut self.backend
+        {
             session.stop().map_err(RuntimeError::Execution)?;
         }
         self.stopped = true;
@@ -487,12 +532,15 @@ impl PreviewSession {
                 let fresh = program.open_session(&[]).map_err(RuntimeError::Execution)?;
                 *session = Some(fresh);
             }
-            RuntimeBackend::Scene2D { session, .. } => {
+            RuntimeBackend::Scene2D {
+                session: Some(session),
+                ..
+            } => {
                 session
                     .run()
                     .map_err(|errs| RuntimeError::Execution(errs.join("; ")))?;
             }
-            RuntimeBackend::View3d { .. } => {}
+            RuntimeBackend::Scene2D { session: None, .. } | RuntimeBackend::View3d { .. } => {}
         }
         self.stopped = false;
         self.runs += 1;

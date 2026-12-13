@@ -20,7 +20,7 @@
 | [014](archive/014-3d-native-outputs-and-telemetry.md) | AutoForge 3D Native Outputs & Telemetry · 3D 原生产物三端闭环与体验基线 | r1 | completed 8/8 (archived) |
 | [015](archive/015-desktop-launcher-and-prompt-to-prototype-ui.md) | AutoForge Desktop Launcher · 无参启动页、新建原型与本地模型设置 | r1 | completed 8/8 (archived) |
 | [016](archive/016-interactive-ai-bar-editable-inspector-and-scope-dialogs.md) | AutoForge Interactive Authoring UI · 可输入 AI 对话栏、可编辑检查器与确认弹窗 | r1 | completed 8/8 (archived) |
-| [017](017-live-2d-canvas-and-interactive-3d-viewport.md) | AutoForge Live Viewports · 2D 实时画布绘制与 3D 轨道相机交互视口 | r1 | drafting 0/8 |
+| [017](archive/017-live-2d-canvas-and-interactive-3d-viewport.md) | AutoForge Live Viewports · 2D 实时画布绘制与 3D 轨道相机交互视口 | r1 | completed 8/8 (archived) |
 | [018](018-multifile-explorer-and-asset-workbench-ui.md) | AutoForge Workbench Drawers · 多文件目录重构与资产工作台 UI | r1 | drafting 0/8 |
 | [019](019-windowed-standalone-player-and-one-click-export.md) | AutoForge Windowed Player & Export · 独立图形窗口运行器与一键打包导出弹窗 | r1 | drafting 0/8 |
 

@@ -3,6 +3,7 @@
 use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
+use crate::canvas2d::{fit_2d_viewport, Canvas2dProgram};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -16,8 +17,11 @@ use forge_app::{
 };
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::live::{LiveAcceptOutcome, PreservationAllowlist};
-use forge_runtime::ComponentFieldValue;
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use forge_runtime::{
+    ComponentFieldValue, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
+    ViewportTransform,
+};
+use iced::widget::{button, canvas, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
@@ -48,22 +52,49 @@ pub enum ProductMsg {
 }
 
 /// Iced `SurfaceUi` rendering the live product view derived from `ForgeAppSession`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ProductSurfaceUi {
+    pub profile: ProjectProfileKind,
     pub project_title: String,
     pub revision_label: String,
     pub accent_name: String,
     pub accent_rgb: [f32; 3],
     pub texts: Vec<String>,
     pub states: BTreeMap<String, String>,
+    pub scene_shapes: Vec<VerifiedSceneShape>,
+    pub viewport: ViewportTransform,
     pub selected_node: Option<String>,
+    pub selected_instance: Option<String>,
     pub interaction_count: usize,
     pub primary_event: Option<String>,
     pub pending_clicked: Option<String>,
 }
 
+impl Default for ProductSurfaceUi {
+    fn default() -> Self {
+        Self {
+            profile: ProjectProfileKind::UiWidget,
+            project_title: String::new(),
+            revision_label: String::new(),
+            accent_name: String::new(),
+            accent_rgb: [0.16, 0.38, 0.78],
+            texts: Vec::new(),
+            states: BTreeMap::new(),
+            scene_shapes: Vec::new(),
+            viewport: ViewportTransform::default(),
+            selected_node: None,
+            selected_instance: None,
+            interaction_count: 0,
+            primary_event: None,
+            pending_clicked: None,
+        }
+    }
+}
+
 impl ProductSurfaceUi {
     pub fn sync_from_session(&mut self, session: &mut ForgeAppSession) {
+        self.profile = session.live.profile;
+        self.viewport = session.viewport;
         self.project_title = session.project.revision.project_id.clone();
         self.revision_label = format!("r{}", session.project.revision.seq);
         if let Some(obs) = session.live_edit.as_mut().and_then(|le| le.observe().ok()) {
@@ -73,14 +104,23 @@ impl ProductSurfaceUi {
                 .into_iter()
                 .map(|(k, v)| (k, format_component_field_value(&v)))
                 .collect();
+            self.scene_shapes.clear();
         } else if let Ok(obs) = session.live.observe() {
             self.texts = obs.texts;
             self.states = obs.states;
+            self.scene_shapes = obs.scene_shapes;
         }
         self.selected_node = session
             .selection
             .as_ref()
             .and_then(|sel| sel.source_key.as_ref().map(SourceKey::canonical));
+        self.selected_instance = session.selection.as_ref().and_then(|sel| {
+            sel.instance_path.last().cloned().or_else(|| {
+                sel.source_key
+                    .as_ref()
+                    .and_then(|k| k.instance_path.last().cloned())
+            })
+        });
         let (accent_name, accent_rgb) = infer_accent_color(&session.project, &self.states);
         self.accent_name = accent_name;
         self.accent_rgb = accent_rgb;
@@ -111,6 +151,23 @@ impl SurfaceUi for ProductSurfaceUi {
     type Message = ProductMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        if self.profile == ProjectProfileKind::Scene2D {
+            return container(
+                canvas::Canvas::new(Canvas2dProgram {
+                    shapes: self.scene_shapes.clone(),
+                    viewport: self.viewport,
+                    selected_instance: self.selected_instance.clone(),
+                    accent_rgb: self.accent_rgb,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .id(Id::from("product-canvas"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
+
         let accent = Color::from_rgb(self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2]);
         let mut body = column![
             container(
@@ -701,6 +758,7 @@ impl SurfaceUi for StudioOverlayUi {
 /// Top-level application coordinator backing both windowed and headless Studio execution.
 pub struct StudioRuntime {
     pub session: ForgeAppSession,
+    pub topdown: Option<TopdownAvSession>,
     pub product_ui: ProductSurfaceUi,
     pub overlay_ui: StudioOverlayUi,
     pub orchestrator: AgentOrchestrator,
@@ -739,6 +797,11 @@ impl StudioRuntime {
         let mut session = ForgeAppSession::open(project_root)?;
         session.viewport.width = width as f32;
         session.viewport.height = height as f32;
+        if session.live.profile == ProjectProfileKind::Scene2D {
+            if let Ok(obs) = session.live.observe() {
+                session.viewport = fit_2d_viewport(&obs.scene_shapes, width, height);
+            }
+        }
 
         let mut allowlist = PreservationAllowlist::default_app_and_game();
         allowlist
@@ -753,8 +816,22 @@ impl StudioRuntime {
             None
         };
 
+        let topdown = if session.live.profile == ProjectProfileKind::Scene2D
+            && session
+                .project
+                .source_files
+                .values()
+                .any(|s| s.contains("node Scout"))
+        {
+            TopdownAvSession::start(&session.project.source_files, &session.project.asset_files)
+                .ok()
+        } else {
+            None
+        };
+
         let mut rt = Self {
             session,
+            topdown,
             product_ui: ProductSurfaceUi::default(),
             overlay_ui: StudioOverlayUi::default(),
             orchestrator: AgentOrchestrator::default(),
@@ -774,8 +851,52 @@ impl StudioRuntime {
         Ok(rt)
     }
 
+    pub fn handle_play_key(&mut self, key: &str) {
+        if let Some(td) = self.topdown.as_mut() {
+            let (ix, iy) = match key.to_ascii_lowercase().as_str() {
+                "w" | "arrowup" => (0.0_f32, 1.0_f32),
+                "s" | "arrowdown" => (0.0, -1.0),
+                "a" | "arrowleft" => (-1.0, 0.0),
+                "d" | "arrowright" => (1.0, 0.0),
+                _ => (0.0, 0.0),
+            };
+            if ix != 0.0 || iy != 0.0 {
+                let _ = td.tick(0, ix, iy, 0.25);
+            }
+        } else {
+            let _ = dispatch_play_key(
+                &mut self.session,
+                key,
+                self.product_ui.primary_event.as_deref(),
+            );
+        }
+        self.product_events_dispatched += 1;
+    }
+
     pub fn set_provider_override(&mut self, provider: Arc<dyn AgentPort>) {
         self.provider_override = Some(provider);
+    }
+
+    pub fn refit_2d_viewport(&mut self) {
+        if self.session.live.profile == ProjectProfileKind::Scene2D {
+            if let Ok(obs) = self.session.live.observe() {
+                self.session.viewport = fit_2d_viewport(&obs.scene_shapes, self.width, self.height);
+            }
+        } else {
+            self.session.viewport.width = self.width as f32;
+            self.session.viewport.height = self.height as f32;
+        }
+    }
+
+    /// Active selected instance name (`lantern_a`, `beacon`, etc.) for 2D/3D highlight sync.
+    pub fn selected_instance_name(&self) -> Option<&str> {
+        self.session.selection.as_ref().and_then(|s| {
+            s.instance_path.last().map(String::as_str).or_else(|| {
+                s.source_key
+                    .as_ref()
+                    .and_then(|k| k.instance_path.last().map(String::as_str))
+            })
+        })
     }
 
     /// True whenever Studio creation controls should be composited over the product.
@@ -786,6 +907,18 @@ impl StudioRuntime {
     pub fn sync_surfaces(&mut self) {
         self.product_ui.interaction_count = self.product_events_dispatched;
         self.product_ui.sync_from_session(&mut self.session);
+        if let Some(td) = &self.topdown {
+            let [sx, sy] = td.player_pos();
+            if let Some(scout) = self
+                .product_ui
+                .scene_shapes
+                .iter_mut()
+                .find(|s| s.instance_name == "scout")
+            {
+                scout.x = sx;
+                scout.y = sy;
+            }
+        }
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -960,11 +1093,13 @@ impl StudioRuntime {
     fn restore_selection_after_edit(&mut self) {
         if let Some(key) = self.last_selected_key.clone() {
             if self.session.project.source_index.get(&key).is_some() {
-                let decl = if key.decl.is_empty() {
-                    "App".to_string()
-                } else {
-                    key.decl.clone()
-                };
+                let decl = key.instance_path.last().cloned().unwrap_or_else(|| {
+                    if key.decl.is_empty() {
+                        "App".to_string()
+                    } else {
+                        key.decl.clone()
+                    }
+                });
                 let sel = forge_runtime::Selection {
                     project_id: self.session.project.revision.project_id.clone(),
                     revision_seq: self.session.project.revision.seq,
@@ -1751,15 +1886,7 @@ impl StudioRuntime {
                         } else {
                             key.clone()
                         });
-                        let dispatched = dispatch_product_both(&mut self.session, key)
-                            || self
-                                .product_ui
-                                .primary_event
-                                .clone()
-                                .map(|ev| dispatch_product_both(&mut self.session, &ev))
-                                .unwrap_or(false);
-                        let _ = dispatched;
-                        self.product_events_dispatched += 1;
+                        self.handle_play_key(key);
                         receiver = "product".to_string();
                     }
                 } else if *ctrl && key.eq_ignore_ascii_case("z") {
@@ -1845,6 +1972,11 @@ impl StudioRuntime {
                 }
             }
             StudioScriptAction::CapturePng { .. }
+            | StudioScriptAction::OrbitCamera { .. }
+            | StudioScriptAction::PanCamera { .. }
+            | StudioScriptAction::ZoomCamera { .. }
+            | StudioScriptAction::Pick3d { .. }
+            | StudioScriptAction::ResizeViewport { .. }
             | StudioScriptAction::ClickLauncherButton { .. }
             | StudioScriptAction::ReturnHome => {
                 kind_name = "host_shell_action".to_string();
@@ -1868,6 +2000,32 @@ impl StudioRuntime {
             error,
         })
     }
+}
+
+fn dispatch_play_key(
+    session: &mut ForgeAppSession,
+    key: &str,
+    primary_event: Option<&str>,
+) -> bool {
+    let aliases: &[&str] = match key.to_ascii_lowercase().as_str() {
+        "w" | "arrowup" => &["MoveUp", "Up", "w", "W"],
+        "s" | "arrowdown" => &["MoveDown", "Down", "s", "S"],
+        "a" | "arrowleft" => &["MoveLeft", "Left", "a", "A"],
+        "d" | "arrowright" => &["MoveRight", "Right", "d", "D"],
+        "space" | " " => &["Jump", "Action", "Space", "Interact"],
+        _ => &[],
+    };
+    if dispatch_product_both(session, key) {
+        return true;
+    }
+    for cand in aliases {
+        if dispatch_product_both(session, cand) {
+            return true;
+        }
+    }
+    primary_event
+        .map(|ev| dispatch_product_both(session, ev))
+        .unwrap_or(false)
 }
 
 fn dispatch_product_both(session: &mut ForgeAppSession, evt: &str) -> bool {

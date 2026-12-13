@@ -6,6 +6,7 @@
 //! offscreen GPU targets composited with `PortalQuadPipeline`.
 
 pub mod authoring;
+pub mod canvas2d;
 pub mod cli;
 pub mod compositor;
 pub mod launcher;

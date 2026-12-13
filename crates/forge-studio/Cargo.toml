@@ -16,7 +16,7 @@ forge-agent = { path = "../forge-agent" }
 forge-app = { path = "../forge-app" }
 forge-outputs = { path = "../forge-outputs" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
-iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering"] }
+iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering", "canvas"] }
 iced_wgpu = "0.14.0"
 winit = "0.30.13"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -38,3 +38,7 @@ path = "tests/plan015_launcher.rs"
 [[test]]
 name = "plan016_authoring_ui"
 path = "tests/plan016_authoring_ui.rs"
+
+[[test]]
+name = "plan017_viewports"
+path = "tests/plan017_viewports.rs"
