@@ -399,6 +399,7 @@ impl StudioCompositor {
             "studio-inspector",
             "studio-ai-bar",
             "studio-scope-modal",
+            "studio-export-modal",
         ];
         ids.iter()
             .filter_map(|wid| {

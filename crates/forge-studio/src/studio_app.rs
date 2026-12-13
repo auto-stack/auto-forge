@@ -4,6 +4,7 @@ use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
 use crate::canvas2d::{fit_2d_viewport, Canvas2dProgram};
+use crate::export_modal::ExportModalState;
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
 use crate::workbench::{WorkbenchTab, WorkbenchUiState};
@@ -17,6 +18,7 @@ use forge_app::{
     DispatchAction, ForgeAppError, ForgeAppSession, InteractionMode, ProgressiveCoordinator,
     ProjectMemoryStore, ScopeCoordinator, SlotAnswer, SlotAnswerOutcome, SlotTriggerOutcome,
 };
+use forge_outputs::OutputBackend;
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::{
@@ -321,6 +323,12 @@ pub enum StudioOverlayMsg {
     AssetLicenseChanged(String),
     ImportAsset,
     UndoLastAsset,
+    ToggleExportModal,
+    CloseExportModal,
+    ExportNameChanged(String),
+    ExportDirChanged(String),
+    ExportBackendSelected(OutputBackend),
+    BuildExportBundle,
 }
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
@@ -331,6 +339,7 @@ pub struct StudioOverlayUi {
     pub inspector_properties: Vec<(String, String)>,
     pub authoring: AuthoringUiState,
     pub workbench: WorkbenchUiState,
+    pub export_modal: ExportModalState,
     pub export_status: String,
     pub needs_reset_confirm: bool,
     pub return_home_requested: bool,
@@ -346,6 +355,7 @@ impl Default for StudioOverlayUi {
             inspector_properties: Vec::new(),
             authoring: AuthoringUiState::default(),
             workbench: WorkbenchUiState::default(),
+            export_modal: ExportModalState::default(),
             export_status: String::new(),
             needs_reset_confirm: false,
             return_home_requested: false,
@@ -449,6 +459,15 @@ impl SurfaceUi for StudioOverlayUi {
                     .id(Id::from("export-ac")),
                 container(button(text("Export A2R")).on_press(StudioOverlayMsg::ExportA2r))
                     .id(Id::from("export-a2r")),
+                container(
+                    button(text(if self.export_modal.open {
+                        "Bundle .exe *"
+                    } else {
+                        "Bundle .exe"
+                    }))
+                    .on_press(StudioOverlayMsg::ToggleExportModal),
+                )
+                .id(Id::from("export-bundle-toggle")),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -600,69 +619,170 @@ impl SurfaceUi for StudioOverlayUi {
                 ..Default::default()
             });
 
-        let workspace_left: SurfaceElement<'_, Self::Message> =
-            if let Some(modal) = &self.authoring.scope_modal {
+        let workspace_left: SurfaceElement<'_, Self::Message> = if let Some(modal) =
+            &self.authoring.scope_modal
+        {
+            container(
                 container(
-                    container(
-                        column![
-                            text("Scope Confirmation Required").size(15),
-                            text(&modal.preview.description).size(12),
-                            text(format!(
-                                "Files: {}",
-                                modal.preview.affected_files.join(", ")
-                            ))
-                            .size(11),
-                            text(
-                                modal
-                                    .preview
-                                    .rule_summary
-                                    .as_deref()
-                                    .unwrap_or("Review impacted targets before running AI."),
+                    column![
+                        text("Scope Confirmation Required").size(15),
+                        text(&modal.preview.description).size(12),
+                        text(format!(
+                            "Files: {}",
+                            modal.preview.affected_files.join(", ")
+                        ))
+                        .size(11),
+                        text(
+                            modal
+                                .preview
+                                .rule_summary
+                                .as_deref()
+                                .unwrap_or("Review impacted targets before running AI."),
+                        )
+                        .size(11),
+                        row![
+                            container(
+                                button(text("Confirm Scope").size(12))
+                                    .on_press(StudioOverlayMsg::ConfirmScope),
                             )
-                            .size(11),
-                            row![
-                                container(
-                                    button(text("Confirm Scope").size(12))
-                                        .on_press(StudioOverlayMsg::ConfirmScope),
-                                )
-                                .id(Id::from("scope-confirm-btn")),
-                                container(
-                                    button(text("Fallback Single").size(12))
-                                        .on_press(StudioOverlayMsg::FallbackSingleScope),
-                                )
-                                .id(Id::from("scope-fallback-single-btn")),
-                                container(
-                                    button(text("Cancel").size(12))
-                                        .on_press(StudioOverlayMsg::CancelScope),
-                                )
-                                .id(Id::from("scope-cancel-btn")),
-                            ]
-                            .spacing(6),
+                            .id(Id::from("scope-confirm-btn")),
+                            container(
+                                button(text("Fallback Single").size(12))
+                                    .on_press(StudioOverlayMsg::FallbackSingleScope),
+                            )
+                            .id(Id::from("scope-fallback-single-btn")),
+                            container(
+                                button(text("Cancel").size(12))
+                                    .on_press(StudioOverlayMsg::CancelScope),
+                            )
+                            .id(Id::from("scope-cancel-btn")),
                         ]
-                        .spacing(8),
+                        .spacing(6),
+                    ]
+                    .spacing(8),
+                )
+                .padding(14)
+                .width(Length::Fixed(420.0))
+                .style(|_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(Color::from_rgba(
+                        0.10, 0.12, 0.18, 0.97,
+                    ))),
+                    text_color: Some(Color::WHITE),
+                    border: Border {
+                        color: Color::from_rgb(0.95, 0.72, 0.22),
+                        width: 2.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            )
+            .id(Id::from("studio-scope-modal"))
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .into()
+        } else if self.export_modal.open {
+            let mut modal_col = column![
+                text("Bundle Standalone .exe").size(15),
+                text("Product Name").size(11),
+                container(
+                    text_input("Product Name", &self.export_modal.product_name)
+                        .on_input(StudioOverlayMsg::ExportNameChanged)
+                        .size(12),
+                )
+                .id(Id::from("export-name-input")),
+                row![
+                    container(
+                        button(
+                            text(if self.export_modal.backend == OutputBackend::Ac {
+                                "AC Native *"
+                            } else {
+                                "AC Native"
+                            })
+                            .size(12)
+                        )
+                        .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac)),
                     )
+                    .id(Id::from("export-backend-ac")),
+                    container(
+                        button(
+                            text(if self.export_modal.backend == OutputBackend::A2r {
+                                "A2R Native *"
+                            } else {
+                                "A2R Native"
+                            })
+                            .size(12)
+                        )
+                        .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r)),
+                    )
+                    .id(Id::from("export-backend-a2r")),
+                ]
+                .spacing(6),
+                text("Output Directory").size(11),
+                container(
+                    text_input("Output Directory", &self.export_modal.output_dir)
+                        .on_input(StudioOverlayMsg::ExportDirChanged)
+                        .size(12),
+                )
+                .id(Id::from("export-dir-input")),
+            ]
+            .spacing(6);
+
+            if self.export_modal.gate_diagnostics.is_empty() {
+                modal_col = modal_col.push(text("Pre-export gate: PASS").size(11));
+            } else {
+                for diag in &self.export_modal.gate_diagnostics {
+                    modal_col = modal_col.push(text(format!("Gate Blocked: {diag}")).size(11));
+                }
+            }
+            if !self.export_modal.status.is_empty() {
+                modal_col = modal_col.push(text(&self.export_modal.status).size(11));
+            }
+            if let Some(err) = &self.export_modal.last_error {
+                modal_col = modal_col.push(text(format!("Error: {err}")).size(11));
+            }
+            if let Some(exe) = &self.export_modal.last_built_exe {
+                modal_col = modal_col.push(text(format!("Output Exe: {}", exe.display())).size(11));
+            }
+
+            modal_col = modal_col.push(
+                row![
+                    container(
+                        button(text("Build Bundle").size(12))
+                            .on_press(StudioOverlayMsg::BuildExportBundle),
+                    )
+                    .id(Id::from("export-build-btn")),
+                    container(
+                        button(text("Close").size(12)).on_press(StudioOverlayMsg::CloseExportModal),
+                    )
+                    .id(Id::from("export-close-btn")),
+                ]
+                .spacing(8),
+            );
+
+            container(
+                container(modal_col)
                     .padding(14)
-                    .width(Length::Fixed(420.0))
+                    .width(Length::Fixed(460.0))
                     .style(|_| iced::widget::container::Style {
                         background: Some(iced::Background::Color(Color::from_rgba(
-                            0.10, 0.12, 0.18, 0.97,
+                            0.09, 0.12, 0.19, 0.97,
                         ))),
                         text_color: Some(Color::WHITE),
                         border: Border {
-                            color: Color::from_rgb(0.95, 0.72, 0.22),
+                            color: Color::from_rgb(0.32, 0.68, 0.92),
                             width: 2.0,
                             radius: 8.0.into(),
                         },
                         ..Default::default()
                     }),
-                )
-                .id(Id::from("studio-scope-modal"))
-                .width(Length::Fill)
-                .center_x(Length::Fill)
-                .into()
-            } else {
-                container(text("")).width(Length::Fill).into()
-            };
+            )
+            .id(Id::from("studio-export-modal"))
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .into()
+        } else {
+            container(text("")).width(Length::Fill).into()
+        };
 
         let mut ai_col = column![row![
             container(
@@ -1014,6 +1134,12 @@ impl SurfaceUi for StudioOverlayUi {
             StudioOverlayMsg::AssetLicenseChanged(val) => {
                 self.workbench.asset_license = val.clone();
             }
+            StudioOverlayMsg::ExportNameChanged(val) => {
+                self.export_modal.product_name = val.clone();
+            }
+            StudioOverlayMsg::ExportDirChanged(val) => {
+                self.export_modal.output_dir = val.clone();
+            }
             _ => {
                 self.pending_msg = Some(message.clone());
                 self.pending_msgs.push(message);
@@ -1050,6 +1176,7 @@ pub struct StudioRuntime {
     pub product_keys_received: Vec<String>,
     pub authoring: AuthoringUiState,
     pub workbench: WorkbenchUiState,
+    pub export_modal: ExportModalState,
     pub product_events_dispatched: usize,
     pub selected_node: Option<String>,
     pub width: u32,
@@ -1127,6 +1254,7 @@ impl StudioRuntime {
             product_keys_received: Vec::new(),
             authoring: AuthoringUiState::default(),
             workbench: WorkbenchUiState::default(),
+            export_modal: ExportModalState::default(),
             product_events_dispatched: 0,
             selected_node: None,
             width,
@@ -1210,6 +1338,8 @@ impl StudioRuntime {
         self.overlay_ui.authoring = self.authoring.clone();
         self.workbench.sync_from_project(&self.session.project);
         self.overlay_ui.workbench = self.workbench.clone();
+        self.export_modal.sync_from_session(&self.session);
+        self.overlay_ui.export_modal = self.export_modal.clone();
         self.selected_node = self
             .session
             .selection
@@ -1235,6 +1365,8 @@ impl StudioRuntime {
         self.workbench.asset_source_path = self.overlay_ui.workbench.asset_source_path.clone();
         self.workbench.asset_rel_path = self.overlay_ui.workbench.asset_rel_path.clone();
         self.workbench.asset_license = self.overlay_ui.workbench.asset_license.clone();
+        self.export_modal.product_name = self.overlay_ui.export_modal.product_name.clone();
+        self.export_modal.output_dir = self.overlay_ui.export_modal.output_dir.clone();
     }
 
     /// Drain widget messages emitted by `IcedSurface` passes while enforcing a
@@ -1396,6 +1528,24 @@ impl StudioRuntime {
             StudioOverlayMsg::UndoLastAsset => {
                 self.workbench
                     .undo_last_asset(&mut self.session, &mut self.asset_generations);
+            }
+            StudioOverlayMsg::ToggleExportModal => {
+                self.export_modal.open = !self.export_modal.open;
+            }
+            StudioOverlayMsg::CloseExportModal => {
+                self.export_modal.open = false;
+            }
+            StudioOverlayMsg::ExportNameChanged(val) => {
+                self.export_modal.product_name = val;
+            }
+            StudioOverlayMsg::ExportDirChanged(val) => {
+                self.export_modal.output_dir = val;
+            }
+            StudioOverlayMsg::ExportBackendSelected(backend) => {
+                self.export_modal.backend = backend;
+            }
+            StudioOverlayMsg::BuildExportBundle => {
+                let _ = self.export_modal.build_bundle(&self.session);
             }
         }
         self.sync_surfaces();
@@ -2208,6 +2358,7 @@ impl StudioRuntime {
                 } else {
                     self.session.reject_preview();
                     self.authoring.scope_modal = None;
+                    self.export_modal.open = false;
                     receiver = "host_command".to_string();
                 }
             }
@@ -2320,6 +2471,14 @@ impl StudioRuntime {
                 } else if id == "asset-license-input" {
                     self.workbench.asset_license = text.clone();
                     self.overlay_ui.workbench.asset_license = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "export-name-input" {
+                    self.export_modal.product_name = text.clone();
+                    self.overlay_ui.export_modal.product_name = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "export-dir-input" {
+                    self.export_modal.output_dir = text.clone();
+                    self.overlay_ui.export_modal.output_dir = text.clone();
                     receiver = "studio_overlay".to_string();
                 } else if let Some(idx) = id
                     .strip_prefix("inspector-input-")
@@ -2511,6 +2670,11 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "scope-cancel-btn" => Some(StudioOverlayMsg::CancelScope),
         "export-ac" => Some(StudioOverlayMsg::ExportAc),
         "export-a2r" => Some(StudioOverlayMsg::ExportA2r),
+        "export-bundle-toggle" => Some(StudioOverlayMsg::ToggleExportModal),
+        "export-close-btn" => Some(StudioOverlayMsg::CloseExportModal),
+        "export-backend-ac" => Some(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac)),
+        "export-backend-a2r" => Some(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r)),
+        "export-build-btn" => Some(StudioOverlayMsg::BuildExportBundle),
         "confirm-reset" => Some(StudioOverlayMsg::ConfirmReset),
         "cancel-reset" => Some(StudioOverlayMsg::CancelReset),
         "return-home" => Some(StudioOverlayMsg::ReturnHome),

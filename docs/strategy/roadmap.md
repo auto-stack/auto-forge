@@ -1,6 +1,6 @@
 # AutoForge V2 创作与交付路线
 
-2026-12-13 · **第一波（001–008）与第二波（009–014）已全部实施、复审、归档并合入 `main`**（Windows x86_64，74/74 集成测试全绿）。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
+2026-12-13 · **第一波（001–008）、第二波（009–014）与第三波（015–019）已全部实施、复审、归档并合入 `main`**（Windows x86_64）。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
 
 ## 第一波执行顺序（001–008 · 已完成）
 
@@ -52,7 +52,7 @@
 | **PLAN-013** · Multi-File Projects, Collection/Rule Scope & Asset Workbench | `PLAN-010` | **已完成并合入 `main`**（`70/70` 全绿，`forge-project::refactor` 多文件引用图与原子跨文件重命名、`TargetScope::GeneratorRule` 三级作用域确认、与 `forge-app::assets` 授权资产热更新工作台，见 [013](../plans/archive/013-multifile-projects-scope-and-asset-workbench.md)） |
 | **PLAN-014** · 3D Native Outputs (AC/A2R) & Experience Telemetry | `PLAN-011`、`PLAN-012`、`auto-ui` `Wave2Module`/`Wave3Module` | **已完成并合入 `main`**（`74/74` 全绿，`ProductShape::Scene3d` 原生 AC/A2R 冷输出、`compare_png` AV/AC/A2R 像素零差异对比、以及 `forge-app::telemetry` 体验耗时基线与失败采样，见 [014](../plans/archive/014-3d-native-outputs-and-telemetry.md)） |
 
-> **第三波（Wave 3 · 015–019 · Windows 桌面完整创作体验）**：`015 → 016 → 017 / 018 → 019`。先将 Windows 桌面端的日常启动、AI/手工双向创作、2D/3D 实时视口、多文件/资产工作台与独立窗口化 `.exe` 导出打磨至良好可用体验，再进入跨平台扩展。
+> **第三波（Wave 3 · 015–019 · Windows 桌面完整创作体验）**：`015 → 016 → 017 / 018 → 019` — **已全部实施、复审、归档并合入 `main`**。
 >
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
@@ -60,6 +60,6 @@
 > | **PLAN-016** · Interactive AI Bar, Editable Inspector & Scope Dialogs | `PLAN-015`、`PLAN-013` | **已完成并合入 `main`**（`84/84` 全绿，`StudioOverlayUi` 升级为可编辑 Inspector 表单、`Ctrl+Z`/`Ctrl+Y`、底部 AI Prompt/Diff 预览栏、`ScopeCoordinator` 三级确认弹窗、`CreationSlot` 引导与 `Play` 模式严格隔离，见 [016](../plans/archive/016-interactive-ai-bar-editable-inspector-and-scope-dialogs.md)） |
 > | **PLAN-017** · Live 2D Canvas & Interactive 3D Viewport | `PLAN-015`、`PLAN-011` | **已完成并合入 `main`**（`86/86` 全绿，`Canvas2dProgram` 真实着色 2D 画布/选中高亮与 `Play` 移动、`View3dGpuSession` 轨道/平移/缩放相机、选中高亮及同帧 `raycast` 同步，见 [017](../plans/archive/017-live-2d-canvas-and-interactive-3d-viewport.md)） |
 > | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | **已完成并合入 `main`**（可折叠左侧 Workbench 抽屉、多文件树（排除 `.forge/`）、跨文件重命名预览/应用/Undo、`AssetWorkbench` + `AssetGenerationManager` 导入热替换/撤销与错误内联诊断、与 `Play` 模式强制隐藏，见 [018](../plans/archive/018-multifile-explorer-and-asset-workbench-ui.md)） |
-> | **PLAN-019** · Windowed Standalone `.exe` Player & One-Click Export | `PLAN-016`、`PLAN-017`、`PLAN-014` | 零创作依赖的 `forge-player.exe` 升级为 App / 2D / 3D 真 GPU 窗口运行器（保留 `--verify`），并在 Studio 提供一键导出 `.exe` 弹窗与门禁诊断 |
+> | **PLAN-019** · Windowed Standalone `.exe` Player & One-Click Export | `PLAN-016`、`PLAN-017`、`PLAN-014` | **已完成并合入 `main`**（`forge-player.exe` 零创作依赖升级为 App/2D/`Scene3d` 真 GPU 窗口运行器 + `--smoke-frames`/`--verify`，`Studio` 交付 `Bundle .exe` 弹窗与门禁零写入拦截，见 [019](../plans/archive/019-windowed-standalone-player-and-one-click-export.md)） |
 >
 > **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `015–019` 完成前继续保持具名 `NOT_RUN`。

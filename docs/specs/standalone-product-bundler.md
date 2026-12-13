@@ -1,6 +1,6 @@
 # Standalone Product Bundler (`SD-BUNDLE-01`)
 
-Status: implemented & verified in [PLAN-012](../plans/archive/012-standalone-distributable-exe-bundler.md).
+Status: **Superseded by [windowed-standalone-player.md](windowed-standalone-player.md)** (`PLAN-019`; originally delivered in [PLAN-012](../plans/archive/012-standalone-distributable-exe-bundler.md)).
 
 ## 1. `crates/forge-player` Dependency Isolation
 

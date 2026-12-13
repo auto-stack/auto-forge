@@ -3,8 +3,12 @@
 //! Reads `bundle-manifest.json` / `output-manifest.json` from the directory
 //! containing the executable (or `--bundle-dir`), verifies digests and
 //! `uses_av_fallback == false`, loads the native AC (`ac.mod/1`) or A2R
-//! (`a2r.mod/1`) DLL(s), executes real product state/ticks with zero
-//! AutoForge, AutoVM, or LLM involvement, and reports clean verification status.
+//! (`a2r.mod/1`) DLL(s) with zero `forge-*` or LLM dependencies, and runs:
+//! - Default (no verify/smoke flags): native Windows `winit` + `wgpu` window
+//! - `--verify` (and legacy `--smoke`): fast console verification exit + optional `--report`
+//! - `--smoke-frames <N> --smoke-out <png>`: real offscreen GPU frame render & PNG capture
+
+mod runtime_ui;
 
 use ace_av::age_gfx::{AgeGfxCall, AgeGfxFault, AgeGfxHost, AgeGfxReturn};
 use ace_av_core::contract::Value;
@@ -15,11 +19,16 @@ use ace_core::source::age_package::{
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::AcmodEntryKind;
-use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule};
+use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule, Receipt};
+use agp::host::surface_runtime::SurfaceRuntime;
+use agp::render3d::{Camera3d, Projection};
+use agp::renderer::device::GpuDevice;
 use autographics_auto_driver::a2r_asset::{A2rAssetGuest, A2rAssetModule};
 use autographics_auto_driver::ac_asset::{AcAssetGuest, AcAssetModule};
 use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::{HostRow, NeutralGfxHost};
+use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PreparedLightingEnv};
+use glam::{Mat4, Vec3};
 use libloading::Library;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,9 +40,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
+pub const SCENE3D_DEFAULT_PIXELS: [f32; 2] = [320.0, 240.0];
+pub const SCENE3D_DEFAULT_EYE: [f32; 3] = [0.0, 3.2, 8.5];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum OutputBackend {
+pub enum OutputBackend {
     Av,
     Ac,
     A2r,
@@ -41,9 +53,10 @@ enum OutputBackend {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ProductShape {
+pub enum ProductShape {
     WidgetApp,
     Topdown2d,
+    Scene3d,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,14 +88,14 @@ struct StandaloneBundleManifest {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct AcWidgetBundleIndex {
+pub(crate) struct AcWidgetBundleIndex {
     dll_file: String,
     receipt_file: String,
     text_thunks: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct A2rEntryMeta {
+pub(crate) struct A2rEntryMeta {
     kind: String,
     msg: Option<String>,
     symbol: String,
@@ -90,15 +103,13 @@ struct A2rEntryMeta {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct A2rCellMeta {
+pub(crate) struct A2rCellMeta {
     symbol: String,
     str_cell: bool,
 }
 
-type RunOutcome = (Vec<String>, Vec<String>, Option<[f32; 2]>);
-
 #[derive(Clone, Debug, Deserialize)]
-struct A2rWidgetBundleIndex {
+pub(crate) struct A2rWidgetBundleIndex {
     dll_file: String,
     dll_sha256: String,
     entries: Vec<A2rEntryMeta>,
@@ -106,21 +117,21 @@ struct A2rWidgetBundleIndex {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct PlayerSmokeReport {
-    format: String,
-    product_name: String,
-    backend: OutputBackend,
-    shape: ProductShape,
-    uses_av_fallback: bool,
-    asset_licenses: BTreeMap<String, String>,
-    texts: Vec<String>,
-    events_dispatched: Vec<String>,
-    tick_world: Option<[f32; 2]>,
-    passed: bool,
+pub struct PlayerSmokeReport {
+    pub format: String,
+    pub product_name: String,
+    pub backend: OutputBackend,
+    pub shape: ProductShape,
+    pub uses_av_fallback: bool,
+    pub asset_licenses: BTreeMap<String, String>,
+    pub texts: Vec<String>,
+    pub events_dispatched: Vec<String>,
+    pub tick_world: Option<[f32; 2]>,
+    pub passed: bool,
 }
 
 #[derive(Debug, Error)]
-enum PlayerError {
+pub enum PlayerError {
     #[error("argument error: {0}")]
     Arg(String),
 
@@ -134,20 +145,50 @@ enum PlayerError {
     Runtime(String),
 }
 
+struct CliArgs {
+    verify: bool,
+    smoke_frames: Option<u32>,
+    smoke_out: Option<PathBuf>,
+    report: Option<PathBuf>,
+    bundle_dir: Option<PathBuf>,
+    width: u32,
+    height: u32,
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     format!("{:x}", h.finalize())
 }
 
-fn parse_args() -> Result<(bool, Option<PathBuf>, Option<PathBuf>), PlayerError> {
+fn parse_args() -> Result<CliArgs, PlayerError> {
     let mut args = std::env::args().skip(1);
-    let mut smoke = false;
+    let mut verify = false;
+    let mut smoke_frames: Option<u32> = None;
+    let mut smoke_out: Option<PathBuf> = None;
     let mut report: Option<PathBuf> = None;
     let mut bundle_dir: Option<PathBuf> = None;
+    let mut width: u32 = 960;
+    let mut height: u32 = 640;
+
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--smoke" => smoke = true,
+            "--verify" | "--smoke" => verify = true,
+            "--smoke-frames" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--smoke-frames`".into()))?;
+                let val = raw.parse::<u32>().map_err(|_| {
+                    PlayerError::Arg(format!("invalid integer for `--smoke-frames`: `{raw}`"))
+                })?;
+                smoke_frames = Some(val.max(1));
+            }
+            "--smoke-out" => {
+                let p = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--smoke-out`".into()))?;
+                smoke_out = Some(PathBuf::from(p));
+            }
             "--report" => {
                 let p = args
                     .next()
@@ -160,10 +201,41 @@ fn parse_args() -> Result<(bool, Option<PathBuf>, Option<PathBuf>), PlayerError>
                     .ok_or_else(|| PlayerError::Arg("missing value for `--bundle-dir`".into()))?;
                 bundle_dir = Some(PathBuf::from(p));
             }
+            "--width" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--width`".into()))?;
+                width = raw.parse::<u32>().map_err(|_| {
+                    PlayerError::Arg(format!("invalid integer for `--width`: `{raw}`"))
+                })?;
+            }
+            "--height" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--height`".into()))?;
+                height = raw.parse::<u32>().map_err(|_| {
+                    PlayerError::Arg(format!("invalid integer for `--height`: `{raw}`"))
+                })?;
+            }
             other => return Err(PlayerError::Arg(format!("unknown flag `{other}`"))),
         }
     }
-    Ok((smoke, report, bundle_dir))
+
+    if smoke_frames.is_some() && smoke_out.is_none() {
+        return Err(PlayerError::Arg(
+            "`--smoke-frames` requires `--smoke-out <png>`".into(),
+        ));
+    }
+
+    Ok(CliArgs {
+        verify,
+        smoke_frames,
+        smoke_out,
+        report,
+        bundle_dir,
+        width: width.max(320),
+        height: height.max(240),
+    })
 }
 
 fn resolve_bundle_dir(explicit: Option<PathBuf>) -> Result<PathBuf, PlayerError> {
@@ -177,7 +249,7 @@ fn resolve_bundle_dir(explicit: Option<PathBuf>) -> Result<PathBuf, PlayerError>
     Ok(parent.to_path_buf())
 }
 
-fn run_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError> {
+fn load_bundle_metadata(bundle_dir: &Path) -> Result<(String, OutputManifest), PlayerError> {
     let bundle_path = bundle_dir.join("bundle-manifest.json");
     let (product_name, manifest): (String, OutputManifest) = if bundle_path.is_file() {
         let bm: StandaloneBundleManifest =
@@ -212,206 +284,268 @@ fn run_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError> {
         ));
     }
 
-    let (texts, events_dispatched, tick_world) = match (manifest.backend, manifest.shape) {
-        (OutputBackend::Ac, ProductShape::WidgetApp) => run_ac_widget(bundle_dir)?,
-        (OutputBackend::A2r, ProductShape::WidgetApp) => run_a2r_widget(bundle_dir)?,
-        (OutputBackend::Ac, ProductShape::Topdown2d) => run_ac_topdown(bundle_dir, &manifest)?,
-        (OutputBackend::A2r, ProductShape::Topdown2d) => run_a2r_topdown(bundle_dir, &manifest)?,
-        (OutputBackend::Av, _) => unreachable!(),
-    };
-
-    Ok(PlayerSmokeReport {
-        format: "forge.player-report/1".into(),
-        product_name,
-        backend: manifest.backend,
-        shape: manifest.shape,
-        uses_av_fallback: false,
-        asset_licenses: manifest.asset_licenses,
-        texts,
-        events_dispatched,
-        tick_world,
-        passed: true,
-    })
+    Ok((product_name, manifest))
 }
 
-fn run_ac_widget(bundle_dir: &Path) -> Result<RunOutcome, PlayerError> {
-    let index: AcWidgetBundleIndex = serde_json::from_str(&fs::read_to_string(
-        bundle_dir.join("ac-widget-index.json"),
-    )?)?;
-    let receipt_str = fs::read_to_string(bundle_dir.join(&index.receipt_file))?;
-    let receipt = parse_receipt(&receipt_str).map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    let state = receipt
-        .state
-        .as_ref()
-        .filter(|_| receipt.state_mode == ace_native::acmod_load::STATE_MODE_ROOT)
-        .ok_or_else(|| PlayerError::Runtime("AC widget receipt missing state-root".into()))?
-        .clone();
-    let dll_path = bundle_dir.join(&index.dll_file);
-    let dll_bytes = fs::read(&dll_path)?;
-    verify_ac_receipt(&receipt, &dll_bytes).map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    let module =
-        LoadedModule::load(&dll_path, &receipt).map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    let mut root = vec![0u64; (state.size as usize).div_ceil(8)];
-    let root_ptr = root.as_mut_ptr() as i64;
+pub(crate) enum WidgetBackend {
+    Ac {
+        receipt: Box<Receipt>,
+        index: AcWidgetBundleIndex,
+        module: LoadedModule,
+        root: Mutex<Vec<u64>>,
+        state_release_entry: String,
+    },
+    A2r {
+        index: A2rWidgetBundleIndex,
+        library: Library,
+    },
+}
 
-    let init_entry = receipt
-        .entries
-        .iter()
-        .find(|e| e.kind == AcmodEntryKind::Init)
-        .ok_or_else(|| PlayerError::Runtime("AC widget missing init entry".into()))?;
-    let init_sym = module
-        .symbol(&init_entry.symbol)
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    let init_fn: unsafe extern "C" fn(i64) -> i32 =
-        unsafe { std::mem::transmute(init_sym.address()) };
-    let rc = unsafe { init_fn(root_ptr) };
-    if rc != 0 {
-        return Err(PlayerError::Runtime(format!("AC init returned {rc}")));
-    }
-
-    let mut dispatched = Vec::new();
-    if let Some(handler) = receipt
-        .entries
-        .iter()
-        .find(|e| e.kind == AcmodEntryKind::Handler)
-    {
-        if let Some(msg) = &handler.message {
-            let sym = module
-                .symbol(&handler.symbol)
-                .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-            let func: unsafe extern "C" fn(i64) -> i32 =
-                unsafe { std::mem::transmute(sym.address()) };
-            let hrc = unsafe { func(root_ptr) };
-            if hrc != 0 {
-                return Err(PlayerError::Runtime(format!(
-                    "AC handler `{msg}` returned {hrc}"
-                )));
+impl Drop for WidgetBackend {
+    fn drop(&mut self) {
+        if let Self::Ac {
+            module,
+            root,
+            state_release_entry,
+            ..
+        } = self
+        {
+            if let Ok(sym) = module.symbol(state_release_entry) {
+                if let Ok(guard) = root.get_mut() {
+                    let release_fn: unsafe extern "C" fn(i64) -> i32 =
+                        unsafe { std::mem::transmute(sym.address()) };
+                    let _ = unsafe { release_fn(guard.as_mut_ptr() as i64) };
+                }
             }
-            dispatched.push(msg.clone());
         }
     }
+}
 
-    let mut texts = Vec::with_capacity(index.text_thunks.len());
-    for thunk_sym in &index.text_thunks {
-        let sym = module
-            .symbol(thunk_sym)
+impl WidgetBackend {
+    fn open_ac(bundle_dir: &Path) -> Result<Self, PlayerError> {
+        let index: AcWidgetBundleIndex = serde_json::from_str(&fs::read_to_string(
+            bundle_dir.join("ac-widget-index.json"),
+        )?)?;
+        let receipt_str = fs::read_to_string(bundle_dir.join(&index.receipt_file))?;
+        let receipt =
+            parse_receipt(&receipt_str).map_err(|e| PlayerError::Runtime(e.to_string()))?;
+        let state = receipt
+            .state
+            .as_ref()
+            .filter(|_| receipt.state_mode == ace_native::acmod_load::STATE_MODE_ROOT)
+            .ok_or_else(|| PlayerError::Runtime("AC widget receipt missing state-root".into()))?
+            .clone();
+        let dll_path = bundle_dir.join(&index.dll_file);
+        let dll_bytes = fs::read(&dll_path)?;
+        verify_ac_receipt(&receipt, &dll_bytes).map_err(|e| PlayerError::Runtime(e.to_string()))?;
+        let module = LoadedModule::load(&dll_path, &receipt)
             .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-        let func: unsafe extern "C" fn(i64, *mut u8, i32) -> i32 =
-            unsafe { std::mem::transmute(sym.address()) };
-        let mut buf = vec![0u8; 512];
-        let mut len = unsafe { func(root_ptr, buf.as_mut_ptr(), buf.len() as i32) };
-        if len < 0 && len > i32::MIN / 2 {
-            buf.resize((-len) as usize + 16, 0);
-            len = unsafe { func(root_ptr, buf.as_mut_ptr(), buf.len() as i32) };
+        let mut root = vec![0u64; (state.size as usize).div_ceil(8)];
+        let root_ptr = root.as_mut_ptr() as i64;
+
+        let init_entry = receipt
+            .entries
+            .iter()
+            .find(|e| e.kind == AcmodEntryKind::Init)
+            .ok_or_else(|| PlayerError::Runtime("AC widget missing init entry".into()))?;
+        let init_sym = module
+            .symbol(&init_entry.symbol)
+            .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+        let init_fn: unsafe extern "C" fn(i64) -> i32 =
+            unsafe { std::mem::transmute(init_sym.address()) };
+        let rc = unsafe { init_fn(root_ptr) };
+        if rc != 0 {
+            return Err(PlayerError::Runtime(format!("AC init returned {rc}")));
         }
-        if len < 0 {
+
+        Ok(Self::Ac {
+            receipt: Box::new(receipt),
+            index,
+            module,
+            root: Mutex::new(root),
+            state_release_entry: state.release_entry,
+        })
+    }
+
+    fn open_a2r(bundle_dir: &Path) -> Result<Self, PlayerError> {
+        let index: A2rWidgetBundleIndex = serde_json::from_str(&fs::read_to_string(
+            bundle_dir.join("a2r-widget-index.json"),
+        )?)?;
+        let dll_path = bundle_dir.join(&index.dll_file);
+        let actual_sha = sha256_hex(&fs::read(&dll_path)?);
+        if actual_sha != index.dll_sha256 {
             return Err(PlayerError::Runtime(format!(
-                "AC text thunk `{thunk_sym}` failed ({len})"
+                "A2R DLL digest mismatch: expected {}, got {actual_sha}",
+                index.dll_sha256
             )));
         }
-        buf.truncate(len as usize);
-        texts.push(String::from_utf8_lossy(&buf).into_owned());
-    }
 
-    if let Ok(rel_sym) = module.symbol(&state.release_entry) {
-        let release_fn: unsafe extern "C" fn(i64) -> i32 =
-            unsafe { std::mem::transmute(rel_sym.address()) };
-        let _ = unsafe { release_fn(root_ptr) };
-    }
-
-    Ok((texts, dispatched, None))
-}
-
-fn run_a2r_widget(bundle_dir: &Path) -> Result<RunOutcome, PlayerError> {
-    let index: A2rWidgetBundleIndex = serde_json::from_str(&fs::read_to_string(
-        bundle_dir.join("a2r-widget-index.json"),
-    )?)?;
-    let dll_path = bundle_dir.join(&index.dll_file);
-    let actual_sha = sha256_hex(&fs::read(&dll_path)?);
-    if actual_sha != index.dll_sha256 {
-        return Err(PlayerError::Runtime(format!(
-            "A2R DLL digest mismatch: expected {}, got {actual_sha}",
-            index.dll_sha256
-        )));
-    }
-
-    let lib = unsafe { Library::new(&dll_path) }
-        .map_err(|e| PlayerError::Runtime(format!("load `{}`: {e}", dll_path.display())))?;
-    let init_sym = index
-        .entries
-        .iter()
-        .find(|e| e.kind == "init")
-        .map(|e| e.symbol.as_str())
-        .unwrap_or("a2r.init.v1");
-    let rc = unsafe {
-        let f = lib
-            .get::<unsafe extern "C" fn() -> i32>(init_sym.as_bytes())
-            .map_err(|e| PlayerError::Runtime(format!("init `{init_sym}`: {e}")))?;
-        f()
-    };
-    if rc != 0 {
-        return Err(PlayerError::Runtime(format!("A2R init returned {rc}")));
-    }
-
-    let mut dispatched = Vec::new();
-    if let Some(handler) = index.entries.iter().find(|e| e.kind == "handler") {
-        let hrc = unsafe {
-            let f = lib
-                .get::<unsafe extern "C" fn() -> i32>(handler.symbol.as_bytes())
-                .map_err(|e| PlayerError::Runtime(format!("handler `{}`: {e}", handler.symbol)))?;
+        let library = unsafe { Library::new(&dll_path) }
+            .map_err(|e| PlayerError::Runtime(format!("load `{}`: {e}", dll_path.display())))?;
+        let init_sym = index
+            .entries
+            .iter()
+            .find(|e| e.kind == "init")
+            .map(|e| e.symbol.as_str())
+            .unwrap_or("a2r.init.v1");
+        let rc = unsafe {
+            let f = library
+                .get::<unsafe extern "C" fn() -> i32>(init_sym.as_bytes())
+                .map_err(|e| PlayerError::Runtime(format!("init `{init_sym}`: {e}")))?;
             f()
         };
-        if hrc != 0 {
-            return Err(PlayerError::Runtime(format!(
-                "A2R handler `{}` returned {hrc}",
-                handler.symbol
-            )));
+        if rc != 0 {
+            return Err(PlayerError::Runtime(format!("A2R init returned {rc}")));
         }
-        dispatched.push(
-            handler
-                .msg
-                .clone()
-                .unwrap_or_else(|| handler.symbol.clone()),
-        );
-    }
-
-    let mut texts = Vec::new();
-    for entry in index.entries.iter().filter(|e| e.kind == "text") {
-        let sym = entry.thunk.as_deref().unwrap_or(&entry.symbol);
-        let mut buf = vec![0u8; 512];
-        let mut len = unsafe {
-            let f = lib
-                .get::<unsafe extern "C" fn(*mut u8, i32) -> i32>(sym.as_bytes())
-                .map_err(|e| PlayerError::Runtime(format!("text `{sym}`: {e}")))?;
-            f(buf.as_mut_ptr(), buf.len() as i32)
-        };
-        if len < 0 && len > i32::MIN / 2 {
-            buf.resize((-len) as usize + 16, 0);
-            len = unsafe {
-                let f = lib
-                    .get::<unsafe extern "C" fn(*mut u8, i32) -> i32>(sym.as_bytes())
-                    .map_err(|e| PlayerError::Runtime(format!("text `{sym}`: {e}")))?;
-                f(buf.as_mut_ptr(), buf.len() as i32)
+        if let Some(cell) = index.cells.iter().find(|c| !c.str_cell) {
+            let _ = unsafe {
+                library
+                    .get::<unsafe extern "C" fn() -> i64>(cell.symbol.as_bytes())
+                    .map(|f| f())
             };
         }
-        if len < 0 {
-            return Err(PlayerError::Runtime(format!(
-                "A2R text `{sym}` returned {len}"
-            )));
+
+        Ok(Self::A2r { index, library })
+    }
+
+    pub fn handlers(&self) -> Vec<String> {
+        match self {
+            Self::Ac { receipt, .. } => receipt
+                .entries
+                .iter()
+                .filter(|e| e.kind == AcmodEntryKind::Handler)
+                .filter_map(|e| e.message.clone())
+                .collect(),
+            Self::A2r { index, .. } => index
+                .entries
+                .iter()
+                .filter(|e| e.kind == "handler")
+                .map(|e| e.msg.clone().unwrap_or_else(|| e.symbol.clone()))
+                .collect(),
         }
-        buf.truncate(len as usize);
-        texts.push(String::from_utf8_lossy(&buf).into_owned());
     }
 
-    // Touch first scalar cell if present so cell access ABI is exercised cleanly.
-    if let Some(cell) = index.cells.iter().find(|c| !c.str_cell) {
-        let _ = unsafe {
-            lib.get::<unsafe extern "C" fn() -> i64>(cell.symbol.as_bytes())
-                .map(|f| f())
-        };
+    pub fn dispatch(&self, msg: &str) -> Result<(), PlayerError> {
+        match self {
+            Self::Ac {
+                receipt,
+                module,
+                root,
+                ..
+            } => {
+                let handler = receipt
+                    .entries
+                    .iter()
+                    .find(|e| {
+                        e.kind == AcmodEntryKind::Handler && e.message.as_deref() == Some(msg)
+                    })
+                    .ok_or_else(|| PlayerError::Runtime(format!("missing AC handler `{msg}`")))?;
+                let sym = module
+                    .symbol(&handler.symbol)
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                let func: unsafe extern "C" fn(i64) -> i32 =
+                    unsafe { std::mem::transmute(sym.address()) };
+                let mut guard = root.lock().unwrap();
+                let hrc = unsafe { func(guard.as_mut_ptr() as i64) };
+                if hrc != 0 {
+                    return Err(PlayerError::Runtime(format!(
+                        "AC handler `{msg}` returned {hrc}"
+                    )));
+                }
+                Ok(())
+            }
+            Self::A2r { index, library } => {
+                let handler = index
+                    .entries
+                    .iter()
+                    .find(|e| {
+                        e.kind == "handler" && (e.msg.as_deref() == Some(msg) || e.symbol == msg)
+                    })
+                    .ok_or_else(|| PlayerError::Runtime(format!("missing A2R handler `{msg}`")))?;
+                let hrc = unsafe {
+                    let f = library
+                        .get::<unsafe extern "C" fn() -> i32>(handler.symbol.as_bytes())
+                        .map_err(|e| {
+                            PlayerError::Runtime(format!("handler `{}`: {e}", handler.symbol))
+                        })?;
+                    f()
+                };
+                if hrc != 0 {
+                    return Err(PlayerError::Runtime(format!(
+                        "A2R handler `{}` returned {hrc}",
+                        handler.symbol
+                    )));
+                }
+                Ok(())
+            }
+        }
     }
 
-    Ok((texts, dispatched, None))
+    pub fn read_texts(&self) -> Result<Vec<String>, PlayerError> {
+        match self {
+            Self::Ac {
+                index,
+                module,
+                root,
+                ..
+            } => {
+                let mut guard = root.lock().unwrap();
+                let root_ptr = guard.as_mut_ptr() as i64;
+                let mut texts = Vec::with_capacity(index.text_thunks.len());
+                for thunk_sym in &index.text_thunks {
+                    let sym = module
+                        .symbol(thunk_sym)
+                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                    let func: unsafe extern "C" fn(i64, *mut u8, i32) -> i32 =
+                        unsafe { std::mem::transmute(sym.address()) };
+                    let mut buf = vec![0u8; 512];
+                    let mut len = unsafe { func(root_ptr, buf.as_mut_ptr(), buf.len() as i32) };
+                    if len < 0 && len > i32::MIN / 2 {
+                        buf.resize((-len) as usize + 16, 0);
+                        len = unsafe { func(root_ptr, buf.as_mut_ptr(), buf.len() as i32) };
+                    }
+                    if len < 0 {
+                        return Err(PlayerError::Runtime(format!(
+                            "AC text thunk `{thunk_sym}` failed ({len})"
+                        )));
+                    }
+                    buf.truncate(len as usize);
+                    texts.push(String::from_utf8_lossy(&buf).into_owned());
+                }
+                Ok(texts)
+            }
+            Self::A2r { index, library } => {
+                let mut texts = Vec::new();
+                for entry in index.entries.iter().filter(|e| e.kind == "text") {
+                    let sym = entry.thunk.as_deref().unwrap_or(&entry.symbol);
+                    let mut buf = vec![0u8; 512];
+                    let mut len = unsafe {
+                        let f = library
+                            .get::<unsafe extern "C" fn(*mut u8, i32) -> i32>(sym.as_bytes())
+                            .map_err(|e| PlayerError::Runtime(format!("text `{sym}`: {e}")))?;
+                        f(buf.as_mut_ptr(), buf.len() as i32)
+                    };
+                    if len < 0 && len > i32::MIN / 2 {
+                        buf.resize((-len) as usize + 16, 0);
+                        len = unsafe {
+                            let f = library
+                                .get::<unsafe extern "C" fn(*mut u8, i32) -> i32>(sym.as_bytes())
+                                .map_err(|e| PlayerError::Runtime(format!("text `{sym}`: {e}")))?;
+                            f(buf.as_mut_ptr(), buf.len() as i32)
+                        };
+                    }
+                    if len < 0 {
+                        return Err(PlayerError::Runtime(format!(
+                            "A2R text `{sym}` returned {len}"
+                        )));
+                    }
+                    buf.truncate(len as usize);
+                    texts.push(String::from_utf8_lossy(&buf).into_owned());
+                }
+                Ok(texts)
+            }
+        }
+    }
 }
 
 fn topdown_source_pairs(
@@ -538,97 +672,405 @@ impl AgeGfxHost for SharedNeutralHost {
     }
 }
 
-fn run_ac_topdown(bundle_dir: &Path, manifest: &OutputManifest) -> Result<RunOutcome, PlayerError> {
-    let pairs = topdown_source_pairs(bundle_dir, manifest)?;
-    let desc = compile_topdown_desc(&pairs)?;
-    let mut host_rows = extract_host_rows(&desc)?;
-    let instances =
-        checked_scene_instances(&desc, "app::main", "Scout").map_err(PlayerError::Runtime)?;
-
-    let scout_mod = AcAssetModule::load_topdown(pairs.clone(), "main", &bundle_dir.join("scout"))
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    let lantern_pairs: Vec<(String, String)> =
-        pairs.into_iter().filter(|(id, _)| id == "target").collect();
-    let _lantern_mod = Rc::new(
-        AcAssetModule::load_topdown(lantern_pairs, "target", &bundle_dir.join("lantern"))
-            .map_err(|e| PlayerError::Runtime(e.to_string()))?,
-    );
-
-    let mut guest = AcAssetGuest::open_topdown(scout_mod, bundle_dir, &desc)
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
-    let _atlas_bytes = guest
-        .run_graphics_hook_i32(Some(Box::new(host)))
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-
-    let mut tick_host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
-    tick_host.set_input(0, 1.0, 0.0, false);
-    tick_host.set_dt(0.016);
-    let shared = Arc::new(Mutex::new(tick_host));
-    let proxy = SharedNeutralHost {
-        inner: Arc::clone(&shared),
-        instances,
-    };
-    guest
-        .tick_with_graphics(Box::new(proxy))
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    host_rows = shared.lock().unwrap().rows().to_vec();
-    let world = host_rows.get(1).map(|r| r.world);
-    Ok((
-        vec!["Topdown2D AC live tick ok".into()],
-        vec!["tick".into()],
-        world,
-    ))
+enum TopdownGuest {
+    Ac {
+        guest: AcAssetGuest,
+        _lantern: Rc<AcAssetModule>,
+    },
+    A2r {
+        guest: A2rAssetGuest,
+        _lantern: Rc<A2rAssetModule>,
+    },
 }
 
-fn run_a2r_topdown(
+pub(crate) struct TopdownBackend {
+    bundle_dir: PathBuf,
+    host_rows: Vec<HostRow>,
+    instances: Vec<CheckedSceneInstance>,
+    guest: TopdownGuest,
+}
+
+impl TopdownBackend {
+    fn open(bundle_dir: &Path, manifest: &OutputManifest) -> Result<Self, PlayerError> {
+        let pairs = topdown_source_pairs(bundle_dir, manifest)?;
+        let desc = compile_topdown_desc(&pairs)?;
+        let host_rows = extract_host_rows(&desc)?;
+        let instances =
+            checked_scene_instances(&desc, "app::main", "Scout").map_err(PlayerError::Runtime)?;
+        let lantern_pairs: Vec<(String, String)> = pairs
+            .iter()
+            .filter(|(id, _)| id == "target")
+            .cloned()
+            .collect();
+
+        let guest = match manifest.backend {
+            OutputBackend::Ac => {
+                let scout_mod =
+                    AcAssetModule::load_topdown(pairs, "main", &bundle_dir.join("scout"))
+                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                let lantern = AcAssetModule::load_topdown(
+                    lantern_pairs,
+                    "target",
+                    &bundle_dir.join("lantern"),
+                )
+                .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                let mut g = AcAssetGuest::open_topdown(scout_mod, bundle_dir, &desc)
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
+                let _atlas = g
+                    .run_graphics_hook_i32(Some(Box::new(host)))
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                TopdownGuest::Ac {
+                    guest: g,
+                    _lantern: lantern,
+                }
+            }
+            OutputBackend::A2r => {
+                let scout_mod =
+                    A2rAssetModule::load_topdown(pairs, "main", &bundle_dir.join("scout"))
+                        .map_err(PlayerError::Runtime)?;
+                let lantern = A2rAssetModule::load_topdown(
+                    lantern_pairs,
+                    "target",
+                    &bundle_dir.join("lantern"),
+                )
+                .map_err(PlayerError::Runtime)?;
+                let g = A2rAssetGuest::open_topdown(scout_mod, bundle_dir)
+                    .map_err(PlayerError::Runtime)?;
+                let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
+                let _atlas = g
+                    .run_graphics_hook_i32(Some(Box::new(host)))
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                TopdownGuest::A2r {
+                    guest: g,
+                    _lantern: lantern,
+                }
+            }
+            OutputBackend::Av => unreachable!(),
+        };
+
+        Ok(Self {
+            bundle_dir: bundle_dir.to_path_buf(),
+            host_rows,
+            instances,
+            guest,
+        })
+    }
+
+    pub fn tick(&mut self, dx: f32, dy: f32, dt: f32) -> Result<(), PlayerError> {
+        let mut tick_host = NeutralGfxHost::new(self.host_rows.clone(), &self.bundle_dir);
+        tick_host.set_input(0, dx, dy, false);
+        tick_host.set_dt(dt);
+        let shared = Arc::new(Mutex::new(tick_host));
+        let proxy = SharedNeutralHost {
+            inner: Arc::clone(&shared),
+            instances: self.instances.clone(),
+        };
+        match &mut self.guest {
+            TopdownGuest::Ac { guest, .. } => guest
+                .tick_with_graphics(Box::new(proxy))
+                .map_err(|e| PlayerError::Runtime(e.to_string()))?,
+            TopdownGuest::A2r { guest, .. } => guest
+                .tick_with_graphics(Box::new(proxy))
+                .map_err(|e| PlayerError::Runtime(e.to_string()))?,
+        }
+        self.host_rows = shared.lock().unwrap().rows().to_vec();
+        Ok(())
+    }
+
+    pub fn rows(&self) -> &[HostRow] {
+        &self.host_rows
+    }
+
+    pub fn scout_world(&self) -> Option<[f32; 2]> {
+        self.host_rows.get(1).map(|r| r.world)
+    }
+}
+
+fn scene3d_default_vp(pixels: [f32; 2], eye: [f32; 3]) -> Mat4 {
+    Camera3d {
+        eye: Vec3::from_array(eye),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Perspective {
+            fov_y_deg: 45.0,
+            aspect: pixels[0] / pixels[1].max(1.0),
+            near: 0.1,
+            far: 200.0,
+        },
+    }
+    .view_proj()
+}
+
+fn collect_output_at_sources(
+    root: &Path,
+    cur: &Path,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), PlayerError> {
+    for entry in fs::read_dir(cur)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            if entry.file_name().to_string_lossy() != "scene3d" {
+                collect_output_at_sources(root, &path, out)?;
+            }
+        } else if path.extension().and_then(|s| s.to_str()) == Some("at") {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel != "pac.at" {
+                out.insert(rel, fs::read_to_string(&path)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scene3d_source_pairs(sources: &BTreeMap<String, String>) -> (Vec<(String, String)>, String) {
+    let mut pairs = Vec::new();
+    let mut entry = None;
+    for (rel, content) in sources {
+        if !rel.ends_with(".at") || rel == "pac.at" {
+            continue;
+        }
+        let stem = Path::new(rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main")
+            .to_string();
+        if stem == "main" {
+            entry = Some("main".to_string());
+        } else if entry.is_none() {
+            entry = Some(stem.clone());
+        }
+        pairs.push((stem, content.clone()));
+    }
+    (pairs, entry.unwrap_or_else(|| "main".to_string()))
+}
+
+pub(crate) struct Scene3dBackend {
+    pub runtime: SurfaceRuntime,
+    pub session: LightingEnvSession,
+}
+
+impl Scene3dBackend {
+    fn open(
+        bundle_dir: &Path,
+        backend: OutputBackend,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, PlayerError> {
+        let mut sources = BTreeMap::new();
+        collect_output_at_sources(bundle_dir, bundle_dir, &mut sources)?;
+        let (pairs, entry) = scene3d_source_pairs(&sources);
+        if pairs.is_empty() {
+            return Err(PlayerError::Runtime(
+                "cold Scene3d bundle is missing module descriptors".into(),
+            ));
+        }
+
+        let pixels = [width.max(160) as f32, height.max(120) as f32];
+        let eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
+        let vp = scene3d_default_vp(pixels, SCENE3D_DEFAULT_EYE);
+
+        let gpu =
+            GpuDevice::new().map_err(|e| PlayerError::Runtime(format!("GPU init failed: {e}")))?;
+        let mut runtime = SurfaceRuntime::new(gpu)
+            .map_err(|e| PlayerError::Runtime(format!("SurfaceRuntime init failed: {e}")))?;
+
+        let mod_dir = bundle_dir.join("scene3d");
+        let prepared = match backend {
+            OutputBackend::Ac => {
+                PreparedLightingEnv::load_ac(&pairs, &entry, &mod_dir, pixels, eye, vp)
+            }
+            OutputBackend::A2r => {
+                PreparedLightingEnv::load_a2r(&pairs, &entry, &mod_dir, pixels, eye, vp)
+            }
+            OutputBackend::Av => {
+                return Err(PlayerError::Runtime(
+                    "AV is not a compiled cold output backend".into(),
+                ));
+            }
+        }
+        .map_err(PlayerError::Runtime)?;
+
+        let session = prepared
+            .mount(&mut runtime, pixels, eye, vp)
+            .map_err(PlayerError::Runtime)?;
+        Ok(Self { runtime, session })
+    }
+}
+
+pub(crate) enum ColdRuntime {
+    Widget(WidgetBackend),
+    Topdown(TopdownBackend),
+    Scene3d(Box<Scene3dBackend>),
+}
+
+impl ColdRuntime {
+    pub fn close(self) {
+        if let Self::Scene3d(mut scene) = self {
+            let _ = scene.session.close(&mut scene.runtime);
+        }
+    }
+}
+
+fn open_cold_runtime(
     bundle_dir: &Path,
     manifest: &OutputManifest,
-) -> Result<RunOutcome, PlayerError> {
-    let pairs = topdown_source_pairs(bundle_dir, manifest)?;
-    let desc = compile_topdown_desc(&pairs)?;
-    let mut host_rows = extract_host_rows(&desc)?;
-    let instances =
-        checked_scene_instances(&desc, "app::main", "Scout").map_err(PlayerError::Runtime)?;
+    width: u32,
+    height: u32,
+) -> Result<ColdRuntime, PlayerError> {
+    match (manifest.backend, manifest.shape) {
+        (OutputBackend::Ac, ProductShape::WidgetApp) => {
+            Ok(ColdRuntime::Widget(WidgetBackend::open_ac(bundle_dir)?))
+        }
+        (OutputBackend::A2r, ProductShape::WidgetApp) => {
+            Ok(ColdRuntime::Widget(WidgetBackend::open_a2r(bundle_dir)?))
+        }
+        (_, ProductShape::Topdown2d) => Ok(ColdRuntime::Topdown(TopdownBackend::open(
+            bundle_dir, manifest,
+        )?)),
+        (_, ProductShape::Scene3d) => Ok(ColdRuntime::Scene3d(Box::new(Scene3dBackend::open(
+            bundle_dir,
+            manifest.backend,
+            width,
+            height,
+        )?))),
+        (OutputBackend::Av, _) => Err(PlayerError::Runtime(
+            "standalone player only supports compiled AC or A2R artifacts".into(),
+        )),
+    }
+}
 
-    let scout_mod = A2rAssetModule::load_topdown(pairs.clone(), "main", &bundle_dir.join("scout"))
-        .map_err(PlayerError::Runtime)?;
-    let lantern_pairs: Vec<(String, String)> =
-        pairs.into_iter().filter(|(id, _)| id == "target").collect();
-    let _lantern_mod = Rc::new(
-        A2rAssetModule::load_topdown(lantern_pairs, "target", &bundle_dir.join("lantern"))
-            .map_err(PlayerError::Runtime)?,
-    );
+pub fn check_non_blank_png(label: &str, png: &[u8]) -> Result<(), PlayerError> {
+    if png.len() < 32 {
+        return Err(PlayerError::Runtime(format!("{label}: PNG too small")));
+    }
+    let img = image::load_from_memory(png)
+        .map_err(|e| PlayerError::Runtime(format!("{label}: decode PNG failed: {e}")))?
+        .to_rgba8();
+    runtime_ui::check_non_blank_rgba(label, img.as_raw())
+}
 
-    let mut guest =
-        A2rAssetGuest::open_topdown(scout_mod, bundle_dir).map_err(PlayerError::Runtime)?;
-    let host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
-    let _atlas_bytes = guest
-        .run_graphics_hook_i32(Some(Box::new(host)))
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+fn run_verify_bundle(bundle_dir: &Path) -> Result<PlayerSmokeReport, PlayerError> {
+    let (product_name, manifest) = load_bundle_metadata(bundle_dir)?;
+    let mut rt = open_cold_runtime(
+        bundle_dir,
+        &manifest,
+        SCENE3D_DEFAULT_PIXELS[0] as u32,
+        SCENE3D_DEFAULT_PIXELS[1] as u32,
+    )?;
 
-    let mut tick_host = NeutralGfxHost::new(host_rows.clone(), bundle_dir);
-    tick_host.set_input(0, 1.0, 0.0, false);
-    tick_host.set_dt(0.016);
-    let shared = Arc::new(Mutex::new(tick_host));
-    let proxy = SharedNeutralHost {
-        inner: Arc::clone(&shared),
-        instances,
+    let (texts, events_dispatched, tick_world) = match &mut rt {
+        ColdRuntime::Widget(widget) => {
+            let mut dispatched = Vec::new();
+            if let Some(first) = widget.handlers().into_iter().next() {
+                widget.dispatch(&first)?;
+                dispatched.push(first);
+            }
+            let texts = widget.read_texts()?;
+            (texts, dispatched, None)
+        }
+        ColdRuntime::Topdown(topdown) => {
+            topdown.tick(1.0, 0.0, 0.016)?;
+            (
+                vec![format!("Topdown2D {:?} live tick ok", manifest.backend)],
+                vec!["tick".into()],
+                topdown.scout_world(),
+            )
+        }
+        ColdRuntime::Scene3d(scene) => {
+            scene
+                .runtime
+                .frame(None, &Default::default())
+                .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+            let (_digest, png, _w, _h) = scene
+                .runtime
+                .capture(scene.session.surface(), "verify")
+                .ok_or_else(|| {
+                PlayerError::Runtime("Scene3d verify capture missing frame".into())
+            })?;
+            check_non_blank_png("verify-scene3d", &png)?;
+            (
+                vec![format!("Scene3d {:?} cold GPU verify ok", manifest.backend)],
+                vec!["render".into()],
+                None,
+            )
+        }
     };
-    guest
-        .tick_with_graphics(Box::new(proxy))
-        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
-    host_rows = shared.lock().unwrap().rows().to_vec();
-    let world = host_rows.get(1).map(|r| r.world);
-    Ok((
-        vec!["Topdown2D A2R live tick ok".into()],
-        vec!["tick".into()],
-        world,
-    ))
+    rt.close();
+
+    Ok(PlayerSmokeReport {
+        format: "forge.player-report/1".into(),
+        product_name,
+        backend: manifest.backend,
+        shape: manifest.shape,
+        uses_av_fallback: false,
+        asset_licenses: manifest.asset_licenses,
+        texts,
+        events_dispatched,
+        tick_world,
+        passed: true,
+    })
+}
+
+fn run_smoke_frames_on_dir(
+    bundle_dir: &Path,
+    frames: u32,
+    width: u32,
+    height: u32,
+    smoke_out: &Path,
+) -> Result<PlayerSmokeReport, PlayerError> {
+    let (product_name, manifest) = load_bundle_metadata(bundle_dir)?;
+    let rt = open_cold_runtime(bundle_dir, &manifest, width, height)?;
+    runtime_ui::run_offscreen_smoke_frames(
+        runtime_ui::OffscreenSmokeSpec {
+            product_name,
+            backend: manifest.backend,
+            shape: manifest.shape,
+            asset_licenses: manifest.asset_licenses,
+            frames,
+            width,
+            height,
+        },
+        rt,
+        smoke_out,
+    )
+}
+
+fn write_report_if_requested(
+    report_path: Option<&Path>,
+    rep: &PlayerSmokeReport,
+) -> Result<(), PlayerError> {
+    if let Some(path) = report_path {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(path, serde_json::to_string_pretty(rep).unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+fn run_spawned<T, F>(name: &str, f: F) -> Result<T, PlayerError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, PlayerError> + Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(f)
+        .map_err(|e| PlayerError::Runtime(format!("spawn `{name}` failed: {e}")))?;
+    handle
+        .join()
+        .map_err(|_| PlayerError::Runtime(format!("thread `{name}` panicked")))?
 }
 
 fn main() -> ExitCode {
-    let (smoke, report_path, bundle_dir) = match parse_args() {
+    let args = match parse_args() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("forge-player error: {e}");
@@ -636,7 +1078,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let dir = match resolve_bundle_dir(bundle_dir) {
+    let dir = match resolve_bundle_dir(args.bundle_dir) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("forge-player bundle resolution failed: {e}");
@@ -644,36 +1086,70 @@ fn main() -> ExitCode {
         }
     };
 
-    match run_bundle(&dir) {
-        Ok(rep) => {
-            if let Some(path) = report_path {
-                if let Some(parent) = path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if let Err(e) = fs::write(
-                    &path,
-                    serde_json::to_string_pretty(&rep).unwrap_or_default(),
-                ) {
+    if let (Some(frames), Some(smoke_out)) = (args.smoke_frames, args.smoke_out) {
+        let res = run_spawned("player-smoke-frames", move || {
+            run_smoke_frames_on_dir(&dir, frames, args.width, args.height, &smoke_out)
+        });
+        return match res {
+            Ok(rep) => {
+                if let Err(e) = write_report_if_requested(args.report.as_deref(), &rep) {
                     eprintln!("forge-player failed writing report: {e}");
                     return ExitCode::from(1);
                 }
+                println!(
+                    "forge-player smoke ok: frames={frames} product={} backend={:?} shape={:?}",
+                    rep.product_name, rep.backend, rep.shape
+                );
+                ExitCode::SUCCESS
             }
-            if smoke {
+            Err(e) => {
+                eprintln!("forge-player failed: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    if args.verify {
+        let res = run_spawned("player-verify", move || run_verify_bundle(&dir));
+        return match res {
+            Ok(rep) => {
+                if let Err(e) = write_report_if_requested(args.report.as_deref(), &rep) {
+                    eprintln!("forge-player failed writing report: {e}");
+                    return ExitCode::from(1);
+                }
                 println!(
                     "forge-player smoke ok: product={} backend={:?} shape={:?}",
                     rep.product_name, rep.backend, rep.shape
                 );
-            } else {
-                println!(
-                    "{} running cold on {:?} ({:?})",
-                    rep.product_name, rep.backend, rep.shape
-                );
+                ExitCode::SUCCESS
             }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("forge-player failed: {e}");
-            ExitCode::from(1)
-        }
+            Err(e) => {
+                eprintln!("forge-player failed: {e}");
+                ExitCode::from(1)
+            }
+        };
     }
+
+    let (product_name, manifest) = match load_bundle_metadata(&dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("forge-player failed loading bundle: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let rt = match open_cold_runtime(&dir, &manifest, args.width, args.height) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("forge-player failed opening cold runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Err(e) =
+        runtime_ui::run_windowed(product_name, manifest.backend, rt, args.width, args.height)
+    {
+        eprintln!("forge-player window failed: {e}");
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
 }

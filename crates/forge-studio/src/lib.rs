@@ -9,6 +9,7 @@ pub mod authoring;
 pub mod canvas2d;
 pub mod cli;
 pub mod compositor;
+pub mod export_modal;
 pub mod launcher;
 pub mod script;
 pub mod settings;
