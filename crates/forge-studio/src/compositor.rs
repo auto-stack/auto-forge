@@ -19,8 +19,8 @@ use forge_agent::{
     AgentPort, Proposal, ProposalFilePatch, ProviderReply, ReplayProvider, ReplayStep,
 };
 use forge_app::{
-    ForgeAppError, InteractionMode, PrototypeError, PrototypeKind, RecentProjectEntry,
-    RecentProjectsStore,
+    DispatchAction, ForgeAppError, InteractionMode, PrototypeError, PrototypeKind,
+    RecentProjectEntry, RecentProjectsStore,
 };
 use forge_project::FileEditKind;
 use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuPickOutcome, View3dGpuSession};
@@ -64,6 +64,73 @@ pub enum StudioError {
 
     #[error("view3d GPU error: {0}")]
     View3d(#[from] View3dGpuError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivePointerTarget {
+    ProductSurface,
+    StudioOverlay,
+    ViewportPick,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowClickOutcome {
+    ProductSurface,
+    StudioOverlay,
+    Picked3d { instance: Option<String> },
+    Picked2d { instance: Option<String> },
+    PickedUi { selected: Option<String> },
+}
+
+fn apply_view3d_pick_outcome(
+    runtime: &mut StudioRuntime,
+    v3d: &mut View3dGpuSession,
+    outcome: View3dGpuPickOutcome,
+) -> Result<(Option<String>, String, Option<String>), StudioError> {
+    match outcome {
+        View3dGpuPickOutcome::BlockedByUiOverlay => Ok((
+            None,
+            "studio_overlay".to_string(),
+            Some("3D pick blocked by UI overlay".to_string()),
+        )),
+        View3dGpuPickOutcome::Hit {
+            instance_name,
+            source_key,
+            ..
+        } => {
+            let sel = Selection {
+                project_id: runtime.session.project.revision.project_id.clone(),
+                revision_seq: runtime.session.project.revision.seq,
+                session_id: runtime.session.live.session_id,
+                frame_seq: runtime.session.live.frame_seq,
+                source_key: source_key.clone(),
+                instance_path: vec![instance_name.clone()],
+                is_readonly: false,
+                readonly_reason: None,
+            };
+            runtime.session.inspector = Some(runtime.session.build_inspector(&sel));
+            runtime.session.selection = Some(sel);
+            runtime.last_selected_key = source_key;
+            v3d.set_highlighted_instance(Some(&instance_name))?;
+            runtime.sync_surfaces();
+            Ok((Some(instance_name), "studio_overlay".to_string(), None))
+        }
+        View3dGpuPickOutcome::SkyOrEmpty | View3dGpuPickOutcome::OutOfBounds => {
+            runtime.session.selection = None;
+            runtime.session.inspector = None;
+            runtime.last_selected_key = None;
+            v3d.set_highlighted_instance(None)?;
+            runtime.sync_surfaces();
+            Ok((None, "viewport3d".to_string(), None))
+        }
+        View3dGpuPickOutcome::FrameRevisionMismatch { expected, got } => Ok((
+            None,
+            "viewport3d".to_string(),
+            Some(format!(
+                "frame revision mismatch (expected {expected}, got {got})"
+            )),
+        )),
+    }
 }
 
 /// Top-level desktop shell state managing transitions between the Launcher
@@ -410,6 +477,77 @@ impl StudioCompositor {
             .collect()
     }
 
+    pub fn point_hits_overlay(&mut self, runtime: &StudioRuntime, logical_pt: [f32; 2]) -> bool {
+        self.overlay_occluder_rects(runtime)
+            .into_iter()
+            .any(|[x, y, w, h]| {
+                logical_pt[0] >= x
+                    && logical_pt[0] <= x + w
+                    && logical_pt[1] >= y
+                    && logical_pt[1] <= y + h
+            })
+    }
+
+    /// Strict single-receiver left-click router shared by the real `winit` window loop and UI tests.
+    pub fn route_window_left_click(
+        &mut self,
+        runtime: &mut StudioRuntime,
+        logical_pt: [f32; 2],
+        alt_held: bool,
+    ) -> Result<WindowClickOutcome, StudioError> {
+        if !runtime.overlay_drawn() {
+            return Ok(WindowClickOutcome::ProductSurface);
+        }
+        let occluders = self.overlay_occluder_rects(runtime);
+        if occluders.iter().any(|&[x, y, w, h]| {
+            logical_pt[0] >= x
+                && logical_pt[0] <= x + w
+                && logical_pt[1] >= y
+                && logical_pt[1] <= y + h
+        }) {
+            return Ok(WindowClickOutcome::StudioOverlay);
+        }
+
+        let is_pick_gesture = runtime.session.dispatcher.mode == InteractionMode::Edit || alt_held;
+        if !is_pick_gesture {
+            return Ok(WindowClickOutcome::ProductSurface);
+        }
+
+        self.sync_view3d(runtime)?;
+        if let Some(v3d) = self.view3d.as_mut() {
+            v3d.render_gpu_frame()?;
+            let outcome = v3d.pick_at_logical_point(
+                logical_pt[0],
+                logical_pt[1],
+                runtime.session.project.revision.seq,
+                &occluders,
+            )?;
+            let (instance, _rec, _err) = apply_view3d_pick_outcome(runtime, v3d, outcome)?;
+            return Ok(WindowClickOutcome::Picked3d { instance });
+        }
+
+        if runtime.session.live.profile == ProjectProfileKind::Scene2D {
+            let instance = runtime.pick_2d_canvas_at(logical_pt);
+            return Ok(WindowClickOutcome::Picked2d { instance });
+        }
+
+        let dispatched = runtime.session.click_at(logical_pt, false)?;
+        let selected = if matches!(dispatched, DispatchAction::Selected { .. }) {
+            runtime.last_selected_key = runtime
+                .session
+                .selection
+                .as_ref()
+                .and_then(|s| s.source_key.clone());
+            runtime.sync_surfaces();
+            runtime.selected_instance_name().map(str::to_string)
+        } else {
+            let sel = runtime.select_first_editable_fallback();
+            runtime.sync_surfaces();
+            sel
+        };
+        Ok(WindowClickOutcome::PickedUi { selected })
+    }
+
     /// Execute one workspace script action across both `StudioCompositor` (`view3d` / resize)
     /// and `StudioRuntime` (`StudioOverlayUi` / `ForgeAppSession`).
     pub fn execute_workspace_script_step(
@@ -513,53 +651,15 @@ impl StudioCompositor {
                     } else {
                         let px = norm_x.clamp(0.0, 1.0) * self.width as f32;
                         let py = norm_y.clamp(0.0, 1.0) * self.height as f32;
-                        match v3d.pick_at_logical_point(
+                        let outcome = v3d.pick_at_logical_point(
                             px,
                             py,
                             runtime.session.project.revision.seq,
                             &occluders,
-                        )? {
-                            View3dGpuPickOutcome::BlockedByUiOverlay => {
-                                receiver = "studio_overlay".to_string();
-                                error = Some("3D pick blocked by UI overlay".to_string());
-                            }
-                            View3dGpuPickOutcome::Hit {
-                                instance_name,
-                                source_key,
-                                ..
-                            } => {
-                                let sel = Selection {
-                                    project_id: runtime.session.project.revision.project_id.clone(),
-                                    revision_seq: runtime.session.project.revision.seq,
-                                    session_id: runtime.session.live.session_id,
-                                    frame_seq: runtime.session.live.frame_seq,
-                                    source_key: source_key.clone(),
-                                    instance_path: vec![instance_name.clone()],
-                                    is_readonly: false,
-                                    readonly_reason: None,
-                                };
-                                runtime.session.inspector =
-                                    Some(runtime.session.build_inspector(&sel));
-                                runtime.session.selection = Some(sel);
-                                runtime.last_selected_key = source_key;
-                                v3d.set_highlighted_instance(Some(&instance_name))?;
-                                runtime.sync_surfaces();
-                                receiver = "studio_overlay".to_string();
-                            }
-                            View3dGpuPickOutcome::SkyOrEmpty
-                            | View3dGpuPickOutcome::OutOfBounds => {
-                                runtime.session.selection = None;
-                                runtime.session.inspector = None;
-                                v3d.set_highlighted_instance(None)?;
-                                runtime.sync_surfaces();
-                                receiver = "viewport3d".to_string();
-                            }
-                            View3dGpuPickOutcome::FrameRevisionMismatch { expected, got } => {
-                                error = Some(format!(
-                                    "frame revision mismatch (expected {expected}, got {got})"
-                                ));
-                            }
-                        }
+                        )?;
+                        let (_, r, e) = apply_view3d_pick_outcome(runtime, v3d, outcome)?;
+                        receiver = r;
+                        error = e;
                     }
                 } else {
                     error = Some("no active 3D viewport".to_string());
@@ -1103,7 +1203,9 @@ pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
         right_dragging: false,
         middle_dragging: false,
         modifiers: keyboard::Modifiers::default(),
-        pending_events: Vec::new(),
+        active_left_target: None,
+        pending_product_events: Vec::new(),
+        pending_studio_events: Vec::new(),
     };
     let event_loop = EventLoop::new().map_err(|e| StudioError::EventLoop(e.to_string()))?;
     event_loop
@@ -1185,7 +1287,9 @@ struct WindowedStudioApp {
     right_dragging: bool,
     middle_dragging: bool,
     modifiers: keyboard::Modifiers,
-    pending_events: Vec<Event>,
+    active_left_target: Option<ActivePointerTarget>,
+    pending_product_events: Vec<Event>,
+    pending_studio_events: Vec<Event>,
 }
 
 impl ApplicationHandler for WindowedStudioApp {
@@ -1270,18 +1374,73 @@ impl ApplicationHandler for WindowedStudioApp {
                     }
                 }
             }
+            WindowEvent::Focused(false) => {
+                self.right_dragging = false;
+                self.middle_dragging = false;
+                self.active_left_target = None;
+            }
             WindowEvent::MouseInput { state, button, .. } => match button {
-                MouseButton::Left => {
-                    let ev = match state {
-                        ElementState::Pressed => {
-                            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                MouseButton::Left => match state {
+                    ElementState::Pressed => {
+                        let scale = self
+                            .window
+                            .as_ref()
+                            .map(|w| w.scale_factor() as f32)
+                            .unwrap_or(1.0);
+                        let logical_pt = [self.cursor[0] / scale, self.cursor[1] / scale];
+                        let target = if let (Some(comp), Some(shell)) =
+                            (self.compositor.as_mut(), self.shell.as_mut())
+                        {
+                            if let Some(rt) = shell.runtime.as_mut() {
+                                match comp.route_window_left_click(
+                                    rt,
+                                    logical_pt,
+                                    self.modifiers.alt(),
+                                ) {
+                                    Ok(WindowClickOutcome::ProductSurface) => {
+                                        ActivePointerTarget::ProductSurface
+                                    }
+                                    Ok(WindowClickOutcome::StudioOverlay) => {
+                                        ActivePointerTarget::StudioOverlay
+                                    }
+                                    Ok(
+                                        WindowClickOutcome::Picked3d { .. }
+                                        | WindowClickOutcome::Picked2d { .. }
+                                        | WindowClickOutcome::PickedUi { .. },
+                                    ) => ActivePointerTarget::ViewportPick,
+                                    Err(_) => ActivePointerTarget::StudioOverlay,
+                                }
+                            } else {
+                                ActivePointerTarget::StudioOverlay
+                            }
+                        } else {
+                            ActivePointerTarget::StudioOverlay
+                        };
+                        self.active_left_target = Some(target);
+                        let ev = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+                        match target {
+                            ActivePointerTarget::ProductSurface => {
+                                self.pending_product_events.push(ev);
+                            }
+                            ActivePointerTarget::StudioOverlay => {
+                                self.pending_studio_events.push(ev);
+                            }
+                            ActivePointerTarget::ViewportPick => {}
                         }
-                        ElementState::Released => {
-                            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                    }
+                    ElementState::Released => {
+                        let ev = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+                        match self.active_left_target.take() {
+                            Some(ActivePointerTarget::ProductSurface) => {
+                                self.pending_product_events.push(ev);
+                            }
+                            Some(ActivePointerTarget::StudioOverlay) => {
+                                self.pending_studio_events.push(ev);
+                            }
+                            Some(ActivePointerTarget::ViewportPick) | None => {}
                         }
-                    };
-                    self.pending_events.push(ev);
-                }
+                    }
+                },
                 MouseButton::Right => {
                     self.right_dragging = state == ElementState::Pressed;
                 }
@@ -1309,19 +1468,40 @@ impl ApplicationHandler for WindowedStudioApp {
                 m.set(keyboard::Modifiers::ALT, state.alt_key());
                 m.set(keyboard::Modifiers::LOGO, state.super_key());
                 self.modifiers = m;
-                self.pending_events
-                    .push(Event::Keyboard(keyboard::Event::ModifiersChanged(m)));
+                let ev = Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+                if self
+                    .shell
+                    .as_ref()
+                    .and_then(|s| s.runtime.as_ref())
+                    .is_some_and(|rt| !rt.overlay_drawn())
+                {
+                    self.pending_product_events.push(ev);
+                } else {
+                    self.pending_studio_events.push(ev);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if let Some(kb_ev) = winit_key_to_iced(&event, self.modifiers, pressed) {
-                    self.pending_events.push(Event::Keyboard(kb_ev));
+                    if self
+                        .shell
+                        .as_ref()
+                        .and_then(|s| s.runtime.as_ref())
+                        .is_some_and(|rt| !rt.overlay_drawn())
+                    {
+                        self.pending_product_events.push(Event::Keyboard(kb_ev));
+                    } else {
+                        self.pending_studio_events.push(Event::Keyboard(kb_ev));
+                    }
                 }
                 if pressed {
                     if let Some(shell) = self.shell.as_mut() {
                         if let Some(rt) = shell.runtime.as_mut() {
                             if rt.session.dispatcher.mode == InteractionMode::Play {
                                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                                    self.active_left_target = None;
+                                    self.right_dragging = false;
+                                    self.middle_dragging = false;
                                     rt.session.set_mode(InteractionMode::Create);
                                     rt.sync_surfaces();
                                 } else if let Key::Character(ref ch) = event.logical_key {
@@ -1373,15 +1553,20 @@ impl ApplicationHandler for WindowedStudioApp {
                     self.cursor[0] / scale,
                     self.cursor[1] / scale,
                 ));
-                let events = std::mem::take(&mut self.pending_events);
+                let prod_events = std::mem::take(&mut self.pending_product_events);
+                let stud_events = std::mem::take(&mut self.pending_studio_events);
                 if let Some(rt) = shell.runtime.as_mut() {
                     if rt.overlay_drawn() {
-                        comp.render_frame(rt, &[], &events, logical_cursor);
+                        comp.render_frame(rt, &prod_events, &stud_events, logical_cursor);
                     } else {
-                        comp.render_frame(rt, &events, &[], logical_cursor);
+                        comp.render_frame(rt, &prod_events, &[], logical_cursor);
                     }
                 } else {
-                    comp.render_launcher_frame(&mut shell.launcher_ui, &events, logical_cursor);
+                    comp.render_launcher_frame(
+                        &mut shell.launcher_ui,
+                        &stud_events,
+                        logical_cursor,
+                    );
                 }
                 shell.process_pending_commands(comp);
                 let _ = target.present_frame(&comp.gpu, |view| {

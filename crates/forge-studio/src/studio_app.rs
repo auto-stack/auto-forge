@@ -3,7 +3,7 @@
 use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
-use crate::canvas2d::{fit_2d_viewport, Canvas2dProgram};
+use crate::canvas2d::{fit_2d_viewport, pick_shape_at_logical, Canvas2dProgram};
 use crate::export_modal::ExportModalState;
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
@@ -1312,6 +1312,93 @@ impl StudioRuntime {
         })
     }
 
+    pub(crate) fn select_first_editable_fallback(&mut self) -> Option<String> {
+        let first_editable = self
+            .session
+            .project
+            .source_index
+            .entries
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.kind,
+                    SourceEntryKind::ModelField { .. } | SourceEntryKind::ViewElement { .. }
+                )
+            })
+            .map(|e| e.key.clone())?;
+        let decl = if first_editable.decl.is_empty() {
+            "App".to_string()
+        } else {
+            first_editable.decl.clone()
+        };
+        let sel = forge_runtime::Selection {
+            project_id: self.session.project.revision.project_id.clone(),
+            revision_seq: self.session.project.revision.seq,
+            session_id: self.session.live.session_id,
+            frame_seq: 0,
+            instance_path: vec![decl],
+            source_key: Some(first_editable),
+            is_readonly: false,
+            readonly_reason: None,
+        };
+        self.session.inspector = Some(self.session.build_inspector(&sel));
+        self.session.selection = Some(sel);
+        self.last_selected_key = self
+            .session
+            .selection
+            .as_ref()
+            .and_then(|s| s.source_key.clone());
+        self.selected_instance_name().map(str::to_string)
+    }
+
+    pub(crate) fn pick_2d_canvas_at(&mut self, logical_pt: [f32; 2]) -> Option<String> {
+        let hit_name = pick_shape_at_logical(
+            &self.product_ui.scene_shapes,
+            &self.session.viewport,
+            logical_pt,
+        )
+        .map(|s| s.instance_name.clone());
+
+        let Some(instance_name) = hit_name else {
+            self.session.selection = None;
+            self.session.inspector = None;
+            self.last_selected_key = None;
+            self.sync_surfaces();
+            return None;
+        };
+
+        let _ = self.session.click_at(logical_pt, false);
+        let matched = self.selected_instance_name() == Some(instance_name.as_str());
+        if !matched {
+            let source_key = self
+                .session
+                .project
+                .source_index
+                .entries
+                .iter()
+                .find(|e| {
+                    e.key.instance_path.last().map(String::as_str) == Some(instance_name.as_str())
+                        || e.key.decl == instance_name
+                })
+                .map(|e| e.key.clone());
+            let sel = forge_runtime::Selection {
+                project_id: self.session.project.revision.project_id.clone(),
+                revision_seq: self.session.project.revision.seq,
+                session_id: self.session.live.session_id,
+                frame_seq: self.session.live.frame_seq,
+                instance_path: vec![instance_name.clone()],
+                source_key: source_key.clone(),
+                is_readonly: false,
+                readonly_reason: None,
+            };
+            self.session.inspector = Some(self.session.build_inspector(&sel));
+            self.session.selection = Some(sel);
+            self.last_selected_key = source_key;
+        }
+        self.sync_surfaces();
+        Some(instance_name)
+    }
+
     /// True whenever Studio creation controls should be composited over the product.
     pub fn overlay_drawn(&self) -> bool {
         self.session.dispatcher.mode != InteractionMode::Play
@@ -1413,9 +1500,13 @@ impl StudioRuntime {
                 }
             }
             StudioOverlayMsg::ExportAc => {
+                self.export_modal.backend = OutputBackend::Ac;
+                self.export_modal.open = true;
                 self.overlay_ui.export_status = "Export AC ready via Studio".into();
             }
             StudioOverlayMsg::ExportA2r => {
+                self.export_modal.backend = OutputBackend::A2r;
+                self.export_modal.open = true;
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
