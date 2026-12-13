@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-020
-status: drafting
+status: done
 feature_name: AutoForge Windowed Pointer Routing · 真窗口指针分流、视口点选与工具栏收口
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-017, auto-forge/PLAN-019]
 supersedes_spec_components: []
@@ -74,20 +74,21 @@ Windows `x86_64`、`winit` 0.30、`iced` 0.14、`forge-studio`、`forge-runtime`
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核对 `WindowedStudioApp` 左键与逻辑坐标映射契约并冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan020_window_routing.rs` 骨架。[AC-01]
-- [ ] T-03 / work（T-02）实现 `StudioCompositor::route_window_left_click`、`WindowedStudioApp` 单接收者分流与 `ExportAc/A2r` 收口。[AC-02]
-- [ ] T-04 / work（T-03）打通 `plan020_window_routing` 全部 4 项测试。[AC-02]
-- [ ] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings` 与 `forge-studio` 全回归。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查遮挡、Alt+Click 与失焦释放语义。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引/路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核对 `WindowedStudioApp` 左键与逻辑坐标映射契约并冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan020_window_routing.rs` 骨架。[AC-01]
+- [x] T-03 / work（T-02）实现 `StudioCompositor::route_window_left_click`、`WindowedStudioApp` 单接收者分流与 `ExportAc/A2r` 收口。[AC-02]
+- [x] T-04 / work（T-03）打通 `plan020_window_routing` 全部 4 项测试。[AC-02]
+- [x] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings` 与 `forge-studio` 全回归。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查遮挡、Alt+Click 与失焦释放语义。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引/路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-020/auto-forge`，分支 `codex/plan-forge-020-dev`，记录目录 `D:/autostack/plan-artifacts/plan-020/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-020 r1 · outcome: pass（规划静态检查）。
+2026-12-13 · stage: review · PLAN-020 r1 · outcome: pass（`fmt --check`、`clippy -D warnings`、`forge-studio` `26/26` 全绿，`plan020_window_routing` `4/4` 通过，遮挡隔离/Alt+Click 拾取/失焦复位/Export 收口验证闭环，沉淀 `docs/specs/windowed-pointer-routing.md` 并归档合入 `main`）。
 
 ## 10. 待澄清事项
 

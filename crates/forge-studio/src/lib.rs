@@ -19,6 +19,7 @@ pub mod workbench;
 pub use cli::StudioCliArgs;
 pub use compositor::{
     run_headless_smoke, run_windowed_studio, StudioCompositor, StudioError, StudioShell,
+    WindowClickOutcome,
 };
 pub use launcher::{create_prototype_from_launcher, LauncherSurfaceUi, StarterTemplateAgent};
 pub use script::{ActionTrace, SmokeReport, StudioScriptAction};

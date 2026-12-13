@@ -50,3 +50,7 @@ path = "tests/plan018_workbench_ui.rs"
 [[test]]
 name = "plan019_export_ui"
 path = "tests/plan019_export_ui.rs"
+
+[[test]]
+name = "plan020_window_routing"
+path = "tests/plan020_window_routing.rs"
