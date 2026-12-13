@@ -64,6 +64,13 @@ pub enum StudioScriptAction {
     },
     /// Host command / `Escape` key used to exit `Play` mode back into `Create`.
     HostEscape,
+    /// Type text into a Launcher/Studio text input by widget id (or active field fallback).
+    TypeInput { id: String, text: String },
+    /// Click an interactive Launcher button by widget id
+    /// (`kind-app`, `kind-game2d`, `kind-game3d`, `launcher-create`, `launcher-settings-toggle`, `settings-save`, `recent-0`, ...).
+    ClickLauncherButton { id: String },
+    /// Return from active project workspace back to Launcher (`Home`).
+    ReturnHome,
     /// Capture the composited GPU frame to a PNG file immediately after rendering.
     CapturePng { path: PathBuf },
 }

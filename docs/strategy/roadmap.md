@@ -56,7 +56,7 @@
 >
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
-> | **PLAN-015** · Desktop Launcher & Prompt-to-Prototype UI | `PLAN-010`、`PLAN-011` | 无 `--project` 双击直入桌面 Launcher、App / 2D / 3D Prompt 新建页、最近工程列表与本地模型/凭证设置隔离面板 |
+> | **PLAN-015** · Desktop Launcher & Prompt-to-Prototype UI | `PLAN-010`、`PLAN-011` | **已完成并合入 `main`**（`78/78` 全绿，`auto-forge.exe` 无参启动 Launcher、App/2D/3D Prompt 新建、最近工程异构切换释放、`winit` 键盘转发与隔离本地设置，见 [015](../plans/archive/015-desktop-launcher-and-prompt-to-prototype-ui.md)） |
 > | **PLAN-016** · Interactive AI Bar, Editable Inspector & Scope Dialogs | `PLAN-015`、`PLAN-013` | `winit` 键盘文本路由、底部 AI 对话预览流、可编辑属性 Inspector、`Ctrl+Z`/`Ctrl+Y`、`ScopeCoordinator` 三级确认弹窗与 `CreationSlot` 引导 |
 > | **PLAN-017** · Live 2D Canvas & Interactive 3D Viewport | `PLAN-015`、`PLAN-011` | `Scene2D` 真实着色 2D 画布绘制/选中框与 WASD 控制；3D 右键旋转/中键平移/滚轮缩放相机、选中高亮及同帧拾取保持同步 |
 > | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | 可折叠左侧工程文件树与跨文件重命名预览（`plan_cross_file_rename`）、PNG/Mesh/Audio 资产工作台导入与热替换 UI |

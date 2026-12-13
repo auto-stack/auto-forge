@@ -1,4 +1,4 @@
-//! CLI parsing and strict project path validation for `auto-forge.exe`.
+//! CLI parsing and validation for `auto-forge.exe`.
 
 use std::path::PathBuf;
 use thiserror::Error;
@@ -13,14 +13,12 @@ pub enum CliError {
 
     #[error("unknown CLI flag `{0}`")]
     UnknownFlag(String),
-
-    #[error("missing `--project <dir>` argument")]
-    MissingProject,
 }
 
 #[derive(Clone, Debug)]
 pub struct StudioCliArgs {
-    pub project: PathBuf,
+    pub project: Option<PathBuf>,
+    pub home: Option<PathBuf>,
     pub smoke_frames: Option<u64>,
     pub smoke_out: Option<PathBuf>,
     pub report: Option<PathBuf>,
@@ -39,6 +37,7 @@ impl StudioCliArgs {
         let _exe = iter.next();
 
         let mut project: Option<PathBuf> = None;
+        let mut home: Option<PathBuf> = None;
         let mut smoke_frames: Option<u64> = None;
         let mut smoke_out: Option<PathBuf> = None;
         let mut report: Option<PathBuf> = None;
@@ -51,6 +50,10 @@ impl StudioCliArgs {
                 "--project" => {
                     let val = iter.next().ok_or(CliError::MissingValue("--project"))?;
                     project = Some(PathBuf::from(val));
+                }
+                "--home" => {
+                    let val = iter.next().ok_or(CliError::MissingValue("--home"))?;
+                    home = Some(PathBuf::from(val));
                 }
                 "--smoke-frames" => {
                     let val = iter
@@ -98,14 +101,9 @@ impl StudioCliArgs {
             }
         }
 
-        let project = match project {
-            Some(p) => p,
-            None if smoke_frames.is_some() => return Err(CliError::MissingProject),
-            None => std::env::current_dir().map_err(|_| CliError::MissingProject)?,
-        };
-
         Ok(Self {
             project,
+            home,
             smoke_frames,
             smoke_out,
             report,

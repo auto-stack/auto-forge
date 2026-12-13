@@ -1,17 +1,24 @@
 //! AutoForge Desktop Studio shell (`auto-forge.exe`).
 //!
-//! Hosts [`StudioRuntime`] and [`StudioCompositor`] over a single shared
-//! `agp::renderer::GpuDevice`, rendering both the created product viewport and
-//! the Studio creation overlay into offscreen GPU targets composited with
-//! `PortalQuadPipeline`, either headlessly (`--smoke-frames`) or in a live
-//! `winit` desktop window (`WindowTarget` + `FullScreenBlit`).
+//! Hosts [`StudioShell`], [`StudioRuntime`], [`LauncherSurfaceUi`], and
+//! [`StudioCompositor`] over a single shared `agp::renderer::GpuDevice`,
+//! rendering both the zero-argument Launcher and active project workspaces into
+//! offscreen GPU targets composited with `PortalQuadPipeline`.
 
 pub mod cli;
 pub mod compositor;
+pub mod launcher;
 pub mod script;
+pub mod settings;
 pub mod studio_app;
 
 pub use cli::StudioCliArgs;
-pub use compositor::{run_headless_smoke, run_windowed_studio, StudioCompositor, StudioError};
+pub use compositor::{
+    run_headless_smoke, run_windowed_studio, StudioCompositor, StudioError, StudioShell,
+};
+pub use launcher::{create_prototype_from_launcher, LauncherSurfaceUi, StarterTemplateAgent};
 pub use script::{ActionTrace, SmokeReport, StudioScriptAction};
+pub use settings::{
+    load_settings, recent_store_path, resolve_studio_home, save_settings, LauncherSettings,
+};
 pub use studio_app::{StudioModeLabel, StudioRuntime};

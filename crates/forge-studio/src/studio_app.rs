@@ -198,6 +198,7 @@ pub enum StudioOverlayMsg {
     ExportA2r,
     ConfirmReset,
     CancelReset,
+    ReturnHome,
 }
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
@@ -208,6 +209,7 @@ pub struct StudioOverlayUi {
     pub inspector_properties: Vec<(String, String)>,
     pub export_status: String,
     pub needs_reset_confirm: bool,
+    pub return_home_requested: bool,
     pub pending_msg: Option<StudioOverlayMsg>,
 }
 
@@ -219,14 +221,16 @@ impl Default for StudioOverlayUi {
             inspector_properties: Vec::new(),
             export_status: String::new(),
             needs_reset_confirm: false,
+            return_home_requested: false,
             pending_msg: None,
         }
     }
 }
 
 impl StudioOverlayUi {
-    pub fn overlay_widget_ids() -> [&'static str; 7] {
+    pub fn overlay_widget_ids() -> [&'static str; 8] {
         [
+            "return-home",
             "mode-create",
             "mode-edit",
             "mode-play",
@@ -264,6 +268,8 @@ impl SurfaceUi for StudioOverlayUi {
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
         let top_bar = container(
             row![
+                container(button(text("Home")).on_press(StudioOverlayMsg::ReturnHome))
+                    .id(Id::from("return-home")),
                 container(
                     button(text(format!(
                         "Create{}",
@@ -479,6 +485,9 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::CancelReset => {
                 self.session.cancel_incompatible_reset();
+            }
+            StudioOverlayMsg::ReturnHome => {
+                self.overlay_ui.return_home_requested = true;
             }
         }
         self.sync_surfaces();
@@ -731,8 +740,11 @@ impl StudioRuntime {
                     receiver = "host_command".to_string();
                 }
             }
-            StudioScriptAction::CapturePng { .. } => {
-                kind_name = "capture_png".to_string();
+            StudioScriptAction::CapturePng { .. }
+            | StudioScriptAction::TypeInput { .. }
+            | StudioScriptAction::ClickLauncherButton { .. }
+            | StudioScriptAction::ReturnHome => {
+                kind_name = "host_shell_action".to_string();
                 receiver = "compositor".to_string();
             }
         }
@@ -766,6 +778,7 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "export-a2r" => Some(StudioOverlayMsg::ExportA2r),
         "confirm-reset" => Some(StudioOverlayMsg::ConfirmReset),
         "cancel-reset" => Some(StudioOverlayMsg::CancelReset),
+        "return-home" => Some(StudioOverlayMsg::ReturnHome),
         _ => None,
     }
 }
