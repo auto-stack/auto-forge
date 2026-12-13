@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-011
-status: drafting
+status: completed
 feature_name: AutoForge Native view-3d · 原生 3D 场景解析、GPU 实时渲染与同帧拾取
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-010]
 supersedes_spec_components: [docs/specs/age-3d-interactive-creation.md]
@@ -77,20 +77,20 @@ Windows `x86_64`、`ace-core` (`age_package` / `view-3d`)、`autographics-auto-d
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `autographics-auto-driver::lighting_env_scene` AV 准备与挂载签名，记入 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）设计双灯塔海岛原生 `view-3d` 示例 `.at` 源并建立 `tests/plan011_view3d_gpu.rs`。[AC-01]
-- [ ] T-03 / work（T-02）在 `language.rs` 实现 `ProjectProfileKind::View3d` 解析与实例/光源 `SourceKey` 提取。[AC-02]
-- [ ] T-04 / work（T-03）实现 `view3d_gpu.rs` 真实 GPU 渲染、截图与同帧 `raycast` 同步，打通 `V-VIEW3D-*` 4 用例。[AC-02]
-- [ ] T-05 / work（T-04）接入 `forge-studio` 并在 `auto-forge.exe --smoke-frames` 中验证 3D 视口，复跑 `fmt`/`clippy`/全量测试。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立复核真 GPU PNG 差异、单实例隔离与关闭回收。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀与更新 Spec、归档计划并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试并执行 `wt-guard.ps1` 清理工作树。[AC-05]
+- [x] T-01 / work（前置）核 `autographics-auto-driver::lighting_env_scene` AV 准备与挂载签名，记入 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）设计双灯塔海岛原生 `view-3d` 示例 `.at` 源并建立 `tests/plan011_view3d_gpu.rs`。[AC-01]
+- [x] T-03 / work（T-02）在 `language.rs` 实现 `ProjectProfileKind::View3d` 解析与实例/光源 `SourceKey` 提取。[AC-02]
+- [x] T-04 / work（T-03）实现 `view3d_gpu.rs` 真实 GPU 渲染、截图与同帧 `raycast` 同步，打通 `V-VIEW3D-*` 4 用例。[AC-02]
+- [x] T-05 / work（T-04）接入 `forge-studio` 并在 `auto-forge.exe --smoke-frames` 中验证 3D 视口，复跑 `fmt`/`clippy`/全量测试。[AC-03]
+- [x] T-06 / review（T-05 停写）独立复核真 GPU PNG 差异、单实例隔离与关闭回收。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀与更新 Spec、归档计划并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试并执行 `wt-guard.ps1` 清理工作树。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-011/auto-forge`，分支 `codex/plan-forge-011-dev`，记录目录 `D:/autostack/plan-artifacts/plan-011/auto-forge/`。
 
 ## 9. 复审记录
 
-2026-12-13 · stage: new · PLAN-011 r1 · outcome: pass（规划静态检查，未执行产品验证）。基线已核 `auto-ui` `lighting_env_scene.rs` 与 `plan170`。next: work，PLAN-010 合入后按 T-01 启动。
+2026-12-13 · stage: closeout · PLAN-011 r1 · outcome: pass。`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings`、`plan011_view3d_gpu`（`4/4`）、`plan010_studio`（`5/5`）与全工作区 `62/62` 全部通过；已解决 §10 待澄清项，沉淀 [native-view3d-gpu-viewport.md](../../specs/native-view3d-gpu-viewport.md) 并更新 [age-3d-interactive-creation.md](../../specs/age-3d-interactive-creation.md)。
 
 ## 10. 待澄清事项
 

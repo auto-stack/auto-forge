@@ -81,14 +81,16 @@ impl SourceIndex {
     ) -> Result<Self, ProjectError> {
         let mut index = SourceIndex::default();
         let is_multi_or_package = files.values().any(|s| {
-            s.contains("view-2d") || s.lines().any(|l| l.trim_start().starts_with("use "))
+            s.contains("view-2d")
+                || s.contains("view-3d")
+                || s.lines().any(|l| l.trim_start().starts_with("use "))
         });
 
         if is_multi_or_package {
             let mut module_to_rel: BTreeMap<String, String> = BTreeMap::new();
             let mut inputs = Vec::new();
             for (rel_path, src) in files {
-                if !rel_path.ends_with(".at") {
+                if !rel_path.ends_with(".at") || rel_path == "pac.at" {
                     continue;
                 }
                 let mod_id = module_name_from_rel_path(rel_path);
@@ -109,7 +111,19 @@ impl SourceIndex {
                     .map(|m| m.id.clone())
                     .unwrap_or_else(|| "main".into())
             };
-            let caps = [PACKAGES_CAPABILITY.to_string()];
+            let has_view3d = files.values().any(|s| s.contains("view-3d"));
+            let mut caps = vec![PACKAGES_CAPABILITY.to_string()];
+            if has_view3d {
+                caps.extend([
+                    "age3d.resource".to_string(),
+                    "age3d.scene-asset.v1".to_string(),
+                    "age3d.opaque-pbr.v1".to_string(),
+                    "age3d.procedural-instancing.v1".to_string(),
+                    "age3d.lighting-env.v1".to_string(),
+                    "age3d.interaction-camera.v1".to_string(),
+                    "age3d.materials-postfx.v1".to_string(),
+                ]);
+            }
             let compiled = compile_age_package(
                 &inputs,
                 &format!("app::{entry_module}"),

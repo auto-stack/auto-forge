@@ -1,3 +1,4 @@
+use ace_av::age_package::{observe_lighting_env, ExecLimits, ObservedLightingEnvScene};
 use ace_core::source::age_component::{
     compile_component_event_program, project_component_candidates, ComponentViewItem,
 };
@@ -26,6 +27,7 @@ pub struct SourceDiagnostic {
 pub enum ProjectProfileKind {
     UiWidget,
     Scene2D,
+    View3d,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +65,13 @@ pub enum VerifiedKind {
         node_name: String,
         shapes: Vec<VerifiedSceneShape>,
     },
+    View3d {
+        modules: Vec<(String, String)>,
+        entry_module: String,
+        compilation: Box<AgePackageCompilation>,
+        node_name: String,
+        observed: Box<ObservedLightingEnvScene>,
+    },
 }
 
 pub struct VerifiedProject {
@@ -88,10 +97,11 @@ impl LanguagePort {
             }]);
         }
 
-        // Determine if this is a 2D/3D AGE package (contains `view-2d` / `node Main`)
+        // Determine if this is a 3D AGE package (`view-3d`), 2D AGE package (`view-2d`),
         // or a single/entry UI widget (`widget App`).
-        let is_scene_2d = files.values().any(|s| s.contains("view-2d"));
-        if is_scene_2d {
+        if files.values().any(|s| s.contains("view-3d")) {
+            Self::verify_view3d(files)
+        } else if files.values().any(|s| s.contains("view-2d")) {
             Self::verify_scene_2d(files)
         } else {
             Self::verify_ui_widget(files)
@@ -190,7 +200,7 @@ impl LanguagePort {
         let mut modules: Vec<(String, String)> = Vec::new();
         let mut module_to_rel: BTreeMap<String, String> = BTreeMap::new();
         for (rel_path, src) in files {
-            if !rel_path.ends_with(".at") {
+            if !rel_path.ends_with(".at") || rel_path == "pac.at" {
                 continue;
             }
             let mod_id = module_name_from_rel_path(rel_path);
@@ -276,6 +286,143 @@ impl LanguagePort {
                 compilation: Box::new(compiled),
                 node_name,
                 shapes,
+            },
+        })
+    }
+
+    fn verify_view3d(
+        files: &BTreeMap<String, String>,
+    ) -> Result<VerifiedProject, Vec<SourceDiagnostic>> {
+        let mut modules: Vec<(String, String)> = Vec::new();
+        let mut module_to_rel: BTreeMap<String, String> = BTreeMap::new();
+        for (rel_path, src) in files {
+            if !rel_path.ends_with(".at") || rel_path == "pac.at" {
+                continue;
+            }
+            let mod_id = module_name_from_rel_path(rel_path);
+            module_to_rel.insert(mod_id.clone(), rel_path.clone());
+            modules.push((mod_id, src.clone()));
+        }
+        let entry_module = if module_to_rel.contains_key("main") {
+            "main".to_string()
+        } else if module_to_rel.contains_key("app") {
+            "app".to_string()
+        } else {
+            modules
+                .first()
+                .map(|(m, _)| m.clone())
+                .unwrap_or_else(|| "main".into())
+        };
+
+        let inputs: Vec<PackageModuleInput> = modules
+            .iter()
+            .map(|(id, src)| PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: id.clone(),
+                source: src.clone(),
+                provider: None,
+            })
+            .collect();
+        let caps = [
+            PACKAGES_CAPABILITY.to_string(),
+            "age3d.resource".to_string(),
+            "age3d.scene-asset.v1".to_string(),
+            "age3d.opaque-pbr.v1".to_string(),
+            "age3d.procedural-instancing.v1".to_string(),
+            "age3d.lighting-env.v1".to_string(),
+            "age3d.interaction-camera.v1".to_string(),
+            "age3d.materials-postfx.v1".to_string(),
+        ];
+        let compiled = compile_age_package(
+            &inputs,
+            &format!("app::{entry_module}"),
+            LegacyWidgetAlias::Accept,
+            &caps,
+        )
+        .map_err(|diags| {
+            diags
+                .into_iter()
+                .map(|d| {
+                    let rel = module_to_rel
+                        .get(&entry_module)
+                        .cloned()
+                        .unwrap_or_default();
+                    SourceDiagnostic {
+                        rel_path: rel,
+                        stage: d.stage.as_str().to_string(),
+                        code: d.code,
+                        start: d.span.start,
+                        end: d.span.end,
+                        message: d.message,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })?;
+
+        let comp_idx = compiled
+            .description
+            .components
+            .iter()
+            .position(|c| c.module == format!("app::{entry_module}"))
+            .or(if compiled.description.components.is_empty() {
+                None
+            } else {
+                Some(0)
+            })
+            .ok_or_else(|| {
+                vec![SourceDiagnostic {
+                    rel_path: module_to_rel
+                        .get(&entry_module)
+                        .cloned()
+                        .unwrap_or_default(),
+                    stage: "bind".into(),
+                    code: "forge.no-view3d-component".into(),
+                    start: 0,
+                    end: 0,
+                    message: "no 3D scene component found".into(),
+                }]
+            })?;
+
+        let node_name = compiled.description.components[comp_idx].name.clone();
+        let input_hash = compiled.input_hash.clone();
+        let observed = observe_lighting_env(&compiled, comp_idx, 0, None, &ExecLimits::default())
+            .map_err(|msg| {
+                vec![SourceDiagnostic {
+                    rel_path: module_to_rel
+                        .get(&entry_module)
+                        .cloned()
+                        .unwrap_or_default(),
+                    stage: "observe".into(),
+                    code: "forge.view3d-observe-failed".into(),
+                    start: 0,
+                    end: 0,
+                    message: msg,
+                }]
+            })?
+            .ok_or_else(|| {
+                vec![SourceDiagnostic {
+                    rel_path: module_to_rel
+                        .get(&entry_module)
+                        .cloned()
+                        .unwrap_or_default(),
+                    stage: "observe".into(),
+                    code: "forge.view3d-empty".into(),
+                    start: 0,
+                    end: 0,
+                    message: "view-3d scene produced no lighting/procedural content".into(),
+                }]
+            })?;
+
+        Ok(VerifiedProject {
+            profile: ProjectProfileKind::View3d,
+            input_hash,
+            kind: VerifiedKind::View3d {
+                modules,
+                entry_module,
+                compilation: Box::new(compiled),
+                node_name,
+                observed: Box::new(observed),
             },
         })
     }

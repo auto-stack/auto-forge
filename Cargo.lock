@@ -2508,6 +2508,7 @@ dependencies = [
  "autographics-auto-driver",
  "forge-project",
  "glam 0.34.3",
+ "image",
  "serde",
  "serde_json",
  "sha2",

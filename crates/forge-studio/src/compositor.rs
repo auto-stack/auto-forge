@@ -10,6 +10,8 @@ use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::error::RendererError;
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
 use forge_app::{ForgeAppError, InteractionMode};
+use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuSession};
+use forge_runtime::ProjectProfileKind;
 use iced_wgpu::core::{mouse, Event, Size};
 use iced_wgpu::wgpu;
 use std::collections::HashSet;
@@ -40,15 +42,20 @@ pub enum StudioError {
 
     #[error("desktop window event loop error: {0}")]
     EventLoop(String),
+
+    #[error("view3d GPU error: {0}")]
+    View3d(#[from] View3dGpuError),
 }
 
 /// Real `wgpu` offscreen compositor used both headless (`--smoke-frames`) and by the live window.
 pub struct StudioCompositor {
-    pub gpu: GpuDevice,
+    pub gpu: Arc<GpuDevice>,
     pub product_surface: IcedSurface,
     pub studio_surface: IcedSurface,
     pub composite_target: OffscreenTarget,
     pub portal_quad: PortalQuadPipeline,
+    pub view3d: Option<View3dGpuSession>,
+    pub view3d_revision: u64,
     pub width: u32,
     pub height: u32,
     pub frames_rendered: u64,
@@ -56,7 +63,7 @@ pub struct StudioCompositor {
 
 impl StudioCompositor {
     pub fn new(width: u32, height: u32, scale: f32) -> Result<Self, StudioError> {
-        let gpu = GpuDevice::new()?;
+        let gpu = Arc::new(GpuDevice::new()?);
         let logical = Size::new(width as f32 / scale, height as f32 / scale);
         let product_surface = IcedSurface::new(&gpu, logical, scale)?;
         let studio_surface = IcedSurface::new(&gpu, logical, scale)?;
@@ -68,10 +75,44 @@ impl StudioCompositor {
             studio_surface,
             composite_target,
             portal_quad,
+            view3d: None,
+            view3d_revision: 0,
             width,
             height,
             frames_rendered: 0,
         })
+    }
+
+    pub fn sync_view3d(&mut self, runtime: &StudioRuntime) -> Result<(), StudioError> {
+        if runtime.session.live.profile != ProjectProfileKind::View3d {
+            return Ok(());
+        }
+        let rev = runtime.session.project.revision.seq;
+        match self.view3d.as_mut() {
+            None => {
+                let v3d = View3dGpuSession::open_project_with_gpu(
+                    Arc::clone(&self.gpu),
+                    &runtime.session.project.source_files,
+                    Some(&runtime.session.project.source_index),
+                    rev,
+                    self.width,
+                    self.height,
+                    None,
+                )?;
+                self.view3d = Some(v3d);
+                self.view3d_revision = rev;
+            }
+            Some(v3d) if rev != self.view3d_revision => {
+                v3d.reload_project(
+                    &runtime.session.project.source_files,
+                    Some(&runtime.session.project.source_index),
+                    rev,
+                )?;
+                self.view3d_revision = rev;
+            }
+            Some(_) => {}
+        }
+        Ok(())
     }
 
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<(), StudioError> {
@@ -82,6 +123,9 @@ impl StudioCompositor {
         self.product_surface.resize(&self.gpu, logical)?;
         self.studio_surface.resize(&self.gpu, logical)?;
         self.composite_target.resize(&self.gpu, width, height)?;
+        if let Some(v3d) = self.view3d.as_mut() {
+            v3d.resize(width, height)?;
+        }
         self.width = width;
         self.height = height;
         Ok(())
@@ -95,9 +139,17 @@ impl StudioCompositor {
         studio_events: &[Event],
         cursor: mouse::Cursor,
     ) {
-        let _ = self
-            .product_surface
-            .frame(&mut runtime.product_ui, product_events, cursor);
+        let _ = self.sync_view3d(runtime);
+        let has_view3d = if let Some(v3d) = self.view3d.as_mut() {
+            v3d.render_gpu_frame().is_ok()
+        } else {
+            false
+        };
+        if !has_view3d {
+            let _ = self
+                .product_surface
+                .frame(&mut runtime.product_ui, product_events, cursor);
+        }
         if runtime.overlay_drawn() {
             let _ = self
                 .studio_surface
@@ -128,11 +180,20 @@ impl StudioCompositor {
             });
             let parent_size = [self.width as f32, self.height as f32];
             let rect = [0.0, 0.0, parent_size[0], parent_size[1]];
+            let product_view = if has_view3d {
+                self.view3d
+                    .as_ref()
+                    .expect("view3d checked")
+                    .target_view()
+                    .view()
+            } else {
+                self.product_surface.content()
+            };
             self.portal_quad.draw(
                 self.gpu.device(),
                 self.gpu.queue(),
                 &mut pass,
-                self.product_surface.content(),
+                product_view,
                 rect,
                 Some(rect),
                 parent_size,
