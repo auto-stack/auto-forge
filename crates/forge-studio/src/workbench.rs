@@ -1,11 +1,19 @@
-//! Collapsible left Project Workbench drawer (`Files & Refactor` + `Assets`)
-//! for `StudioOverlayUi`, strictly hidden in `Play` mode and excluding `.forge/`.
+//! Collapsible left Project Workbench drawer (`Files`, `Hierarchy`, `Diagnostics`,
+//! `Assets`, `Memory`) for `StudioOverlayUi`, strictly hidden in `Play` mode and
+//! excluding `.forge/` from source trees & exports.
 
 use agp::renderer::capture::sha256_hex;
+use forge_agent::SecretString;
 use forge_app::assets::{AssetImportRequest, AssetKind, AssetWorkbench};
-use forge_app::ForgeAppSession;
-use forge_project::{plan_cross_file_rename, Changeset, ForgeProject, SourceEntryKind};
-use forge_runtime::live::{AssetCompletionOutcome, AssetGenerationManager};
+use forge_app::mode::InteractionMode;
+use forge_app::{ForgeAppError, ForgeAppSession, ProjectMemoryStore};
+use forge_project::model::sha256_hex as sha256_bytes_hex;
+use forge_project::{
+    plan_cross_file_rename, Changeset, FileEdit, FileEditKind, ForgeProject, ProjectError,
+    SourceEntryKind, SourceIndex, SourceKey,
+};
+use forge_runtime::live::{AssetCompletionOutcome, AssetGenerationManager, LiveAcceptOutcome};
+use forge_runtime::{LanguagePort, ProjectProfileKind, VerifiedKind, VerifiedWidgetElement};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
@@ -13,7 +21,10 @@ use std::fs;
 pub enum WorkbenchTab {
     #[default]
     Files,
+    Hierarchy,
+    Diagnostics,
     Assets,
+    Memory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +32,33 @@ pub struct WorkbenchFileEntry {
     pub rel_path: String,
     pub symbols: Vec<String>,
     pub preview_snippet: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkbenchDiagnostic {
+    pub rel_path: String,
+    pub line: usize,
+    pub col: usize,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HierarchyNode {
+    pub label: String,
+    pub kind_tag: String,
+    pub instance_name: String,
+    pub rel_path: String,
+    pub line: usize,
+    pub source_key: Option<SourceKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkbenchMemoryEntry {
+    pub id: String,
+    pub text: String,
+    pub draft: String,
+    pub confirmed_at_seq: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +86,15 @@ pub struct WorkbenchUiState {
     pub tab: WorkbenchTab,
     pub files: Vec<WorkbenchFileEntry>,
     pub selected_file_idx: usize,
+    pub editor_rel_path: Option<String>,
+    pub editor_buffer: String,
+    pub editor_dirty: bool,
+    pub editor_focus_line: Option<usize>,
+    pub editor_status: String,
+    pub editor_error: Option<String>,
+    pub diagnostics: Vec<WorkbenchDiagnostic>,
+    pub hierarchy_nodes: Vec<HierarchyNode>,
+    pub selected_hierarchy_idx: Option<usize>,
     pub rename_module: String,
     pub rename_old: String,
     pub rename_new: String,
@@ -63,6 +110,10 @@ pub struct WorkbenchUiState {
     pub last_imported_rel: Option<String>,
     pub asset_status: String,
     pub asset_error: Option<String>,
+    pub memory_entries: Vec<WorkbenchMemoryEntry>,
+    pub memory_new_draft: String,
+    pub memory_status: String,
+    pub memory_error: Option<String>,
 }
 
 impl Default for WorkbenchUiState {
@@ -72,6 +123,15 @@ impl Default for WorkbenchUiState {
             tab: WorkbenchTab::Files,
             files: Vec::new(),
             selected_file_idx: 0,
+            editor_rel_path: None,
+            editor_buffer: String::new(),
+            editor_dirty: false,
+            editor_focus_line: None,
+            editor_status: String::new(),
+            editor_error: None,
+            diagnostics: Vec::new(),
+            hierarchy_nodes: Vec::new(),
+            selected_hierarchy_idx: None,
             rename_module: String::new(),
             rename_old: String::new(),
             rename_new: String::new(),
@@ -87,7 +147,85 @@ impl Default for WorkbenchUiState {
             last_imported_rel: None,
             asset_status: String::new(),
             asset_error: None,
+            memory_entries: Vec::new(),
+            memory_new_draft: String::new(),
+            memory_status: String::new(),
+            memory_error: None,
         }
+    }
+}
+
+pub fn byte_offset_to_line_col(source: &str, byte_offset: usize) -> (usize, usize) {
+    let clamped = byte_offset.min(source.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (idx, ch) in source.char_indices() {
+        if idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn collect_widget_hierarchy(
+    el: &VerifiedWidgetElement,
+    depth: usize,
+    entry_rel: &str,
+    project: &ForgeProject,
+    out: &mut Vec<HierarchyNode>,
+) {
+    let indent = "  ".repeat(depth);
+    let label_part = el
+        .label
+        .as_deref()
+        .or(el.onclick_msg.as_deref())
+        .or(el.bind_field.as_deref())
+        .unwrap_or(&el.tag);
+    let source_key = project
+        .source_index
+        .entries
+        .iter()
+        .find(|e| match &e.kind {
+            SourceEntryKind::ViewElement { tag, label_text } => {
+                tag == &el.tag && label_text.as_deref() == el.label.as_deref()
+            }
+            _ => false,
+        })
+        .map(|e| e.key.clone())
+        .or_else(|| {
+            project
+                .source_index
+                .entries
+                .iter()
+                .find(|e| e.span.rel_path == entry_rel)
+                .map(|e| e.key.clone())
+        });
+    let line = source_key
+        .as_ref()
+        .and_then(|k| project.source_index.get(k))
+        .and_then(|e| {
+            project
+                .source_files
+                .get(&e.span.rel_path)
+                .map(|src| byte_offset_to_line_col(src, e.span.start).0)
+        })
+        .unwrap_or(1);
+    out.push(HierarchyNode {
+        label: format!("{indent}{} ({})", label_part, el.tag),
+        kind_tag: format!("UI/{}", el.tag),
+        instance_name: label_part.to_string(),
+        rel_path: entry_rel.to_string(),
+        line,
+        source_key,
+    });
+    for child in &el.children {
+        collect_widget_hierarchy(child, depth + 1, entry_rel, project, out);
     }
 }
 
@@ -116,8 +254,29 @@ impl WorkbenchUiState {
             });
         }
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-        if !files.is_empty() && self.selected_file_idx >= files.len() {
+        if files.is_empty() {
             self.selected_file_idx = 0;
+            if !self.editor_dirty {
+                self.editor_rel_path = None;
+                self.editor_buffer.clear();
+            }
+        } else {
+            if let Some(cur_rel) = self.editor_rel_path.as_deref() {
+                if let Some(pos) = files.iter().position(|f| f.rel_path == cur_rel) {
+                    self.selected_file_idx = pos;
+                } else {
+                    self.selected_file_idx = 0;
+                }
+            } else if self.selected_file_idx >= files.len() {
+                self.selected_file_idx = 0;
+            }
+            if !self.editor_dirty {
+                let target_rel = files[self.selected_file_idx].rel_path.clone();
+                if let Some(text) = project.source_files.get(&target_rel) {
+                    self.editor_rel_path = Some(target_rel);
+                    self.editor_buffer = text.clone();
+                }
+            }
         }
         self.files = files;
 
@@ -137,6 +296,465 @@ impl WorkbenchUiState {
         }
         assets.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         self.assets = assets;
+    }
+
+    pub fn sync_runtime_panels(
+        &mut self,
+        session: &mut ForgeAppSession,
+        memory: Option<&ProjectMemoryStore>,
+    ) {
+        self.sync_from_project(&session.project);
+        self.sync_hierarchy(session);
+        self.sync_memory(memory);
+    }
+
+    pub fn sync_hierarchy(&mut self, session: &mut ForgeAppSession) {
+        let mut nodes = Vec::new();
+        let mut seen_instances = BTreeSet::new();
+
+        for entry in &session.project.source_index.entries {
+            if entry.span.rel_path.starts_with(".forge/") {
+                continue;
+            }
+            if let SourceEntryKind::SceneInstance { kind, .. } = &entry.kind {
+                let inst_name = entry
+                    .key
+                    .instance_path
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| entry.key.decl.clone());
+                if seen_instances.insert(inst_name.clone()) {
+                    let line = session
+                        .project
+                        .source_files
+                        .get(&entry.span.rel_path)
+                        .map(|src| byte_offset_to_line_col(src, entry.span.start).0)
+                        .unwrap_or(1);
+                    nodes.push(HierarchyNode {
+                        label: format!("{inst_name} ({kind})"),
+                        kind_tag: kind.clone(),
+                        instance_name: inst_name,
+                        rel_path: entry.span.rel_path.clone(),
+                        line,
+                        source_key: Some(entry.key.clone()),
+                    });
+                }
+            }
+        }
+
+        if nodes.is_empty() {
+            match session.live.profile {
+                ProjectProfileKind::UiWidget => {
+                    let entry_rel = session
+                        .project
+                        .source_files
+                        .keys()
+                        .find(|k| !k.starts_with(".forge/") && k.ends_with(".at") && *k != "pac.at")
+                        .cloned()
+                        .unwrap_or_else(|| "src/main.at".to_string());
+                    for root in session.live.view_tree() {
+                        collect_widget_hierarchy(root, 0, &entry_rel, &session.project, &mut nodes);
+                    }
+                }
+                ProjectProfileKind::Scene2D => {
+                    if let Ok(obs) = session.live.observe() {
+                        for s in &obs.scene_shapes {
+                            nodes.push(HierarchyNode {
+                                label: format!("{} ({})", s.instance_name, s.kind),
+                                kind_tag: s.kind.clone(),
+                                instance_name: s.instance_name.clone(),
+                                rel_path: "src/main.at".to_string(),
+                                line: 1,
+                                source_key: None,
+                            });
+                        }
+                    }
+                }
+                ProjectProfileKind::View3d => {
+                    if let Ok(verified) =
+                        LanguagePort::verify_project(&session.project.source_files)
+                    {
+                        if let VerifiedKind::View3d { observed, .. } = verified.kind {
+                            for light in &observed.directionals {
+                                let name = light.name.clone();
+                                nodes.push(HierarchyNode {
+                                    label: format!("{name} (dir light)"),
+                                    kind_tag: "directionalLight".to_string(),
+                                    instance_name: name,
+                                    rel_path: "src/main.at".to_string(),
+                                    line: 1,
+                                    source_key: None,
+                                });
+                            }
+                            for light in &observed.points {
+                                let name = light.name.clone();
+                                nodes.push(HierarchyNode {
+                                    label: format!("{name} (point light)"),
+                                    kind_tag: "pointLight".to_string(),
+                                    instance_name: name,
+                                    rel_path: "src/main.at".to_string(),
+                                    line: 1,
+                                    source_key: None,
+                                });
+                            }
+                            if let Some(proc_scene) = &observed.procedural {
+                                for prim in &proc_scene.primitives {
+                                    let name = prim.name.clone();
+                                    nodes.push(HierarchyNode {
+                                        label: format!("{name} ({})", prim.spec.kind),
+                                        kind_tag: prim.spec.kind.clone(),
+                                        instance_name: name,
+                                        rel_path: "src/main.at".to_string(),
+                                        line: 1,
+                                        source_key: None,
+                                    });
+                                }
+                                for inst in &proc_scene.instanced {
+                                    let name = inst.name.clone();
+                                    nodes.push(HierarchyNode {
+                                        label: format!("{name} (instanced {})", inst.spec.kind),
+                                        kind_tag: inst.spec.kind.clone(),
+                                        instance_name: name,
+                                        rel_path: "src/main.at".to_string(),
+                                        line: 1,
+                                        source_key: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(sel_name) = session
+            .selection
+            .as_ref()
+            .and_then(|s| s.instance_path.last().map(String::as_str))
+        {
+            self.selected_hierarchy_idx = nodes.iter().position(|n| n.instance_name == sel_name);
+        } else if self
+            .selected_hierarchy_idx
+            .is_some_and(|i| i >= nodes.len())
+        {
+            self.selected_hierarchy_idx = None;
+        }
+        self.hierarchy_nodes = nodes;
+    }
+
+    pub fn sync_memory(&mut self, memory: Option<&ProjectMemoryStore>) {
+        let Some(store) = memory else {
+            self.memory_entries.clear();
+            return;
+        };
+        let prev_drafts: BTreeMap<String, String> = self
+            .memory_entries
+            .iter()
+            .map(|e| (e.id.clone(), e.draft.clone()))
+            .collect();
+        self.memory_entries = store
+            .list()
+            .iter()
+            .map(|p| WorkbenchMemoryEntry {
+                id: p.id.clone(),
+                text: p.text.clone(),
+                draft: prev_drafts
+                    .get(&p.id)
+                    .cloned()
+                    .unwrap_or_else(|| p.text.clone()),
+                confirmed_at_seq: p.confirmed_at_seq,
+            })
+            .collect();
+    }
+
+    pub fn select_file(&mut self, project: &ForgeProject, idx: usize) {
+        let Some(entry) = self.files.get(idx) else {
+            return;
+        };
+        self.selected_file_idx = idx;
+        let rel = entry.rel_path.clone();
+        self.editor_rel_path = Some(rel.clone());
+        self.editor_buffer = project.source_files.get(&rel).cloned().unwrap_or_default();
+        self.editor_dirty = false;
+        self.editor_focus_line = None;
+        self.editor_error = None;
+    }
+
+    pub fn set_editor_buffer(&mut self, content: String) {
+        self.editor_buffer = content;
+        self.editor_dirty = true;
+    }
+
+    pub fn revert_editor(&mut self, project: &ForgeProject) {
+        if let Some(rel) = self.editor_rel_path.as_deref() {
+            if let Some(orig) = project.source_files.get(rel) {
+                self.editor_buffer = orig.clone();
+            }
+        }
+        self.editor_dirty = false;
+        self.editor_error = None;
+        self.editor_focus_line = None;
+        self.editor_status = "Reverted unsaved source edits.".to_string();
+    }
+
+    pub fn save_source_editor(
+        &mut self,
+        session: &mut ForgeAppSession,
+    ) -> Result<bool, ForgeAppError> {
+        if session.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let Some(rel_path) = self.editor_rel_path.clone() else {
+            self.editor_error = Some("No source file selected.".to_string());
+            return Ok(false);
+        };
+        if rel_path.starts_with(".forge/") || rel_path.contains("/.forge/") {
+            return Err(ForgeAppError::Project(ProjectError::PathUnauthorized {
+                path: rel_path,
+                reason: ".forge metadata files are never editable as source".into(),
+            }));
+        }
+
+        let mut candidate_files = session.project.source_files.clone();
+        candidate_files.insert(rel_path.clone(), self.editor_buffer.clone());
+
+        // Pre-validate syntax & full runtime compile BEFORE mutating disk or live preview.
+        if let Err(err) = SourceIndex::build(
+            &session.project.revision.project_id,
+            session.project.revision.seq + 1,
+            &candidate_files,
+        ) {
+            match &err {
+                ProjectError::SourceParseError {
+                    rel_path: err_rel,
+                    start,
+                    message,
+                    ..
+                } => {
+                    let src = candidate_files
+                        .get(err_rel)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let (line, col) = byte_offset_to_line_col(src, *start);
+                    self.diagnostics = vec![WorkbenchDiagnostic {
+                        rel_path: err_rel.clone(),
+                        line,
+                        col,
+                        code: "source.parse".to_string(),
+                        message: message.clone(),
+                    }];
+                    self.editor_error = Some(format!("{err_rel}:{line}:{col}: {message}"));
+                }
+                other => {
+                    self.diagnostics = vec![WorkbenchDiagnostic {
+                        rel_path: rel_path.clone(),
+                        line: 1,
+                        col: 1,
+                        code: "source.index".to_string(),
+                        message: other.to_string(),
+                    }];
+                    self.editor_error = Some(other.to_string());
+                }
+            }
+            self.editor_status = "Save blocked: syntax errors recorded in Diagnostics.".into();
+            return Ok(false);
+        }
+
+        if let Err(diags) = LanguagePort::verify_project(&candidate_files) {
+            if !diags.is_empty() {
+                self.diagnostics = diags
+                    .iter()
+                    .map(|d| {
+                        let src = candidate_files
+                            .get(&d.rel_path)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        let (line, col) = byte_offset_to_line_col(src, d.start);
+                        WorkbenchDiagnostic {
+                            rel_path: d.rel_path.clone(),
+                            line,
+                            col,
+                            code: d.code.clone(),
+                            message: d.message.clone(),
+                        }
+                    })
+                    .collect();
+                if let Some(first) = self.diagnostics.first() {
+                    self.editor_error = Some(format!(
+                        "{}:{}:{}: {}",
+                        first.rel_path, first.line, first.col, first.message
+                    ));
+                }
+                self.editor_status = format!(
+                    "Save blocked: {} diagnostic(s) recorded.",
+                    self.diagnostics.len()
+                );
+                return Ok(false);
+            }
+        }
+
+        let expected_base_sha = session
+            .project
+            .source_files
+            .get(&rel_path)
+            .map(|s| sha256_bytes_hex(s.as_bytes()));
+        let kind = if expected_base_sha.is_some() {
+            FileEditKind::Modify
+        } else {
+            FileEditKind::Create
+        };
+        let new_bytes = self.editor_buffer.as_bytes().to_vec();
+        let cs = Changeset {
+            base_revision: session.project.revision.clone(),
+            edits: vec![FileEdit {
+                rel_path: rel_path.clone(),
+                kind,
+                new_bytes,
+                expected_base_sha,
+            }],
+            assets: Vec::new(),
+            description: format!("Manual source edit `{rel_path}`"),
+            commit_token: format!("wb-src-r{}-{}", session.project.revision.seq, rel_path),
+        };
+        if session.live_edit.is_some() {
+            match session.apply_changeset_live(cs, None)? {
+                LiveAcceptOutcome::Swapped { .. } => {}
+                LiveAcceptOutcome::NeedsResetConfirmation { .. } => {
+                    let _ = session.confirm_incompatible_reset(None, false)?;
+                }
+            }
+        } else {
+            let _ = session.project.apply_changeset(&cs, None)?;
+            session.restart_live_session_public()?;
+        }
+        let seq = session.project.revision.seq;
+        self.diagnostics.clear();
+        self.editor_dirty = false;
+        self.editor_error = None;
+        self.editor_focus_line = None;
+        self.editor_status = format!("Saved `{rel_path}` and reloaded live (r{seq}).");
+        self.sync_from_project(&session.project);
+        Ok(true)
+    }
+
+    pub fn jump_to_diagnostic(&mut self, project: &ForgeProject, idx: usize) {
+        let Some(diag) = self.diagnostics.get(idx).cloned() else {
+            return;
+        };
+        self.tab = WorkbenchTab::Files;
+        self.open = true;
+        if let Some(pos) = self.files.iter().position(|f| f.rel_path == diag.rel_path) {
+            self.selected_file_idx = pos;
+        }
+        let same_unsaved_file =
+            self.editor_dirty && self.editor_rel_path.as_deref() == Some(diag.rel_path.as_str());
+        if !same_unsaved_file {
+            self.editor_rel_path = Some(diag.rel_path.clone());
+            self.editor_buffer = project
+                .source_files
+                .get(&diag.rel_path)
+                .cloned()
+                .unwrap_or_default();
+            self.editor_dirty = false;
+        }
+        self.editor_focus_line = Some(diag.line.max(1));
+        self.editor_status = format!(
+            "Jumped to {}:{}:{} ({})",
+            diag.rel_path, diag.line, diag.col, diag.code
+        );
+    }
+
+    pub fn add_memory(
+        &mut self,
+        session: &ForgeAppSession,
+        memory_store: &mut Option<ProjectMemoryStore>,
+    ) {
+        self.memory_error = None;
+        let text = self.memory_new_draft.trim().to_string();
+        if text.is_empty() {
+            self.memory_error = Some("Enter a preference before adding.".to_string());
+            return;
+        }
+        if memory_store.is_none() {
+            match ProjectMemoryStore::open(&session.project) {
+                Ok(store) => *memory_store = Some(store),
+                Err(e) => {
+                    self.memory_error = Some(e.to_string());
+                    return;
+                }
+            }
+        }
+        if let Some(store) = memory_store.as_mut() {
+            let keys: Vec<SourceKey> = session
+                .selection
+                .as_ref()
+                .and_then(|s| s.source_key.clone())
+                .into_iter()
+                .collect();
+            let empty_secrets: [SecretString; 0] = [];
+            match store.confirm(&session.project, &text, keys, &empty_secrets) {
+                Ok(entry) => {
+                    self.memory_new_draft.clear();
+                    self.memory_status = format!("Added memory `{}`.", entry.id);
+                    self.sync_memory(Some(store));
+                }
+                Err(e) => {
+                    self.memory_error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn save_memory_entry(
+        &mut self,
+        idx: usize,
+        session: &ForgeAppSession,
+        memory_store: &mut Option<ProjectMemoryStore>,
+    ) {
+        self.memory_error = None;
+        let Some(item) = self.memory_entries.get(idx).cloned() else {
+            return;
+        };
+        let Some(store) = memory_store.as_mut() else {
+            self.memory_error = Some("No memory store open.".to_string());
+            return;
+        };
+        let empty_secrets: [SecretString; 0] = [];
+        match store.correct(&session.project, &item.id, &item.draft, &empty_secrets) {
+            Ok(updated) => {
+                self.memory_status = format!("Updated memory `{}`.", updated.id);
+                self.sync_memory(Some(store));
+            }
+            Err(e) => {
+                self.memory_error = Some(e.to_string());
+            }
+        }
+    }
+
+    pub fn delete_memory_entry(
+        &mut self,
+        idx: usize,
+        memory_store: &mut Option<ProjectMemoryStore>,
+    ) {
+        self.memory_error = None;
+        let Some(item) = self.memory_entries.get(idx).cloned() else {
+            return;
+        };
+        let Some(store) = memory_store.as_mut() else {
+            return;
+        };
+        match store.delete(&item.id) {
+            Ok(true) => {
+                self.memory_status = format!("Deleted memory `{}`.", item.id);
+                self.sync_memory(Some(store));
+            }
+            Ok(false) => {
+                self.memory_error = Some(format!("Memory `{}` not found.", item.id));
+            }
+            Err(e) => {
+                self.memory_error = Some(e.to_string());
+            }
+        }
     }
 
     pub fn preview_rename(&mut self, project: &ForgeProject) {

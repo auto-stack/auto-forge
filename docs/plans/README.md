@@ -26,6 +26,6 @@
 | [020](archive/020-windowed-pointer-routing-and-toolbar-cleanup.md) | AutoForge Windowed Pointer Routing · 真窗口指针分流、视口点选与工具栏收口 | r1 | completed 8/8 (archived) |
 | [021](archive/021-async-background-jobs-and-launcher-workflow.md) | AutoForge Async Jobs & Launcher Flow · 异步后台任务流与启动页完整工作流 | r1 | completed 8/8 (archived) |
 | [022](archive/022-rich-product-rendering-sprites-audio-and-3d-player.md) | AutoForge Rich Product Rendering & Audio · 富控件树渲染、2D精灵贴图、音频播放与3D独立玩家交互 | r1 | completed 8/8 (archived) |
-| [023](023-creator-power-panels-editor-diagnostics-hierarchy-memory.md) | AutoForge Creator Power Panels · 源码编辑、诊断日志、层级大纲、AI作用域切换、项目记忆与原生文件框 | r1 | drafting 0/8 |
+| [023](archive/023-creator-power-panels-editor-diagnostics-hierarchy-memory.md) | AutoForge Creator Power Panels · 源码编辑、诊断日志、层级大纲、AI作用域切换、项目记忆与原生文件框 | r1 | completed 8/8 (archived) |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。
