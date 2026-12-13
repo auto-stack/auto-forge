@@ -1,6 +1,6 @@
 # AutoForge V2 · The Product Is the Editor
 
-2026-12-13 · 产品设计目标，尚未实施。[交互设计](interaction-model.md)定义操作细节，[路线图](../strategy/roadmap.md)划分交付范围。
+2026-12-13 · 第一波（001–008）核心库、真实 AV/AC/A2R 链路与真实模型原型流程已在 Windows x86_64 验证；桌面端 `auto-forge.exe` 窗口集成与独立 `.exe` 分发封装由第二波（009–014）承接。[交互设计](interaction-model.md)定义操作细节，[路线图](../strategy/roadmap.md)划分交付范围。
 
 **在使用中创造应用，在游玩中创造游戏。** 用户先给出一个想法，尽快得到可以点击的产品。此后每一次点击都能提供创作上下文，用户不必先学会组织工程、操作场景树或定位源码。
 

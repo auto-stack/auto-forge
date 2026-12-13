@@ -1,21 +1,21 @@
 # AutoForge V2 创作与交付路线
 
-2026-12-13 · 全部处于规划阶段。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
+2026-12-13 · **第一波（001–008）已全部实施、复审、归档并合入 `main`**（Windows x86_64，49/49 集成测试通过）；**第二波（009–014）已纳入下一阶段规划**。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
 
-## 执行顺序
+## 第一波执行顺序（001–008 · 已完成）
 
 `001 → 002 → 005 → 006 → 003 → 004（AC → A2R）`。006 后分出 007，001 后分出 008。
 
-| 计划 | 最小前置 | 交付时应能观察到 |
+| 计划 | 最小前置 | 交付实证状态 |
 |---|---|---|
-| [001](../plans/archive/001-age-project-and-visual-edit-session.md) 产品内编辑 | M2A-08、980 所用 AV 控件与 981 源、Schema、事件和预览端口 | 真实运行中选择 UI / 2D 对象，三模式互斥，手动编辑保存、撤销与重开（已交付 AV） |
-| [002](../plans/archive/002-agent-proposals-preview-and-observed-apply.md) 上下文 Agent | 001、可用模型配置 | 指向正确实例，澄清范围、生成、验证、纠错，真实模型 AddTwo 及取消恢复（已交付 AV） |
-| [005](../plans/archive/005-prompt-to-prototype.md) 首个原型 | 002 | 从空工程输入想法，三类入口交付可操作 App 或游戏首页，测量首次交互（已交付 AV） |
-| [006](../plans/archive/006-progressive-creation.md) 渐进创作 | 005 | 待创作入口提问、试用、绑定、重开与撤销，记忆按工程隔离（已交付 AV） |
-| [003](../plans/archive/003-app-and-game-av-creation-journeys.md) App / 2D | 006、UI058 与 AG023 所用 AV 能力 | 从零创建笔记 App 和村庄游戏，验证真实任务及旧回归，交源包与 FORGE-AV-CREATOR/1（已交付 AV） |
-| [007](../plans/archive/007-age-3d-interactive-creation.md) 3D 创作 | 006、AGE 3D AV 场景、拾取及实例映射 | 从首页创建首场景、移动、选择、语言修改、重开，独立记录 3D AV 范围（已交付 3D AV） |
-| [008](../plans/archive/008-live-editing-and-state-preservation.md) 状态保留 | 001、所用运行态读写和资源生命周期接口 | 兼容更新保持业务状态，不兼容更新可拒绝或重启，失败回退可验证（已交付 AV 状态保留与代次管理） |
-| [004](../plans/archive/004-ac-and-a2r-product-output-integration.md) 产品输出 | 003、978 和对应 G2 域接口。AC 用 UI-W2，A2R 另需 AC 已交与 UI-W3 | App / 2D 生成工程和原回归在无创作环境下实际运行，分别验 AC 与 A2R（已交付 AC + A2R，Windows x86_64） |
+| [001](../plans/archive/001-age-project-and-visual-edit-session.md) 产品内编辑 | M2A-08、980 所用 AV 控件与 981 源、Schema、事件和预览端口 | 真实 AV 选中 UI / 2D、三模式互斥、手工编辑保存/撤销/重开（**已交付 AV**） |
+| [002](../plans/archive/002-agent-proposals-preview-and-observed-apply.md) 上下文 Agent | 001、可用模型配置 | 指向实例、澄清范围、真模型 HTTPS SSE 提案 `AddTwo`、纠错与取消恢复（**已交付 AV**） |
+| [005](../plans/archive/005-prompt-to-prototype.md) 首个原型 | 002 | 空工程输入 Prompt、App/2D/3D 入口交付可操作原型与首次交互耗时统计（**已交付 AV**） |
+| [006](../plans/archive/006-progressive-creation.md) 渐进创作 | 005 | `CreationSlot` 待创作引导、试用、绑定、重开撤销、`.forge/memory.json` 隔离（**已交付 AV**） |
+| [003](../plans/archive/003-app-and-game-av-creation-journeys.md) App / 2D | 006、UI058 与 AG023 所用 AV 能力 | 笔记 App、山村 2D 任务、`topdown-2d` 回归、`forge.source-package/1` 与 `FORGE-AV-CREATOR/1`（**已交付 AV**） |
+| [007](../plans/archive/007-age-3d-interactive-creation.md) 3D 创作 | 006、AGE 3D AV 场景、拾取及实例映射 | 黄昏海岛双灯塔、相机移动、`agp::render3d::raycast` 拾取、单实例语言/手工改值与照明（**已交付 3D AV**） |
+| [008](../plans/archive/008-live-editing-and-state-preservation.md) 状态保留 | 001、所用运行态读写和资源生命周期接口 | 兼容分类、`open_session` 原生播种保留“甲乙”/坐标/任务/视角、不兼容显式重置、代次与帧栅栏释放（**已交付 AV 状态保留与代次管理**） |
+| [004](../plans/archive/004-ac-and-a2r-product-output-integration.md) 产品输出 | 003、978 和对应 G2 域接口。AC 用 UI-W2，A2R 另需 AC 已交与 UI-W3 | 同源导出冷环境 AC/A2R 原生 DLL、`FORGE-AC-OUTPUT/1` 与 `FORGE-OUTPUTS-3/1`（**已交付 AC + A2R，Windows x86_64**） |
 
 ## 范围和并行约束
 
@@ -23,3 +23,33 @@
 - 003 与 007 可在 006 后按不同场景模块并行，008 可在 001 后独立验证。涉及同一宿主、入口注册、共享清单或真实 GPU 窗口时顺序接入并复验。008 未交的修改明确 Stop/Run。
 - 004 不等 007、008。FORGE-AC-OUTPUT/1 只覆盖 AC，FORGE-OUTPUTS-3/1 的三端指 AV、AC、A2R。3D 原生输出是 007 及域后端就绪后的候选扩展，不计入当前 004 完成条件。
 - [AGE 三路线](../../../auto-lang/docs/design/strategy/age-m2-three-route-strategy.md)已记录 M2A-08 和 UI 三波签收。使用前按实际版本核所需字段，缺口交对应维护方。不重开已归档引擎计划，不把 Forge 加为 985/A、AG031 或通用组件的前置。只在真实交付时更新支持范围。
+
+---
+
+## 第一波（001–008）完整度核验结论
+
+第一波已验证 **5 个无头 Rust 核心 crate + Studio `.at` 源 + 9 份规范** 的完整性（Windows x86_64 49/49 测试全绿），但距离设计文档中的 **“最终桌面创作产品”** 仍有以下 **6 项明确缺口**：
+
+1. **尚无独立可运行的桌面 Studio 可执行程序（`auto-forge.exe`）**：当前所有测试均通过 Rust API 无头驱动；工作区尚无 `[[bin]]` 二进制把 `apps/forge/src/front/app.at` 接入真实 `winit` + `wgpu` + `IcedSurface` + `PortalQuadPipeline` 桌面窗口与真实鼠标/键盘输入。
+2. **三大能力尚未合流至统一主会话 `ForgeAppSession`**：`LiveEditSession`（008）、`World3dSession`（007）与 `forge-outputs`（004）目前各自通过公开接口工作，`ForgeAppSession`（001）自身在接受编辑时仍走 `restart_live_session()` 全重启，且 `app.at` 尚未挂载 3D 视口、热更新确认弹窗与导出面板消息。
+3. **2D / 3D 仍偏软件模拟观测，尚未直连 `view-3d` 原生 GPU 渲染**：`preview.rs` 的 `Scene2D` 使用软件帧缓冲哈希，3D 使用 `widget App` 模型字段驱动 `agp::render3d::raycast`，尚未解析原生 `view-3d` 节点并驱动 `LightingEnvSession` / `MeshPipeline` GPU 实时画面。
+4. **冷产物只停在 DLL 运行器层，缺乏“开箱即跑 `.exe`”独立封装**：`forge-outputs` 已交付真实 `ac.mod` 与 `rustc cdylib` 原生 DLL 及冷运行器，但终端用户还不能直接打包出单目录可双击启动的 `App.exe` / `Game.exe`。
+5. **多文件工程、集合/规则作用域与资产工作台偏单文件骨架**：多文件重命名/跨模块 `CreationSlot` 绑定、UI 对「单实例 / 集合批量 / 今后生成规则」三级作用域确认、以及外部 PNG/GLB/Audio 资产的图形化导入浏览工作台尚待补齐。
+6. **3D 原生导出与跨平台后端仍为 `NOT_RUN`**：`FORGE-OUTPUTS-3/1` 仅实证了 Windows x86_64 的 App 与 2D Topdown；3D 原生（AC `Wave2Module` / A2R `Wave3Module`）及 Linux / macOS / Web / Mobile 平台出口尚未实施。
+
+---
+
+## 第二波（Wave 2 · 009–014）建议路线与执行顺序
+
+建议第二波执行顺序：`009 → 010 → 011 / 012 → 013 → 014`。
+
+| 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+|---|---|---|
+| **PLAN-009** · Unified Live Session & Cross-Crate Wiring | 第一波 `001`、`004`、`007`、`008` | 把 `LiveEditSession`、`World3dSession`、`forge-outputs` 导出门禁合流进 `ForgeAppSession` 与 [app.at](../../apps/forge/src/front/app.at)，消除“各自为战的孤岛模块” |
+| **PLAN-010** · Desktop Studio Executable & Real GPU Composition | `PLAN-009`、`auto-ui` (`winit`/`wgpu`/`IcedSurface`/`PortalQuadPipeline`) | 新增 `apps/forge` 桌面二进制 `auto-forge.exe`，真窗合成显示被创作产品与创作覆盖层，支持 `--smoke-frames` GPU 截图核验与真实键鼠闭环 |
+| **PLAN-011** · Native AGE `view-3d` & Real GPU 3D Viewport | `PLAN-010`、`auto-ui` (`LightingEnvSession`/`MeshPipeline`) | 接入原生 `view-3d` 源码形态与真实 `wgpu` 3D 渲染管线，`raycast` 与 GPU 深度/相机严格同帧绑定，实现真正可走动的 3D 海岛预览 |
+| **PLAN-012** · Standalone Distributable `.exe` Product Bundler | `PLAN-009`（可与 `011` 并行） | 为 AC 与 A2R 产物封装极简独立宿主 `.exe` + DLL + 授权资产的绿色运行包，验证在无 Rust/Forge/网络环境下冷启动子进程真实可玩 |
+| **PLAN-013** · Multi-File Projects, Collection/Rule Scope & Asset Workbench | `PLAN-010` | 完善多 `.at` 文件工程编辑与跨文件引用更新、交互 §4 三级作用域（单实例/这一带/今后生成）确认面板与资产导入许可工作台 |
+| **PLAN-014** · 3D Native Outputs (AC/A2R) & Experience Telemetry | `PLAN-011`、`PLAN-012`、`auto-ui` `Wave2Module`/`Wave3Module` | 打通 3D 场景的 AC 与 A2R 原生输出并扩充 `FORGE-OUTPUTS-3/1`；建立真实桌面端 1–3s / 3–10s / 10–30s 体验耗时基线回归 |
+
+> **第三波（Wave 3 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `009–014` 完成前保持具名 `NOT_RUN`。

@@ -1,6 +1,6 @@
 # 新版AutoForge产品与架构设计
 
-2026-12-13 · V2 目标设计。当前仓库有文档，尚无可运行产品。下列模块、协议和测试为拟建内容。见[愿景](product-vision.md)、[交互](interaction-model.md)、[AGE 三路线](../../../auto-lang/docs/design/strategy/age-m2-three-route-strategy.md)。沿用 2026-11-17 版普通源、真实预览、人工接受与输出边界。
+2026-12-13 · V2 架构基线。第一波（001–008）已交付工作区五个核心库（`forge-project`、`forge-runtime`、`forge-agent`、`forge-app`、`forge-outputs`）与 `apps/forge/src/front/app.at`（49/49 集成测试通过）；第二波继续交付独立桌面端与 GPU 视口。见[愿景](product-vision.md)、[交互](interaction-model.md)、[AGE 三路线](../../../auto-lang/docs/design/strategy/age-m2-three-route-strategy.md)。沿用普通源、真实预览、人工接受与输出边界。
 
 ## 1. 从运行产品进入编辑
 
@@ -12,7 +12,7 @@
 
 UI真实输入会用到EVENT-PAYLOAD/PARAMS-B及980所需AV输入/列表子集，故仅有M2A-08不是这些字段已交的证明。Forge001 T-01列最小字段/端口并消费980 B-AV早期正式子集与981 EVENT-B，不等整个UI-W1；产品终验不反置为这些producer的完成门。
 
-## 3. 模块与公共协议（拟议）
+## 3. 模块与公共协议
 
 | 模块 | 核心事实/协议 | owner边界 |
 |---|---|---|
@@ -63,3 +63,8 @@ UI真实输入会用到EVENT-PAYLOAD/PARAMS-B及980所需AV输入/列表子集�
 执行顺序和依赖以[路线图](../strategy/roadmap.md)为准。003 形成 `FORGE-AV-CREATOR/1`（App、2D），004 先交 `FORGE-AC-OUTPUT/1` 再交 `FORGE-OUTPUTS-3/1`，其中 3 指 AV、AC、A2R 三后端。007 的 3D AV 验证独立记录，后续 3D 原生输出须另验。008 单列可保状态的变更类型。
 
 真实模型、真实窗口输入、普通源码、独立业务结果、资产许可、保存重开和失败恢复都要有对应证据。004 从同源已接受版本导出，检查待创作入口与创作依赖泄漏，在没有 Forge 和模型配置的环境验证。复用 M2A-08、UI 波次与 AGE 实际所需正式接口，不反向阻塞 985/A 或 AG031。旧 auto-forge-legacy 只读保全。
+
+### 第一波落地与第二波实证边界
+
+- **第一波已实证（Windows x86_64）**：五个核心 crate 独立单测/集成测试全绿（`49/49`），涵盖普通源码校验、真模型 HTTPS SSE 提案、App/2D 创作与 `topdown-2d`、冷环境 AC/A2R 原生 DLL 输出与三端收据、`agp::render3d::raycast` 3D 拾取、兼容热更新原生播种与后台代次释放。
+- **第一波明确留给第二波的缺口**：尚无 `auto-forge.exe` 桌面可执行入口；`LiveEditSession`、`World3dSession` 与 `forge-outputs` 尚未合流接入 `ForgeAppSession` 统一主会话；2D/3D 观测目前运行在软件栅格化/射线探测层，尚未驱动真实 `winit` + `wgpu` + `IcedSurface` + `view-3d` GPU 视口合成；AC/A2R 目前交付冷目录原生 DLL 运行器而非双机/双击独立 `.exe` 安装产物；3D 原生（AC/A2R）输出与跨平台导出仍为 `NOT_RUN`。

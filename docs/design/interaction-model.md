@@ -1,6 +1,6 @@
 # AutoForge V2 · 交互模型
 
-2026-12-13 · 拟议行为。参见[产品愿景](product-vision.md)、[架构](architecture.md)与[计划](../plans/README.md)。
+2026-12-13 · 第一波已通过自动化运行时、真实模型与 AV 旅程式测试验证核心交互状态机；真实 GPU 桌面窗口输入、热更新与导出的闭环接入以及集合/规则级作用域 UI 由第二波承接。参见[产品愿景](product-vision.md)、[架构](architecture.md)与[路线图](../strategy/roadmap.md)。
 
 ## 1. 首屏与首个原型
 
