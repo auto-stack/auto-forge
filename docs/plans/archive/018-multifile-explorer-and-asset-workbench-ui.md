@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-018
-status: drafting
+status: done
 feature_name: AutoForge Workbench Drawers · 多文件目录重构与资产工作台 UI
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-016, auto-forge/PLAN-013]
 supersedes_spec_components: []
@@ -77,20 +77,21 @@ Windows `x86_64`、`forge-studio`、`forge-project::refactor`、`forge-app::asse
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核多文件树与 `AssetWorkbench` 状态接入 `StudioRuntime`，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan018_workbench_ui.rs` 骨架。[AC-01]
-- [ ] T-03 / work（T-02）实现 `Files & Refactor` 多文件树与跨文件重命名预览 UI。[AC-02]
-- [ ] T-04 / work（T-03）实现 `Assets` 导入/热替换/报错 UI 并打通 `plan018_workbench_ui` 4 用例。[AC-02]
-- [ ] T-05 / work（T-04）复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立复审工程隔离（不展示 `.forge/`）与错误不落盘约束。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核多文件树与 `AssetWorkbench` 状态接入 `StudioRuntime`，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan018_workbench_ui.rs` 骨架。[AC-01]
+- [x] T-03 / work（T-02）实现 `Files & Refactor` 多文件树与跨文件重命名预览 UI。[AC-02]
+- [x] T-04 / work（T-03）实现 `Assets` 导入/热替换/报错 UI 并打通 `plan018_workbench_ui` 4 用例。[AC-02]
+- [x] T-05 / work（T-04）复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
+- [x] T-06 / review（T-05 停写）独立复审工程隔离（不展示 `.forge/`）与错误不落盘约束。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-018/auto-forge`，分支 `codex/plan-forge-018-dev`，记录目录 `D:/autostack/plan-artifacts/plan-018/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-018 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 `PLAN-016`、`PLAN-013` 清晰。next: work，待 `PLAN-016` 合入后按 T-01 启动。
+2026-12-13 · stage: closeout · PLAN-018 r1 · outcome: pass。完成 `workbench.rs` 左抽屉（Files/Assets、`.forge/` 排除、`plan_cross_file_rename` 预览/应用与 Undo、`AssetWorkbench` + `AssetGenerationManager` 热替换/撤销与错误内联拦截、`Play` 模式隐藏），修复 `preview.rs` `render_2d_framebuffer_hash` 负边界越界；`plan018_workbench_ui` 4/4、`forge-studio` 21/21、`fmt --check`、`clippy -D warnings` 全过，沉淀 `desktop-workbench-drawers.md` 并归档合入 `main`。
 
 ## 10. 待澄清事项
 

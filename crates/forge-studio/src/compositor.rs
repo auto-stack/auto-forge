@@ -395,6 +395,7 @@ impl StudioCompositor {
         }
         let ids = [
             "studio-toolbar",
+            "studio-workbench",
             "studio-inspector",
             "studio-ai-bar",
             "studio-scope-modal",

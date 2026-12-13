@@ -6,17 +6,19 @@ use crate::authoring::{
 use crate::canvas2d::{fit_2d_viewport, Canvas2dProgram};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
+use crate::workbench::{WorkbenchTab, WorkbenchUiState};
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use forge_agent::{
     AgentOrchestrator, AgentPort, CancelToken, JobState, ProviderConfig, RealHttpProvider,
     SecretString, TargetScope,
 };
+use forge_app::assets::AssetKind;
 use forge_app::{
     DispatchAction, ForgeAppError, ForgeAppSession, InteractionMode, ProgressiveCoordinator,
     ProjectMemoryStore, ScopeCoordinator, SlotAnswer, SlotAnswerOutcome, SlotTriggerOutcome,
 };
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
-use forge_runtime::live::{LiveAcceptOutcome, PreservationAllowlist};
+use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::{
     ComponentFieldValue, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
     ViewportTransform,
@@ -305,6 +307,20 @@ pub enum StudioOverlayMsg {
     UseSlotRecommendation(usize),
     DeferSlot(usize),
     AcceptSlotProposal(usize),
+    ToggleWorkbench,
+    SelectWorkbenchTab(WorkbenchTab),
+    SelectWorkbenchFile(usize),
+    RenameModuleChanged(String),
+    RenameOldChanged(String),
+    RenameNewChanged(String),
+    PreviewCrossFileRename,
+    ApplyCrossFileRename,
+    AssetSourceChanged(String),
+    AssetKindChanged(AssetKind),
+    AssetRelPathChanged(String),
+    AssetLicenseChanged(String),
+    ImportAsset,
+    UndoLastAsset,
 }
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
@@ -314,6 +330,7 @@ pub struct StudioOverlayUi {
     pub selected_summary: String,
     pub inspector_properties: Vec<(String, String)>,
     pub authoring: AuthoringUiState,
+    pub workbench: WorkbenchUiState,
     pub export_status: String,
     pub needs_reset_confirm: bool,
     pub return_home_requested: bool,
@@ -328,6 +345,7 @@ impl Default for StudioOverlayUi {
             selected_summary: "No selection".to_string(),
             inspector_properties: Vec::new(),
             authoring: AuthoringUiState::default(),
+            workbench: WorkbenchUiState::default(),
             export_status: String::new(),
             needs_reset_confirm: false,
             return_home_requested: false,
@@ -380,6 +398,15 @@ impl SurfaceUi for StudioOverlayUi {
             row![
                 container(button(text("Home")).on_press(StudioOverlayMsg::ReturnHome))
                     .id(Id::from("return-home")),
+                container(
+                    button(text(if self.workbench.open {
+                        "Workbench *"
+                    } else {
+                        "Workbench"
+                    }))
+                    .on_press(StudioOverlayMsg::ToggleWorkbench),
+                )
+                .id(Id::from("workbench-toggle")),
                 container(
                     button(text(format!(
                         "Create{}",
@@ -712,17 +739,251 @@ impl SurfaceUi for StudioOverlayUi {
                 ..Default::default()
             });
 
-        column![
-            top_bar,
+        let left_drawer: Option<SurfaceElement<'_, Self::Message>> = if self.workbench.open {
+            let mut wb_col = column![row![
+                container(
+                    button(
+                        text(if self.workbench.tab == WorkbenchTab::Files {
+                            "Files *"
+                        } else {
+                            "Files"
+                        })
+                        .size(12)
+                    )
+                    .on_press(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Files)),
+                )
+                .id(Id::from("workbench-tab-files")),
+                container(
+                    button(
+                        text(if self.workbench.tab == WorkbenchTab::Assets {
+                            "Assets *"
+                        } else {
+                            "Assets"
+                        })
+                        .size(12)
+                    )
+                    .on_press(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Assets)),
+                )
+                .id(Id::from("workbench-tab-assets")),
+            ]
+            .spacing(6),]
+            .spacing(6);
+
+            match self.workbench.tab {
+                WorkbenchTab::Files => {
+                    wb_col = wb_col.push(text("Project Sources").size(12));
+                    for (idx, file) in self.workbench.files.iter().take(8).enumerate() {
+                        let prefix = if idx == self.workbench.selected_file_idx {
+                            "> "
+                        } else {
+                            "  "
+                        };
+                        wb_col = wb_col.push(
+                            container(
+                                button(text(format!("{prefix}{}", file.rel_path)).size(11))
+                                    .on_press(StudioOverlayMsg::SelectWorkbenchFile(idx)),
+                            )
+                            .id(Id::from(format!("workbench-file-{idx}"))),
+                        );
+                    }
+                    if let Some(sel) = self.workbench.files.get(self.workbench.selected_file_idx) {
+                        wb_col = wb_col.push(
+                            text(format!(
+                                "Symbols: {}",
+                                if sel.symbols.is_empty() {
+                                    "(none)".to_string()
+                                } else {
+                                    sel.symbols.join(", ")
+                                }
+                            ))
+                            .size(11),
+                        );
+                    }
+                    wb_col = wb_col
+                        .push(text("Cross-File Rename").size(12))
+                        .push(
+                            container(
+                                text_input("Module (e.g. target)", &self.workbench.rename_module)
+                                    .on_input(StudioOverlayMsg::RenameModuleChanged)
+                                    .size(11),
+                            )
+                            .id(Id::from("rename-module-input")),
+                        )
+                        .push(
+                            container(
+                                text_input("Old symbol", &self.workbench.rename_old)
+                                    .on_input(StudioOverlayMsg::RenameOldChanged)
+                                    .size(11),
+                            )
+                            .id(Id::from("rename-old-input")),
+                        )
+                        .push(
+                            container(
+                                text_input("New symbol", &self.workbench.rename_new)
+                                    .on_input(StudioOverlayMsg::RenameNewChanged)
+                                    .size(11),
+                            )
+                            .id(Id::from("rename-new-input")),
+                        )
+                        .push(
+                            row![
+                                container(
+                                    button(text("Preview").size(11))
+                                        .on_press(StudioOverlayMsg::PreviewCrossFileRename),
+                                )
+                                .id(Id::from("rename-preview-btn")),
+                                container(
+                                    button(text("Apply").size(11))
+                                        .on_press(StudioOverlayMsg::ApplyCrossFileRename),
+                                )
+                                .id(Id::from("rename-apply-btn")),
+                            ]
+                            .spacing(6),
+                        );
+                    if let Some(prev) = &self.workbench.rename_preview {
+                        wb_col = wb_col.push(
+                            text(format!(
+                                "Affected ({} refs): {}",
+                                prev.reference_count,
+                                prev.affected_files.join(", ")
+                            ))
+                            .size(11),
+                        );
+                    }
+                    if !self.workbench.refactor_status.is_empty() {
+                        wb_col = wb_col.push(text(&self.workbench.refactor_status).size(11));
+                    }
+                    if let Some(err) = &self.workbench.refactor_error {
+                        wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
+                    }
+                }
+                WorkbenchTab::Assets => {
+                    wb_col = wb_col.push(text("Managed Assets").size(12));
+                    for asset in self.workbench.assets.iter().take(6) {
+                        let gen_txt = asset
+                            .live_generation
+                            .map(|g| format!(" gen={g}"))
+                            .unwrap_or_default();
+                        wb_col = wb_col.push(
+                            text(format!(
+                                "{} ({}B, {}){}",
+                                asset.rel_path, asset.byte_len, asset.sha256_prefix, gen_txt
+                            ))
+                            .size(11),
+                        );
+                    }
+                    wb_col =
+                        wb_col
+                            .push(text("Import Asset").size(12))
+                            .push(
+                                container(
+                                    text_input("Source path", &self.workbench.asset_source_path)
+                                        .on_input(StudioOverlayMsg::AssetSourceChanged)
+                                        .size(11),
+                                )
+                                .id(Id::from("asset-source-input")),
+                            )
+                            .push(
+                                row![
+                                    container(button(text("PNG").size(11)).on_press(
+                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Png)
+                                    ),)
+                                    .id(Id::from("asset-kind-png")),
+                                    container(button(text("Mesh").size(11)).on_press(
+                                        StudioOverlayMsg::AssetKindChanged(AssetKind::MeshJson)
+                                    ),)
+                                    .id(Id::from("asset-kind-mesh")),
+                                    container(button(text("OGG").size(11)).on_press(
+                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Ogg)
+                                    ),)
+                                    .id(Id::from("asset-kind-ogg")),
+                                    container(button(text("WAV").size(11)).on_press(
+                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Wav)
+                                    ),)
+                                    .id(Id::from("asset-kind-wav")),
+                                ]
+                                .spacing(4),
+                            )
+                            .push(
+                                container(
+                                    text_input("assets/...", &self.workbench.asset_rel_path)
+                                        .on_input(StudioOverlayMsg::AssetRelPathChanged)
+                                        .size(11),
+                                )
+                                .id(Id::from("asset-relpath-input")),
+                            )
+                            .push(
+                                container(
+                                    text_input("License", &self.workbench.asset_license)
+                                        .on_input(StudioOverlayMsg::AssetLicenseChanged)
+                                        .size(11),
+                                )
+                                .id(Id::from("asset-license-input")),
+                            )
+                            .push(
+                                row![
+                                    container(
+                                        button(text("Import").size(11))
+                                            .on_press(StudioOverlayMsg::ImportAsset),
+                                    )
+                                    .id(Id::from("asset-import-btn")),
+                                    container(
+                                        button(text("Undo Asset").size(11))
+                                            .on_press(StudioOverlayMsg::UndoLastAsset),
+                                    )
+                                    .id(Id::from("asset-undo-btn")),
+                                ]
+                                .spacing(6),
+                            );
+                    if !self.workbench.asset_status.is_empty() {
+                        wb_col = wb_col.push(text(&self.workbench.asset_status).size(11));
+                    }
+                    if let Some(err) = &self.workbench.asset_error {
+                        wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
+                    }
+                }
+            }
+
+            Some(
+                container(scrollable(wb_col))
+                    .id(Id::from("studio-workbench"))
+                    .padding(10)
+                    .width(Length::Fixed(280.0))
+                    .style(|_| iced::widget::container::Style {
+                        background: Some(iced::Background::Color(Color::from_rgba(
+                            0.09, 0.11, 0.17, 0.92,
+                        ))),
+                        text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
+                        border: Border {
+                            color: Color::from_rgb(0.32, 0.48, 0.82),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .into(),
+            )
+        } else {
+            None
+        };
+
+        let mid_row = if let Some(wb) = left_drawer {
+            row![wb, workspace_left, drawer]
+                .spacing(10)
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill)
+        } else {
             row![workspace_left, drawer]
                 .padding(10)
                 .width(Length::Fill)
-                .height(Length::Fill),
-            ai_bar,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+                .height(Length::Fill)
+        };
+
+        column![top_bar, mid_row, ai_bar,]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -734,6 +995,24 @@ impl SurfaceUi for StudioOverlayUi {
             }
             StudioOverlayMsg::AiPromptChanged(val) => {
                 self.authoring.ai_prompt = val.clone();
+            }
+            StudioOverlayMsg::RenameModuleChanged(val) => {
+                self.workbench.rename_module = val.clone();
+            }
+            StudioOverlayMsg::RenameOldChanged(val) => {
+                self.workbench.rename_old = val.clone();
+            }
+            StudioOverlayMsg::RenameNewChanged(val) => {
+                self.workbench.rename_new = val.clone();
+            }
+            StudioOverlayMsg::AssetSourceChanged(val) => {
+                self.workbench.asset_source_path = val.clone();
+            }
+            StudioOverlayMsg::AssetRelPathChanged(val) => {
+                self.workbench.asset_rel_path = val.clone();
+            }
+            StudioOverlayMsg::AssetLicenseChanged(val) => {
+                self.workbench.asset_license = val.clone();
             }
             _ => {
                 self.pending_msg = Some(message.clone());
@@ -759,6 +1038,7 @@ impl SurfaceUi for StudioOverlayUi {
 pub struct StudioRuntime {
     pub session: ForgeAppSession,
     pub topdown: Option<TopdownAvSession>,
+    pub asset_generations: AssetGenerationManager,
     pub product_ui: ProductSurfaceUi,
     pub overlay_ui: StudioOverlayUi,
     pub orchestrator: AgentOrchestrator,
@@ -769,6 +1049,7 @@ pub struct StudioRuntime {
     pub last_selected_key: Option<SourceKey>,
     pub product_keys_received: Vec<String>,
     pub authoring: AuthoringUiState,
+    pub workbench: WorkbenchUiState,
     pub product_events_dispatched: usize,
     pub selected_node: Option<String>,
     pub width: u32,
@@ -829,9 +1110,12 @@ impl StudioRuntime {
             None
         };
 
+        let asset_generations = AssetGenerationManager::new(&session.project.revision.project_id);
+
         let mut rt = Self {
             session,
             topdown,
+            asset_generations,
             product_ui: ProductSurfaceUi::default(),
             overlay_ui: StudioOverlayUi::default(),
             orchestrator: AgentOrchestrator::default(),
@@ -842,6 +1126,7 @@ impl StudioRuntime {
             last_selected_key: None,
             product_keys_received: Vec::new(),
             authoring: AuthoringUiState::default(),
+            workbench: WorkbenchUiState::default(),
             product_events_dispatched: 0,
             selected_node: None,
             width,
@@ -923,6 +1208,8 @@ impl StudioRuntime {
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
         self.overlay_ui.authoring = self.authoring.clone();
+        self.workbench.sync_from_project(&self.session.project);
+        self.overlay_ui.workbench = self.workbench.clone();
         self.selected_node = self
             .session
             .selection
@@ -942,6 +1229,12 @@ impl StudioRuntime {
                 dst.draft = src.draft.clone();
             }
         }
+        self.workbench.rename_module = self.overlay_ui.workbench.rename_module.clone();
+        self.workbench.rename_old = self.overlay_ui.workbench.rename_old.clone();
+        self.workbench.rename_new = self.overlay_ui.workbench.rename_new.clone();
+        self.workbench.asset_source_path = self.overlay_ui.workbench.asset_source_path.clone();
+        self.workbench.asset_rel_path = self.overlay_ui.workbench.asset_rel_path.clone();
+        self.workbench.asset_license = self.overlay_ui.workbench.asset_license.clone();
     }
 
     /// Drain widget messages emitted by `IcedSurface` passes while enforcing a
@@ -1055,6 +1348,54 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::AcceptSlotProposal(idx) => {
                 self.accept_slot_proposal_action(idx);
+            }
+            StudioOverlayMsg::ToggleWorkbench => {
+                self.workbench.open = !self.workbench.open;
+            }
+            StudioOverlayMsg::SelectWorkbenchTab(tab) => {
+                self.workbench.open = true;
+                self.workbench.tab = tab;
+            }
+            StudioOverlayMsg::SelectWorkbenchFile(idx) => {
+                if idx < self.workbench.files.len() {
+                    self.workbench.selected_file_idx = idx;
+                }
+            }
+            StudioOverlayMsg::RenameModuleChanged(val) => {
+                self.workbench.rename_module = val;
+            }
+            StudioOverlayMsg::RenameOldChanged(val) => {
+                self.workbench.rename_old = val;
+            }
+            StudioOverlayMsg::RenameNewChanged(val) => {
+                self.workbench.rename_new = val;
+            }
+            StudioOverlayMsg::PreviewCrossFileRename => {
+                self.workbench.preview_rename(&self.session.project);
+            }
+            StudioOverlayMsg::ApplyCrossFileRename => {
+                self.workbench.apply_rename(&mut self.session);
+                self.restore_selection_after_edit();
+            }
+            StudioOverlayMsg::AssetSourceChanged(val) => {
+                self.workbench.asset_source_path = val;
+            }
+            StudioOverlayMsg::AssetKindChanged(kind) => {
+                self.workbench.asset_kind = kind;
+            }
+            StudioOverlayMsg::AssetRelPathChanged(val) => {
+                self.workbench.asset_rel_path = val;
+            }
+            StudioOverlayMsg::AssetLicenseChanged(val) => {
+                self.workbench.asset_license = val;
+            }
+            StudioOverlayMsg::ImportAsset => {
+                self.workbench
+                    .import_asset(&mut self.session, &mut self.asset_generations);
+            }
+            StudioOverlayMsg::UndoLastAsset => {
+                self.workbench
+                    .undo_last_asset(&mut self.session, &mut self.asset_generations);
             }
         }
         self.sync_surfaces();
@@ -1956,6 +2297,30 @@ impl StudioRuntime {
                     self.authoring.ai_prompt = text.clone();
                     self.overlay_ui.authoring.ai_prompt = text.clone();
                     receiver = "studio_overlay".to_string();
+                } else if id == "rename-module-input" {
+                    self.workbench.rename_module = text.clone();
+                    self.overlay_ui.workbench.rename_module = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "rename-old-input" {
+                    self.workbench.rename_old = text.clone();
+                    self.overlay_ui.workbench.rename_old = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "rename-new-input" {
+                    self.workbench.rename_new = text.clone();
+                    self.overlay_ui.workbench.rename_new = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "asset-source-input" {
+                    self.workbench.asset_source_path = text.clone();
+                    self.overlay_ui.workbench.asset_source_path = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "asset-relpath-input" {
+                    self.workbench.asset_rel_path = text.clone();
+                    self.overlay_ui.workbench.asset_rel_path = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if id == "asset-license-input" {
+                    self.workbench.asset_license = text.clone();
+                    self.overlay_ui.workbench.asset_license = text.clone();
+                    receiver = "studio_overlay".to_string();
                 } else if let Some(idx) = id
                     .strip_prefix("inspector-input-")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -2112,7 +2477,24 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
     {
         return Some(StudioOverlayMsg::AcceptSlotProposal(idx));
     }
+    if let Some(idx) = id
+        .strip_prefix("workbench-file-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::SelectWorkbenchFile(idx));
+    }
     match id {
+        "workbench-toggle" => Some(StudioOverlayMsg::ToggleWorkbench),
+        "workbench-tab-files" => Some(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Files)),
+        "workbench-tab-assets" => Some(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Assets)),
+        "rename-preview-btn" => Some(StudioOverlayMsg::PreviewCrossFileRename),
+        "rename-apply-btn" => Some(StudioOverlayMsg::ApplyCrossFileRename),
+        "asset-kind-png" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Png)),
+        "asset-kind-mesh" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::MeshJson)),
+        "asset-kind-ogg" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Ogg)),
+        "asset-kind-wav" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Wav)),
+        "asset-import-btn" => Some(StudioOverlayMsg::ImportAsset),
+        "asset-undo-btn" => Some(StudioOverlayMsg::UndoLastAsset),
         "mode-create" => Some(StudioOverlayMsg::SetMode(InteractionMode::Create)),
         "mode-edit" => Some(StudioOverlayMsg::SetMode(InteractionMode::Edit)),
         "mode-play" => Some(StudioOverlayMsg::SetMode(InteractionMode::Play)),

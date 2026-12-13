@@ -59,7 +59,7 @@
 > | **PLAN-015** · Desktop Launcher & Prompt-to-Prototype UI | `PLAN-010`、`PLAN-011` | **已完成并合入 `main`**（`78/78` 全绿，`auto-forge.exe` 无参启动 Launcher、App/2D/3D Prompt 新建、最近工程异构切换释放、`winit` 键盘转发与隔离本地设置，见 [015](../plans/archive/015-desktop-launcher-and-prompt-to-prototype-ui.md)） |
 > | **PLAN-016** · Interactive AI Bar, Editable Inspector & Scope Dialogs | `PLAN-015`、`PLAN-013` | **已完成并合入 `main`**（`84/84` 全绿，`StudioOverlayUi` 升级为可编辑 Inspector 表单、`Ctrl+Z`/`Ctrl+Y`、底部 AI Prompt/Diff 预览栏、`ScopeCoordinator` 三级确认弹窗、`CreationSlot` 引导与 `Play` 模式严格隔离，见 [016](../plans/archive/016-interactive-ai-bar-editable-inspector-and-scope-dialogs.md)） |
 > | **PLAN-017** · Live 2D Canvas & Interactive 3D Viewport | `PLAN-015`、`PLAN-011` | **已完成并合入 `main`**（`86/86` 全绿，`Canvas2dProgram` 真实着色 2D 画布/选中高亮与 `Play` 移动、`View3dGpuSession` 轨道/平移/缩放相机、选中高亮及同帧 `raycast` 同步，见 [017](../plans/archive/017-live-2d-canvas-and-interactive-3d-viewport.md)） |
-> | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | 可折叠左侧工程文件树与跨文件重命名预览（`plan_cross_file_rename`）、PNG/Mesh/Audio 资产工作台导入与热替换 UI |
+> | **PLAN-018** · Multi-File Explorer & Asset Workbench UI | `PLAN-016`、`PLAN-013` | **已完成并合入 `main`**（可折叠左侧 Workbench 抽屉、多文件树（排除 `.forge/`）、跨文件重命名预览/应用/Undo、`AssetWorkbench` + `AssetGenerationManager` 导入热替换/撤销与错误内联诊断、与 `Play` 模式强制隐藏，见 [018](../plans/archive/018-multifile-explorer-and-asset-workbench-ui.md)） |
 > | **PLAN-019** · Windowed Standalone `.exe` Player & One-Click Export | `PLAN-016`、`PLAN-017`、`PLAN-014` | 零创作依赖的 `forge-player.exe` 升级为 App / 2D / 3D 真 GPU 窗口运行器（保留 `--verify`），并在 Studio 提供一键导出 `.exe` 弹窗与门禁诊断 |
 >
 > **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `015–019` 完成前继续保持具名 `NOT_RUN`。
