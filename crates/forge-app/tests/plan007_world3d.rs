@@ -38,7 +38,7 @@ fn v_world_enter() {
         template_id: TemplateRegistry::default_id_for(PrototypeKind::Game3D).into(),
     };
     proto.submit_prototype(&req, &provider, &cancel).unwrap();
-    let mut recents = RecentProjectsStore::open(&tmp.path().join("recents.json")).unwrap();
+    let mut recents = RecentProjectsStore::open(tmp.path().join("recents.json")).unwrap();
     let _home_sess = proto
         .accept_prototype("w3d-enter-home", None, &mut recents)
         .unwrap();
@@ -277,7 +277,7 @@ fn v_world_edit() {
     let scene_dir = tmp.path().join("edit_scene");
     let tracker = World3dOwnerTracker::new();
     let (mut session, mut world) = init_dusk_island_project(&scene_dir, false, &tracker).unwrap();
-    let _ = session.set_mode(InteractionMode::Edit);
+    session.set_mode(InteractionMode::Edit);
 
     let mesh_sha_before = fs::read(scene_dir.join(LIGHTHOUSE_MESH_ASSET_REL)).unwrap();
     let mesh_hash_before = forge_app::world3d::file_sha256(&mesh_sha_before);
@@ -443,7 +443,7 @@ fn v_world_fail() {
     let scene_dir = tmp.path().join("fail_scene");
     let tracker = World3dOwnerTracker::new();
     let (mut session, mut world) = init_dusk_island_project(&scene_dir, false, &tracker).unwrap();
-    let _ = session.set_mode(InteractionMode::Edit);
+    session.set_mode(InteractionMode::Edit);
 
     // 1. Reordered/duplicate instance_id and unmapped source_key must be rejected cleanly
     let b_pos = world

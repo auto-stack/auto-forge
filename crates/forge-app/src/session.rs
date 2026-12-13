@@ -1,17 +1,29 @@
 use crate::mode::{AppDispatcher, DispatchAction, InteractionMode};
 use ace_av::age_component::ComponentFieldValue;
+use forge_outputs::{
+    build_a2r_output, build_ac_output, OutputBackend, OutputError, OutputManifest, OutputRequest,
+};
 use forge_project::{
-    Changeset, EditIntent, ForgeProject, ProjectError, ProjectRevision, PublishFault,
-    SourceEntryKind, SourceKey, UndoOutcome,
+    export_source_package, Changeset, EditIntent, ForgeProject, ProjectError, ProjectRevision,
+    PublishFault, SourceEntryKind, SourceKey, SourcePackageError, UndoOutcome,
+    SUPPORTED_SDK_VERSION,
+};
+use forge_runtime::live::{
+    LiveAcceptOutcome, LiveEditSession, LiveError, LiveObservation, PreservationAllowlist,
 };
 use forge_runtime::preview::OwnerRegistry;
 use forge_runtime::selection::validate_selection;
+use forge_runtime::world3d::{
+    World3dError, World3dOwnerTracker, World3dPickOutcome, World3dSession,
+};
 use forge_runtime::{
     HitElement, Observation, PreviewGrants, PreviewRequest, PreviewSession, RuntimeError,
     Selection, ViewportTransform,
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
 use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,17 +60,43 @@ pub enum ForgeAppError {
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
 
+    #[error(transparent)]
+    Live(#[from] LiveError),
+
+    #[error(transparent)]
+    World3d(#[from] World3dError),
+
+    #[error(transparent)]
+    Output(#[from] OutputError),
+
+    #[error(transparent)]
+    SourcePackage(#[from] SourcePackageError),
+
     #[error("no candidate preview is currently active")]
     NoPendingCandidate,
+
+    #[error("no incompatible schema reset is awaiting confirmation")]
+    NoPendingReset,
+
+    #[error("no 3D scene session is attached to this app session")]
+    NoWorld3dAttached,
 
     #[error("editor action rejected in Play mode")]
     DisallowedInPlayMode,
 }
 
+pub struct PendingReset {
+    pub changeset: Changeset,
+    pub reset_scope: Vec<String>,
+}
+
 pub struct ForgeAppSession {
     pub project: ForgeProject,
     pub live: PreviewSession,
+    pub live_edit: Option<LiveEditSession>,
+    pub world3d: Option<World3dSession>,
     pub candidate: Option<CandidatePreview>,
+    pub pending_reset: Option<PendingReset>,
     pub dispatcher: AppDispatcher,
     pub selection: Option<Selection>,
     pub inspector: Option<InspectorState>,
@@ -87,7 +125,10 @@ impl ForgeAppSession {
         Ok(Self {
             project,
             live,
+            live_edit: None,
+            world3d: None,
             candidate: None,
+            pending_reset: None,
             dispatcher: AppDispatcher::new(),
             selection: None,
             inspector: None,
@@ -327,6 +368,247 @@ impl ForgeAppSession {
         if let Some(mut cand) = self.candidate.take() {
             cand.session.close();
         }
+        self.pending_reset = None;
+    }
+
+    /// Initializes or returns the live state-preserving session for Widget applications.
+    pub fn enable_live_editing(
+        &mut self,
+        allowlist: PreservationAllowlist,
+        dispatch_start: bool,
+    ) -> Result<&mut LiveEditSession, ForgeAppError> {
+        if self.live_edit.is_none() {
+            let live_edit = LiveEditSession::open(
+                &self.project,
+                allowlist,
+                self.registry.clone(),
+                dispatch_start,
+            )?;
+            self.live_edit = Some(live_edit);
+        }
+        Ok(self.live_edit.as_mut().expect("live_edit just initialized"))
+    }
+
+    /// Dispatches a live product event to the unified `LiveEditSession` (preserving
+    /// live state across upcoming compatible swaps) and keeps `PreviewSession` synced.
+    pub fn dispatch_live_event(
+        &mut self,
+        msg: &str,
+        args: &[ComponentFieldValue],
+    ) -> Result<LiveObservation, ForgeAppError> {
+        if self.live_edit.is_none() {
+            self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
+        }
+        let obs = self
+            .live_edit
+            .as_mut()
+            .expect("live_edit active")
+            .dispatch_live(msg, args)?;
+        let _ = self.live.dispatch_event(msg, args);
+        Ok(obs)
+    }
+
+    pub fn live_observation(&mut self) -> Result<LiveObservation, ForgeAppError> {
+        if self.live_edit.is_none() {
+            self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
+        }
+        Ok(self
+            .live_edit
+            .as_mut()
+            .expect("live_edit active")
+            .observe()?)
+    }
+
+    /// Accepts the active candidate preview through `LiveEditSession`:
+    /// - Compatible edits swap at frame boundary preserving allowlisted state without Stop/Run;
+    /// - Incompatible edits return `NeedsResetConfirmation` keeping the previous session live.
+    pub fn accept_preview_live(
+        &mut self,
+        fault: Option<PublishFault>,
+    ) -> Result<LiveAcceptOutcome, ForgeAppError> {
+        if self.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let Some(mut cand) = self.candidate.take() else {
+            return Err(ForgeAppError::NoPendingCandidate);
+        };
+        if self.live_edit.is_none() {
+            self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
+        }
+        let cand_files = self.project.preview_files_for_changeset(&cand.changeset)?;
+        let live_edit = self.live_edit.as_mut().expect("live_edit active");
+        let prep_res =
+            live_edit.begin_candidate_preview(&cand_files, &self.project.asset_files, false);
+        if let Err(err) = prep_res {
+            cand.session.close();
+            return Err(ForgeAppError::Live(err));
+        }
+
+        let outcome = match live_edit.accept_preview_at_frame_boundary(
+            &mut self.project,
+            &cand.changeset,
+            fault,
+        ) {
+            Ok(out) => out,
+            Err(err) => {
+                cand.session.close();
+                return Err(ForgeAppError::Live(err));
+            }
+        };
+        cand.session.close();
+
+        match &outcome {
+            LiveAcceptOutcome::Swapped { .. } => {
+                self.pending_reset = None;
+                self.restart_live_session()?;
+            }
+            LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
+                self.pending_reset = Some(PendingReset {
+                    changeset: cand.changeset,
+                    reset_scope: reset_scope.clone(),
+                });
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub fn confirm_incompatible_reset(
+        &mut self,
+        fault: Option<PublishFault>,
+        dispatch_start: bool,
+    ) -> Result<LiveObservation, ForgeAppError> {
+        if self.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let Some(pending) = self.pending_reset.take() else {
+            return Err(ForgeAppError::NoPendingReset);
+        };
+        if self.live_edit.is_none() {
+            self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
+        }
+        let obs = self
+            .live_edit
+            .as_mut()
+            .expect("live_edit active")
+            .confirm_explicit_reset(&mut self.project, &pending.changeset, fault, dispatch_start)?;
+        self.restart_live_session()?;
+        Ok(obs)
+    }
+
+    pub fn cancel_incompatible_reset(&mut self) {
+        self.pending_reset = None;
+        if let Some(le) = self.live_edit.as_mut() {
+            le.cancel_pending_preview();
+        }
+    }
+
+    pub fn undo_live(&mut self) -> Result<LiveObservation, ForgeAppError> {
+        self.reject_preview();
+        if self.live_edit.is_none() {
+            self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
+        }
+        let obs = self
+            .live_edit
+            .as_mut()
+            .expect("live_edit active")
+            .undo_preserving_live_state(&mut self.project)?;
+        self.restart_live_session()?;
+        Ok(obs)
+    }
+
+    /// Attaches a unified `World3dSession` backed by this session's current `ForgeProject`.
+    pub fn attach_world3d(&mut self, tracker: &World3dOwnerTracker) -> Result<(), ForgeAppError> {
+        if let Some(mut old) = self.world3d.take() {
+            old.close();
+        }
+        let world = World3dSession::open(
+            &self.project.revision.project_id,
+            self.project.revision.seq,
+            &self.project.source_files,
+            &self.project.asset_files,
+            &self.project.source_index,
+            tracker,
+        )?;
+        self.world3d = Some(world);
+        Ok(())
+    }
+
+    /// Routes a 3D viewport pointer pick under unified `InteractionMode`:
+    /// Edit/Create updates selection & inspector (Play disallows editing picks).
+    pub fn pick_world3d(
+        &mut self,
+        pointer_logical: [f32; 2],
+        expected_revision: u64,
+        is_navigating: bool,
+    ) -> Result<World3dPickOutcome, ForgeAppError> {
+        if self.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let Some(world) = self.world3d.as_ref() else {
+            return Err(ForgeAppError::NoWorld3dAttached);
+        };
+        let outcome =
+            world.pick_at_logical_point(pointer_logical, expected_revision, is_navigating)?;
+        if let World3dPickOutcome::Instance {
+            ref instance_name,
+            ref source_key,
+            ..
+        } = outcome
+        {
+            let sel = Selection {
+                project_id: self.project.revision.project_id.clone(),
+                revision_seq: self.project.revision.seq,
+                session_id: self.live.session_id,
+                frame_seq: world.revision_seq,
+                source_key: Some(source_key.clone()),
+                instance_path: vec![instance_name.clone()],
+                is_readonly: false,
+                readonly_reason: None,
+            };
+            self.inspector = Some(self.build_inspector(&sel));
+            self.selection = Some(sel);
+        }
+        Ok(outcome)
+    }
+
+    /// Exports the current project via `forge.source-package/1` and `forge-outputs`
+    /// (enforcing pending-slot gates and leaving last-good output untouched on failure).
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_product(
+        &self,
+        backend: OutputBackend,
+        output_root: &Path,
+        ac_text_runtime_lib: Option<PathBuf>,
+        grants: Vec<String>,
+        asset_licenses: &BTreeMap<String, (String, String)>,
+        simulate_publish_fault: bool,
+    ) -> Result<OutputManifest, ForgeAppError> {
+        let stage = TempDir::new().map_err(RuntimeError::Io)?;
+        let pkg_dir = stage.path().join("source_pkg");
+        export_source_package(&self.project, asset_licenses, &grants, &pkg_dir)?;
+        let req = OutputRequest {
+            source_package_dir: pkg_dir,
+            output_root: output_root.to_path_buf(),
+            backend,
+            sdk_identity: SUPPORTED_SDK_VERSION.into(),
+            grants,
+            ac_text_runtime_lib,
+            rustc_path: None,
+            simulate_publish_fault,
+        };
+        let manifest = match backend {
+            OutputBackend::Ac => build_ac_output(&req)?,
+            OutputBackend::A2r => build_a2r_output(&req)?,
+            OutputBackend::Av => {
+                return Err(ForgeAppError::Output(OutputError::BuildFailed {
+                    backend: "av".into(),
+                    reason:
+                        "export_product requires OutputBackend::Ac or OutputBackend::A2r; AV runs in-session"
+                            .into(),
+                }));
+            }
+        };
+        Ok(manifest)
     }
 
     /// Accept the active candidate preview: commit via transactional journal,
@@ -338,6 +620,7 @@ impl ForgeAppSession {
         let Some(mut cand) = self.candidate.take() else {
             return Err(ForgeAppError::NoPendingCandidate);
         };
+        self.pending_reset = None;
         let res = self.project.apply_changeset(&cand.changeset, fault);
         cand.session.close();
         let rev = res?;
@@ -383,6 +666,12 @@ impl ForgeAppSession {
 
     pub fn close(mut self) {
         self.reject_preview();
+        if let Some(le) = self.live_edit.take() {
+            le.close();
+        }
+        if let Some(mut w) = self.world3d.take() {
+            w.close();
+        }
         self.live.close();
     }
 }

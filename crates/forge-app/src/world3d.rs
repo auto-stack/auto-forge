@@ -566,14 +566,11 @@ impl World3dCoordinator {
             vec!["sunset_sun_warmth".into()],
         );
         let prompt = format!(
-            "Scene-level lighting request for named light `sunset_sun` (current color `{}`, current warmth `{}`): {user_prompt}\n\
+            "Scene-level lighting request for named light `sunset_sun` (current color `{},{},{}`, current warmth `{}`): {user_prompt}\n\
              STRICT RULE: ONLY modify `var sunset_sun_color str` (warmer orange/amber RGB) and/or `var sunset_sun_warmth int` (higher warmth integer, e.g. 90). Do NOT alter lighthouse heights or positions.",
-            format!(
-                "{},{},{}",
-                orig_cfg.sunset_sun.color_rgb[0],
-                orig_cfg.sunset_sun.color_rgb[1],
-                orig_cfg.sunset_sun.color_rgb[2]
-            ),
+            orig_cfg.sunset_sun.color_rgb[0],
+            orig_cfg.sunset_sun.color_rgb[1],
+            orig_cfg.sunset_sun.color_rgb[2],
             orig_cfg.sunset_sun.warmth
         );
 

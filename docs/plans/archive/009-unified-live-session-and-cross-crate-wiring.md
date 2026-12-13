@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-009
-status: drafting
+status: completed
 feature_name: AutoForge Unified Live Session · 底座合流、热更新与导出接线
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-001, auto-forge/PLAN-004, auto-forge/PLAN-007, auto-forge/PLAN-008]
 supersedes_spec_components: []
@@ -79,20 +79,20 @@ Rust 2021 工作区、ACE AV、AGE `agp::render3d::raycast`、`forge-outputs`（
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `forge-app -> forge-outputs` 依赖无环并冻结接口签名至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）在 `crates/forge-app/Cargo.toml` 接入依赖并创建 `tests/plan009_unified.rs`。[AC-01]
-- [ ] T-03 / work（T-02）更新 `apps/forge/src/front/app.at` 并实现 `ForgeAppSession` 的 `LiveEditSession` 热更新与重置门控接线。[AC-02]
-- [ ] T-04 / work（T-03）在 `ForgeAppSession` 接入 `World3dSession` 联动与 `export_product` 门禁导出。[AC-02]
-- [ ] T-05 / work（T-04）通过 `plan009_unified` 4 用例并复跑 `fmt`、`clippy` 与全工作区回归。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查所有 V 用例、错误隔离与 `OwnerRegistry` 计数归零。[AC-04]
-- [ ] T-07 / merge（T-06 通过）撰写 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试、运行 `wt-guard.ps1` 清理工作树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `forge-app -> forge-outputs` 依赖无环并冻结接口签名至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）在 `crates/forge-app/Cargo.toml` 接入依赖并创建 `tests/plan009_unified.rs`。[AC-01]
+- [x] T-03 / work（T-02）更新 `apps/forge/src/front/app.at` 并实现 `ForgeAppSession` 的 `LiveEditSession` 热更新与重置门控接线。[AC-02]
+- [x] T-04 / work（T-03）在 `ForgeAppSession` 接入 `World3dSession` 联动与 `export_product` 门禁导出。[AC-02]
+- [x] T-05 / work（T-04）通过 `plan009_unified` 4 用例并复跑 `fmt`、`clippy` 与全工作区回归。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查所有 V 用例、错误隔离与 `OwnerRegistry` 计数归零。[AC-04]
+- [x] T-07 / merge（T-06 通过）撰写 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试、运行 `wt-guard.ps1` 清理工作树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-009/auto-forge`，分支 `codex/plan-forge-009-dev`，记录目录 `D:/autostack/plan-artifacts/plan-009/auto-forge/`。
 
 ## 9. 复审记录
 
-2026-12-13 · stage: new · PLAN-009 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 DAG 与工作区无环边界已核。next: work，立项实施时按 T-01 启动。
+2026-12-13 · stage: closeout · PLAN-009 r1 · outcome: pass。`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与全工作区 `53/53` 集成测试全部通过；Spec [unified-live-session-and-export-wiring.md](../../specs/unified-live-session-and-export-wiring.md) 已沉淀。
 
 ## 10. 待澄清事项
 

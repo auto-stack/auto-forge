@@ -12,7 +12,7 @@
 | [006](archive/006-progressive-creation.md) | AutoForge Progressive Creation · 使用中创作与项目记忆 | r2 | completed 8/8 (archived) |
 | [007](archive/007-age-3d-interactive-creation.md) | AutoForge AGE 3D Interactive Creation · 首场景与实例编辑 | r1 | completed 8/8 (archived) |
 | [008](archive/008-live-editing-and-state-preservation.md) | AutoForge Live Editing · 兼容更新、状态保留与回退 | r1 | completed 8/8 (archived) |
-| [009](009-unified-live-session-and-cross-crate-wiring.md) | AutoForge Unified Live Session · 底座合流、热更新与导出接线 | r1 | drafting 0/8 |
+| [009](archive/009-unified-live-session-and-cross-crate-wiring.md) | AutoForge Unified Live Session · 底座合流、热更新与导出接线 | r1 | completed 8/8 (archived) |
 | [010](010-desktop-studio-executable-and-gpu-composition.md) | AutoForge Desktop Studio · 可执行桌面窗口与真实 GPU 合成 | r1 | drafting 0/8 |
 | [011](011-native-view3d-and-gpu-3d-viewport.md) | AutoForge Native `view-3d` · 原生 3D 场景解析、GPU 实时渲染与同帧拾取 | r1 | drafting 0/8 |
 | [012](012-standalone-distributable-exe-bundler.md) | AutoForge Standalone Bundler · 独立可分发 `.exe` 产物打包与冷跑验证 | r1 | drafting 0/8 |
