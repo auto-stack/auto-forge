@@ -1,0 +1,32 @@
+[package]
+name = "forge-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AutoForge V2 desktop Studio binary (auto-forge.exe) with real winit + wgpu + IcedSurface + PortalQuadPipeline composition"
+
+[[bin]]
+name = "auto-forge"
+path = "src/main.rs"
+
+[dependencies]
+forge-project = { path = "../forge-project" }
+forge-runtime = { path = "../forge-runtime" }
+forge-agent = { path = "../forge-agent" }
+forge-app = { path = "../forge-app" }
+forge-outputs = { path = "../forge-outputs" }
+agp = { path = "../../../auto-ui/crates/autographics-prototype" }
+iced = { version = "0.14.0", features = ["tokio", "advanced", "unconditional-rendering"] }
+iced_wgpu = "0.14.0"
+winit = "0.30.13"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[test]]
+name = "plan010_studio"
+path = "tests/plan010_studio.rs"

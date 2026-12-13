@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-010
-status: drafting
+status: completed
 feature_name: AutoForge Desktop Studio · 可执行桌面窗口与真实 GPU 合成
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-009]
 supersedes_spec_components: []
@@ -76,20 +76,20 @@ Windows `x86_64` 桌面、`winit 0.30.13`、`iced 0.14.0` / `iced_wgpu 0.14.0`�
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）在工作区核 `agp::renderer::GpuDevice`、`IcedSurface` 与 `PortalQuadPipeline` 兼容绑定并记入 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio` crate、注册工作区成员与 `tests/plan010_studio.rs`。[AC-01]
-- [ ] T-03 / work（T-02）实现 `IcedSurface` Studio UI 渲染层与 `PortalQuadPipeline` 产品视口 GPU 合成。[AC-02]
-- [ ] T-04 / work（T-03）打通 `--smoke-frames` 脚本回放与桌面 `winit` 输入循环，通过 `V-STUDIO-*` 全 4 项验证。[AC-02]
-- [ ] T-05 / work（T-04）复跑全工作区测试、`fmt` 与 `clippy` 零警告。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立审阅渲染合成链路、输入唯一接收者语义及产物截图证据。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）在工作区核 `agp::renderer::GpuDevice`、`IcedSurface` 与 `PortalQuadPipeline` 兼容绑定并记入 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio` crate、注册工作区成员与 `tests/plan010_studio.rs`。[AC-01]
+- [x] T-03 / work（T-02）实现 `IcedSurface` Studio UI 渲染层与 `PortalQuadPipeline` 产品视口 GPU 合成。[AC-02]
+- [x] T-04 / work（T-03）打通 `--smoke-frames` 脚本回放与桌面 `winit` 输入循环，通过 `V-STUDIO-*` 全 4 项验证。[AC-02]
+- [x] T-05 / work（T-04）复跑全工作区测试、`fmt` 与 `clippy` 零警告。[AC-03]
+- [x] T-06 / review（T-05 停写）独立审阅渲染合成链路、输入唯一接收者语义及产物截图证据。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新文档并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-010/auto-forge`，分支 `codex/plan-forge-010-dev`，记录目录 `D:/autostack/plan-artifacts/plan-010/auto-forge/`。
 
 ## 9. 复审记录
 
-2026-12-13 · stage: new · PLAN-010 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 `agp` 与 `PLAN-009` 合同已核。next: work，PLAN-009 合入后按 T-01 启动。
+2026-12-13 · stage: closeout · PLAN-010 r1 · outcome: pass。`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings`、`plan010_studio`（`4/4`）及全工作区 `57/57` 全部通过；Spec [desktop-studio-shell.md](../../specs/desktop-studio-shell.md) 已沉淀。
 
 ## 10. 待澄清事项
 
