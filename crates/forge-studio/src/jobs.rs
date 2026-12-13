@@ -1,0 +1,483 @@
+//! Background worker manager for non-blocking AI proposals, prototype trial generation,
+//! and standalone `.exe` bundle exports with real [`CancelToken`] cancellation.
+
+use forge_agent::{
+    AgentError, AgentPort, CancelToken, ContentBlockDelta, ContextSnapshot, JobRecord,
+    ProviderReply, StreamEvent,
+};
+use forge_app::prototype::PrototypeAsyncPrep;
+use forge_app::PrototypeKind;
+use forge_outputs::{build_standalone_bundle, StandaloneBundleManifest, StandaloneBundleRequest};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundJobKind {
+    AiProposal,
+    CreatePrototypeTrial,
+    BuildStandaloneBundle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobProgress {
+    pub job_id: String,
+    pub kind: BackgroundJobKind,
+    pub stage: String,
+    pub stream_chars: usize,
+    pub preview_text: String,
+}
+
+pub struct AiProposalFinished {
+    pub job_id: String,
+    pub submitted_revision_seq: u64,
+    pub provider_name: String,
+    pub record: JobRecord,
+    pub ctx: ContextSnapshot,
+    pub cancel: CancelToken,
+    pub reply: Result<ProviderReply, AgentError>,
+    pub stream_events: Vec<StreamEvent>,
+}
+
+pub struct PrototypeTrialFinished {
+    pub job_id: String,
+    pub prep: PrototypeAsyncPrep,
+    pub provider: Arc<dyn AgentPort>,
+    pub kind: PrototypeKind,
+    pub slug: String,
+    pub prompt: String,
+    pub cancel: CancelToken,
+    pub reply: Result<ProviderReply, AgentError>,
+}
+
+pub enum JobEvent {
+    Progress(JobProgress),
+    AiProposalFinished(Box<AiProposalFinished>),
+    PrototypeTrialFinished(Box<PrototypeTrialFinished>),
+    BundleFinished {
+        job_id: String,
+        bundle_root: PathBuf,
+        result: Box<Result<StandaloneBundleManifest, String>>,
+    },
+    Cancelled {
+        job_id: String,
+        kind: BackgroundJobKind,
+    },
+}
+
+enum RawWorkerMsg {
+    Progress(JobProgress),
+    AiProposalFinished(Box<AiProposalFinished>),
+    PrototypeTrialFinished(Box<PrototypeTrialFinished>),
+    BundleFinished {
+        job_id: String,
+        stage_dir: PathBuf,
+        bundle_root: PathBuf,
+        cancelled: bool,
+        result: Box<Result<StandaloneBundleManifest, String>>,
+    },
+}
+
+struct ActiveJob {
+    job_id: String,
+    kind: BackgroundJobKind,
+    cancel: CancelToken,
+    cancelled_locally: bool,
+    handle: Option<JoinHandle<()>>,
+}
+
+pub struct BackgroundJobManager {
+    tx: Sender<RawWorkerMsg>,
+    rx: Receiver<RawWorkerMsg>,
+    active: Vec<ActiveJob>,
+    next_seq: u64,
+}
+
+impl Default for BackgroundJobManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BackgroundJobManager {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tx,
+            rx,
+            active: Vec::new(),
+            next_seq: 1,
+        }
+    }
+
+    pub fn has_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    pub fn has_active_kind(&self, kind: BackgroundJobKind) -> bool {
+        self.active.iter().any(|j| j.kind == kind)
+    }
+
+    pub fn active_cancel_token(&self, kind: BackgroundJobKind) -> Option<CancelToken> {
+        self.active
+            .iter()
+            .rev()
+            .find(|j| j.kind == kind)
+            .map(|j| j.cancel.clone())
+    }
+
+    pub fn cancel_kind(&mut self, kind: BackgroundJobKind) -> Vec<String> {
+        let mut ids = Vec::new();
+        for job in &mut self.active {
+            if job.kind == kind {
+                job.cancel.cancel();
+                job.cancelled_locally = true;
+                ids.push(job.job_id.clone());
+            }
+        }
+        ids
+    }
+
+    pub fn cancel_all(&mut self) {
+        for job in &mut self.active {
+            job.cancel.cancel();
+            job.cancelled_locally = true;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_ai_proposal(
+        &mut self,
+        job_id: String,
+        submitted_revision_seq: u64,
+        provider: Arc<dyn AgentPort>,
+        record: JobRecord,
+        ctx: ContextSnapshot,
+        prompt: String,
+        cancel: CancelToken,
+    ) -> String {
+        // Supersede any stale in-flight AI proposal automatically.
+        let _ = self.cancel_kind(BackgroundJobKind::AiProposal);
+        let tx = self.tx.clone();
+        let jid = job_id.clone();
+        let worker_cancel = cancel.clone();
+        let handle = thread::Builder::new()
+            .name(format!("autoforge-ai-{job_id}"))
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || {
+                let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                    job_id: jid.clone(),
+                    kind: BackgroundJobKind::AiProposal,
+                    stage: format!("Contacting {}", provider.name()),
+                    stream_chars: 0,
+                    preview_text: String::new(),
+                }));
+
+                let mut stream_events = Vec::new();
+                let mut stream_chars = 0usize;
+                let mut preview_text = String::new();
+                let reply = provider.propose(&jid, &ctx, &prompt, &worker_cancel, &mut |ev| {
+                    update_stream_metrics(&ev, &mut stream_chars, &mut preview_text);
+                    stream_events.push(ev.clone());
+                    let stage = match &ev {
+                        StreamEvent::MessageStart { .. } => "Streaming response".to_string(),
+                        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
+                            ContentBlockDelta::ThinkingDelta { .. } => "Thinking...".to_string(),
+                            ContentBlockDelta::TextDelta { .. }
+                            | ContentBlockDelta::InputJsonDelta { .. } => {
+                                format!("Streaming ({stream_chars} chars)")
+                            }
+                        },
+                        StreamEvent::MessageDelta { .. } => "Finishing response".to_string(),
+                        StreamEvent::MessageStop => "Validating proposal".to_string(),
+                        StreamEvent::Error { message } => format!("Stream error: {message}"),
+                    };
+                    let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                        job_id: jid.clone(),
+                        kind: BackgroundJobKind::AiProposal,
+                        stage,
+                        stream_chars,
+                        preview_text: preview_text.clone(),
+                    }));
+                });
+
+                let _ = tx.send(RawWorkerMsg::AiProposalFinished(Box::new(
+                    AiProposalFinished {
+                        job_id: jid,
+                        submitted_revision_seq,
+                        provider_name: provider.name().to_string(),
+                        record,
+                        ctx,
+                        cancel: worker_cancel,
+                        reply,
+                        stream_events,
+                    },
+                )));
+            })
+            .expect("spawn ai proposal worker");
+
+        self.active.push(ActiveJob {
+            job_id: job_id.clone(),
+            kind: BackgroundJobKind::AiProposal,
+            cancel,
+            cancelled_locally: false,
+            handle: Some(handle),
+        });
+        job_id
+    }
+
+    pub fn spawn_prototype_trial(
+        &mut self,
+        prep: PrototypeAsyncPrep,
+        provider: Arc<dyn AgentPort>,
+        kind: PrototypeKind,
+        slug: String,
+        prompt: String,
+        cancel: CancelToken,
+    ) -> String {
+        let _ = self.cancel_kind(BackgroundJobKind::CreatePrototypeTrial);
+        let job_id = prep.req.request_id.clone();
+        let tx = self.tx.clone();
+        let jid = job_id.clone();
+        let worker_cancel = cancel.clone();
+        let prov_clone = Arc::clone(&provider);
+
+        let handle = thread::Builder::new()
+            .name(format!("autoforge-proto-{job_id}"))
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || {
+                let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                    job_id: jid.clone(),
+                    kind: BackgroundJobKind::CreatePrototypeTrial,
+                    stage: format!("Generating {} prototype", kind.as_str()),
+                    stream_chars: 0,
+                    preview_text: String::new(),
+                }));
+
+                let mut stream_chars = 0usize;
+                let mut preview_text = String::new();
+                let reply = prov_clone.propose(
+                    &prep.req.request_id,
+                    &prep.ctx,
+                    &prep.prompt_for_model,
+                    &worker_cancel,
+                    &mut |ev| {
+                        update_stream_metrics(&ev, &mut stream_chars, &mut preview_text);
+                        let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                            job_id: jid.clone(),
+                            kind: BackgroundJobKind::CreatePrototypeTrial,
+                            stage: format!("Staging trial ({stream_chars} chars)"),
+                            stream_chars,
+                            preview_text: preview_text.clone(),
+                        }));
+                    },
+                );
+
+                let _ = tx.send(RawWorkerMsg::PrototypeTrialFinished(Box::new(
+                    PrototypeTrialFinished {
+                        job_id: jid,
+                        prep,
+                        provider: prov_clone,
+                        kind,
+                        slug,
+                        prompt,
+                        cancel: worker_cancel,
+                        reply,
+                    },
+                )));
+            })
+            .expect("spawn prototype trial worker");
+
+        self.active.push(ActiveJob {
+            job_id: job_id.clone(),
+            kind: BackgroundJobKind::CreatePrototypeTrial,
+            cancel,
+            cancelled_locally: false,
+            handle: Some(handle),
+        });
+        job_id
+    }
+
+    pub fn spawn_bundle_export(
+        &mut self,
+        req: StandaloneBundleRequest,
+        stage_dir: PathBuf,
+    ) -> String {
+        let _ = self.cancel_kind(BackgroundJobKind::BuildStandaloneBundle);
+        let job_id = format!("bundle-{}", self.next_seq);
+        self.next_seq += 1;
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let tx = self.tx.clone();
+        let jid = job_id.clone();
+
+        let handle = thread::Builder::new()
+            .name(format!("autoforge-export-{job_id}"))
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || {
+                let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                    job_id: jid.clone(),
+                    kind: BackgroundJobKind::BuildStandaloneBundle,
+                    stage: "Compiling & staging bundle".to_string(),
+                    stream_chars: 0,
+                    preview_text: req.product_name.clone(),
+                }));
+
+                let result = if worker_cancel.is_cancelled() {
+                    Err("Export cancelled".to_string())
+                } else {
+                    build_standalone_bundle(&req).map_err(|e| e.to_string())
+                };
+
+                let _ = fs::remove_dir_all(&stage_dir);
+
+                let _ = tx.send(RawWorkerMsg::BundleFinished {
+                    job_id: jid,
+                    stage_dir,
+                    bundle_root: req.bundle_root,
+                    cancelled: worker_cancel.is_cancelled(),
+                    result: Box::new(result),
+                });
+            })
+            .expect("spawn bundle export worker");
+
+        self.active.push(ActiveJob {
+            job_id: job_id.clone(),
+            kind: BackgroundJobKind::BuildStandaloneBundle,
+            cancel,
+            cancelled_locally: false,
+            handle: Some(handle),
+        });
+        job_id
+    }
+
+    pub fn poll(&mut self) -> Vec<JobEvent> {
+        let mut out = Vec::new();
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                RawWorkerMsg::Progress(p) => {
+                    let is_cancelled = self
+                        .active
+                        .iter()
+                        .find(|j| j.job_id == p.job_id)
+                        .is_some_and(|j| j.cancelled_locally || j.cancel.is_cancelled());
+                    if !is_cancelled {
+                        out.push(JobEvent::Progress(p));
+                    }
+                }
+                RawWorkerMsg::AiProposalFinished(payload) => {
+                    let was_cancelled =
+                        self.finish_active(&payload.job_id) || payload.cancel.is_cancelled();
+                    if was_cancelled || matches!(payload.reply, Ok(ProviderReply::Cancelled)) {
+                        out.push(JobEvent::Cancelled {
+                            job_id: payload.job_id,
+                            kind: BackgroundJobKind::AiProposal,
+                        });
+                    } else {
+                        out.push(JobEvent::AiProposalFinished(payload));
+                    }
+                }
+                RawWorkerMsg::PrototypeTrialFinished(payload) => {
+                    let was_cancelled =
+                        self.finish_active(&payload.job_id) || payload.cancel.is_cancelled();
+                    if was_cancelled || matches!(payload.reply, Ok(ProviderReply::Cancelled)) {
+                        out.push(JobEvent::Cancelled {
+                            job_id: payload.job_id,
+                            kind: BackgroundJobKind::CreatePrototypeTrial,
+                        });
+                    } else {
+                        out.push(JobEvent::PrototypeTrialFinished(payload));
+                    }
+                }
+                RawWorkerMsg::BundleFinished {
+                    job_id,
+                    stage_dir,
+                    bundle_root,
+                    cancelled,
+                    result,
+                } => {
+                    let _ = fs::remove_dir_all(&stage_dir);
+                    let was_cancelled = self.finish_active(&job_id) || cancelled;
+                    if was_cancelled {
+                        out.push(JobEvent::Cancelled {
+                            job_id,
+                            kind: BackgroundJobKind::BuildStandaloneBundle,
+                        });
+                    } else {
+                        out.push(JobEvent::BundleFinished {
+                            job_id,
+                            bundle_root,
+                            result,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Block deterministically in headless tests until all active background jobs settle or `timeout` elapses.
+    pub fn wait_active_jobs_for_test(&mut self, timeout: Duration) -> Vec<JobEvent> {
+        let deadline = Instant::now() + timeout;
+        let mut collected = Vec::new();
+        loop {
+            collected.extend(self.poll());
+            if !self.has_active() || Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        collected.extend(self.poll());
+        collected
+    }
+
+    fn finish_active(&mut self, job_id: &str) -> bool {
+        if let Some(pos) = self.active.iter().position(|j| j.job_id == job_id) {
+            let mut job = self.active.remove(pos);
+            let cancelled = job.cancelled_locally || job.cancel.is_cancelled();
+            if let Some(handle) = job.handle.take() {
+                let _ = handle.join();
+            }
+            cancelled
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for BackgroundJobManager {
+    fn drop(&mut self) {
+        self.cancel_all();
+        for mut job in self.active.drain(..) {
+            if let Some(handle) = job.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+fn update_stream_metrics(ev: &StreamEvent, stream_chars: &mut usize, preview_text: &mut String) {
+    let delta = match ev {
+        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
+            ContentBlockDelta::TextDelta { text } => text.as_str(),
+            ContentBlockDelta::InputJsonDelta { partial_json } => partial_json.as_str(),
+            ContentBlockDelta::ThinkingDelta { thinking } => thinking.as_str(),
+        },
+        _ => return,
+    };
+    *stream_chars += delta.chars().count();
+    preview_text.push_str(delta);
+    const MAX_PREVIEW_BYTES: usize = 96;
+    if preview_text.len() > MAX_PREVIEW_BYTES {
+        let mut start = preview_text.len() - MAX_PREVIEW_BYTES;
+        while start < preview_text.len() && !preview_text.is_char_boundary(start) {
+            start += 1;
+        }
+        *preview_text = format!("...{}", &preview_text[start..]);
+    }
+}

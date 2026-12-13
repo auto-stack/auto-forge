@@ -5,13 +5,14 @@ use crate::authoring::{
 };
 use crate::canvas2d::{fit_2d_viewport, pick_shape_at_logical, Canvas2dProgram};
 use crate::export_modal::ExportModalState;
+use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
 use crate::workbench::{WorkbenchTab, WorkbenchUiState};
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use forge_agent::{
-    AgentOrchestrator, AgentPort, CancelToken, JobState, ProviderConfig, RealHttpProvider,
-    SecretString, TargetScope,
+    AgentOrchestrator, AgentPort, AsyncJobPreparation, CancelToken, JobState, ProviderConfig,
+    RealHttpProvider, SecretString, TargetScope,
 };
 use forge_app::assets::AssetKind;
 use forge_app::{
@@ -34,6 +35,7 @@ use iced_wgpu::core::{mouse, Event, Point, SmolStr};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Human-readable mode label shared across reports and UI badges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +331,7 @@ pub enum StudioOverlayMsg {
     ExportDirChanged(String),
     ExportBackendSelected(OutputBackend),
     BuildExportBundle,
+    CancelExport,
 }
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
@@ -734,6 +737,10 @@ impl SurfaceUi for StudioOverlayUi {
                     modal_col = modal_col.push(text(format!("Gate Blocked: {diag}")).size(11));
                 }
             }
+            if self.export_modal.in_flight && !self.export_modal.job_stage.is_empty() {
+                modal_col = modal_col
+                    .push(text(format!("Stage: {}", self.export_modal.job_stage)).size(11));
+            }
             if !self.export_modal.status.is_empty() {
                 modal_col = modal_col.push(text(&self.export_modal.status).size(11));
             }
@@ -744,20 +751,27 @@ impl SurfaceUi for StudioOverlayUi {
                 modal_col = modal_col.push(text(format!("Output Exe: {}", exe.display())).size(11));
             }
 
-            modal_col = modal_col.push(
-                row![
+            let mut modal_btns = row![container(
+                button(text("Build Bundle").size(12)).on_press(StudioOverlayMsg::BuildExportBundle),
+            )
+            .id(Id::from("export-build-btn"))]
+            .spacing(8);
+            if self.export_modal.in_flight {
+                modal_btns = modal_btns.push(
                     container(
-                        button(text("Build Bundle").size(12))
-                            .on_press(StudioOverlayMsg::BuildExportBundle),
+                        button(text("Cancel Export").size(12))
+                            .on_press(StudioOverlayMsg::CancelExport),
                     )
-                    .id(Id::from("export-build-btn")),
-                    container(
-                        button(text("Close").size(12)).on_press(StudioOverlayMsg::CloseExportModal),
-                    )
-                    .id(Id::from("export-close-btn")),
-                ]
-                .spacing(8),
+                    .id(Id::from("export-cancel-btn")),
+                );
+            }
+            modal_btns = modal_btns.push(
+                container(
+                    button(text("Close").size(12)).on_press(StudioOverlayMsg::CloseExportModal),
+                )
+                .id(Id::from("export-close-btn")),
             );
+            modal_col = modal_col.push(modal_btns);
 
             container(
                 container(modal_col)
@@ -835,6 +849,18 @@ impl SurfaceUi for StudioOverlayUi {
                     .id(Id::from("ai-reject-btn")),
                 ]
                 .spacing(8),
+            );
+        }
+
+        if self.authoring.ai_in_flight {
+            ai_col = ai_col.push(
+                text(format!(
+                    "AI [{} · {} chars] {}",
+                    self.authoring.ai_stage,
+                    self.authoring.ai_stream_chars,
+                    self.authoring.ai_stream_preview
+                ))
+                .size(11),
             );
         }
 
@@ -1177,6 +1203,7 @@ pub struct StudioRuntime {
     pub authoring: AuthoringUiState,
     pub workbench: WorkbenchUiState,
     pub export_modal: ExportModalState,
+    pub jobs: BackgroundJobManager,
     pub product_events_dispatched: usize,
     pub selected_node: Option<String>,
     pub width: u32,
@@ -1255,6 +1282,7 @@ impl StudioRuntime {
             authoring: AuthoringUiState::default(),
             workbench: WorkbenchUiState::default(),
             export_modal: ExportModalState::default(),
+            jobs: BackgroundJobManager::new(),
             product_events_dispatched: 0,
             selected_node: None,
             width,
@@ -1636,7 +1664,10 @@ impl StudioRuntime {
                 self.export_modal.backend = backend;
             }
             StudioOverlayMsg::BuildExportBundle => {
-                let _ = self.export_modal.build_bundle(&self.session);
+                self.start_export_bundle_async();
+            }
+            StudioOverlayMsg::CancelExport => {
+                self.cancel_export_bundle();
             }
         }
         self.sync_surfaces();
@@ -1953,7 +1984,189 @@ impl StudioRuntime {
         }
     }
 
-    fn submit_ai_request(&mut self, scope: TargetScope, prompt: String) {
+    pub fn poll_background_jobs(&mut self) -> usize {
+        let events = self.jobs.poll();
+        let count = events.len();
+        for ev in events {
+            match ev {
+                JobEvent::Progress(p) => match p.kind {
+                    BackgroundJobKind::AiProposal => {
+                        if self.authoring.active_job_id.as_deref() == Some(p.job_id.as_str()) {
+                            self.authoring.ai_in_flight = true;
+                            self.authoring.ai_stage = p.stage.clone();
+                            self.authoring.ai_stream_chars = p.stream_chars;
+                            self.authoring.ai_stream_preview = p.preview_text;
+                            self.authoring.ai_status = format!(
+                                "AI `{}`: {} ({} chars)",
+                                p.job_id, p.stage, p.stream_chars
+                            );
+                        }
+                    }
+                    BackgroundJobKind::BuildStandaloneBundle => {
+                        self.export_modal.in_flight = true;
+                        self.export_modal.job_stage = p.stage.clone();
+                        self.export_modal.status = format!("Export `{}`: {}", p.job_id, p.stage);
+                    }
+                    BackgroundJobKind::CreatePrototypeTrial => {}
+                },
+                JobEvent::AiProposalFinished(payload) => {
+                    let crate::jobs::AiProposalFinished {
+                        job_id,
+                        submitted_revision_seq,
+                        provider_name,
+                        record,
+                        ctx,
+                        cancel,
+                        reply,
+                        stream_events,
+                    } = *payload;
+                    let is_current =
+                        self.authoring.active_job_id.as_deref() == Some(job_id.as_str());
+                    if !is_current
+                        || cancel.is_cancelled()
+                        || submitted_revision_seq != self.session.project.revision.seq
+                    {
+                        if is_current {
+                            self.authoring.ai_in_flight = false;
+                            self.authoring.ai_stage.clear();
+                            if self.session.project.revision.seq != submitted_revision_seq {
+                                self.authoring.ai_status = format!(
+                                    "Discarded stale AI result `{job_id}` (project moved to r{}).",
+                                    self.session.project.revision.seq
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    self.authoring.ai_in_flight = false;
+                    self.authoring.ai_stage.clear();
+                    match self.orchestrator.stage_provider_reply(
+                        &self.session.project,
+                        &self.session.registry,
+                        record,
+                        &ctx,
+                        &cancel,
+                        &provider_name,
+                        reply,
+                        stream_events,
+                    ) {
+                        Ok(sub) => match sub.state {
+                            JobState::PreviewReady => {
+                                if let Some(cand) =
+                                    self.orchestrator.active_candidates.get(&sub.job_id)
+                                {
+                                    let diffs = build_proposal_diffs(
+                                        &self.session.project,
+                                        &cand.proposal.edits,
+                                    );
+                                    let affected_files: Vec<String> = cand
+                                        .proposal
+                                        .edits
+                                        .iter()
+                                        .map(|e| e.rel_path.clone())
+                                        .collect();
+                                    self.authoring.pending_proposal = Some(PendingAiProposal {
+                                        job_id: sub.job_id.clone(),
+                                        prompt: self.authoring.ai_prompt.clone(),
+                                        explanation: cand.proposal.explanation.clone(),
+                                        affected_files,
+                                        diffs,
+                                    });
+                                    self.authoring.ai_status = format!(
+                                        "Preview ready (`{}`): inspect diff and Accept or Reject.",
+                                        sub.job_id
+                                    );
+                                }
+                            }
+                            JobState::NeedsClarification(q) => {
+                                self.authoring.ai_status =
+                                    format!("Clarification needed: {}", q.prompt);
+                            }
+                            other => {
+                                self.authoring.ai_status =
+                                    format!("Job `{}` state: {other:?}", sub.job_id);
+                            }
+                        },
+                        Err(forge_agent::AgentError::Cancelled(_)) => {
+                            self.authoring.ai_status = "Cancelled AI draft.".into();
+                        }
+                        Err(e) => {
+                            self.authoring.ai_status = format!("AI preview failed: {e}");
+                        }
+                    }
+                }
+                JobEvent::BundleFinished {
+                    bundle_root,
+                    result,
+                    ..
+                } => {
+                    let _ = self.export_modal.apply_bundle_result(bundle_root, *result);
+                }
+                JobEvent::Cancelled { kind, job_id } => match kind {
+                    BackgroundJobKind::AiProposal => {
+                        if self.authoring.active_job_id.as_deref() == Some(job_id.as_str()) {
+                            self.authoring.active_job_id = None;
+                        }
+                        self.authoring.ai_in_flight = false;
+                        self.authoring.ai_stage.clear();
+                        self.authoring.ai_status = "Cancelled AI draft.".into();
+                    }
+                    BackgroundJobKind::BuildStandaloneBundle => {
+                        self.export_modal.in_flight = false;
+                        self.export_modal.job_stage.clear();
+                        self.export_modal.status = "Export cancelled.".into();
+                    }
+                    BackgroundJobKind::CreatePrototypeTrial => {}
+                },
+                JobEvent::PrototypeTrialFinished { .. } => {}
+            }
+        }
+        if count > 0 {
+            self.sync_surfaces();
+        }
+        count
+    }
+
+    pub fn wait_background_jobs(&mut self, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            self.poll_background_jobs();
+            if !self.jobs.has_active() || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.poll_background_jobs();
+    }
+
+    fn start_export_bundle_async(&mut self) {
+        self.export_modal.last_error = None;
+        match self.export_modal.prepare_bundle_request(&self.session) {
+            Ok((req, stage_dir)) => {
+                self.export_modal.in_flight = true;
+                self.export_modal.job_stage = "Queued".into();
+                self.export_modal.status = "Building standalone bundle in background...".into();
+                self.jobs.spawn_bundle_export(req, stage_dir);
+            }
+            Err(reason) => {
+                self.export_modal.in_flight = false;
+                self.export_modal.job_stage.clear();
+                self.export_modal.last_error = Some(reason.clone());
+                self.export_modal.status = format!("Blocked / failed: {reason}");
+            }
+        }
+    }
+
+    fn cancel_export_bundle(&mut self) {
+        let _ = self
+            .jobs
+            .cancel_kind(BackgroundJobKind::BuildStandaloneBundle);
+        self.export_modal.in_flight = false;
+        self.export_modal.job_stage.clear();
+        self.export_modal.status = "Export cancelled.".into();
+    }
+
+    pub fn submit_ai_request(&mut self, scope: TargetScope, prompt: String) {
         let provider = match self.resolve_provider() {
             Ok(p) => p,
             Err(msg) => {
@@ -1966,49 +2179,46 @@ impl StudioRuntime {
             .as_ref()
             .map(|m| m.valid_preferences_for_context(&self.session.project))
             .unwrap_or_default();
-        match self.session.submit_agent_prompt(
-            &mut self.orchestrator,
-            provider.as_ref(),
+        let sel = self.session.selection.clone();
+        match self.orchestrator.prepare_async_prompt(
+            &self.session.project,
             "studio",
+            sel,
             scope,
             &prompt,
             prefs,
         ) {
-            Ok(sub) => {
+            Ok(AsyncJobPreparation::Immediate(sub)) => {
                 self.authoring.active_job_id = Some(sub.job_id.clone());
-                match sub.state {
-                    JobState::PreviewReady => {
-                        if let Some(cand) = self.orchestrator.active_candidates.get(&sub.job_id) {
-                            let diffs =
-                                build_proposal_diffs(&self.session.project, &cand.proposal.edits);
-                            let affected_files: Vec<String> = cand
-                                .proposal
-                                .edits
-                                .iter()
-                                .map(|e| e.rel_path.clone())
-                                .collect();
-                            self.authoring.pending_proposal = Some(PendingAiProposal {
-                                job_id: sub.job_id.clone(),
-                                prompt,
-                                explanation: cand.proposal.explanation.clone(),
-                                affected_files,
-                                diffs,
-                            });
-                            self.authoring.ai_status = format!(
-                                "Preview ready (`{}`): inspect diff and Accept or Reject.",
-                                sub.job_id
-                            );
-                        }
-                    }
-                    JobState::NeedsClarification(q) => {
-                        self.authoring.ai_status = format!("Clarification needed: {}", q.prompt);
-                    }
-                    other => {
-                        self.authoring.ai_status = format!("Job `{}` state: {other:?}", sub.job_id);
-                    }
+                if let JobState::NeedsClarification(q) = sub.state {
+                    self.authoring.ai_status = format!("Clarification needed: {}", q.prompt);
+                } else {
+                    self.authoring.ai_status =
+                        format!("Job `{}` state: {:?}", sub.job_id, sub.state);
                 }
             }
+            Ok(AsyncJobPreparation::Ready {
+                job_id,
+                ctx,
+                record,
+                cancel,
+                prompt,
+            }) => {
+                self.authoring.pending_proposal = None;
+                self.authoring.active_job_id = Some(job_id.clone());
+                self.authoring.ai_in_flight = true;
+                self.authoring.ai_stage = "Queued".into();
+                self.authoring.ai_stream_chars = 0;
+                self.authoring.ai_stream_preview.clear();
+                self.authoring.ai_status =
+                    format!("Running AI request `{job_id}` in background...");
+                let rev_seq = self.session.project.revision.seq;
+                self.jobs
+                    .spawn_ai_proposal(job_id, rev_seq, provider, *record, *ctx, prompt, cancel);
+            }
             Err(e) => {
+                self.authoring.ai_in_flight = false;
+                self.authoring.ai_stage.clear();
                 self.authoring.ai_status = format!("AI preview failed: {e}");
             }
         }
@@ -2050,6 +2260,7 @@ impl StudioRuntime {
     }
 
     fn cancel_ai(&mut self) {
+        let _ = self.jobs.cancel_kind(BackgroundJobKind::AiProposal);
         if let Some(prop) = self.authoring.pending_proposal.take() {
             let _ = self
                 .orchestrator
@@ -2060,6 +2271,10 @@ impl StudioRuntime {
                 .cancel_job(&self.session.project.roots.root, &jid);
         }
         self.authoring.active_job_id = None;
+        self.authoring.ai_in_flight = false;
+        self.authoring.ai_stage.clear();
+        self.authoring.ai_stream_chars = 0;
+        self.authoring.ai_stream_preview.clear();
         self.authoring.scope_modal = None;
         self.authoring.ai_status = "Cancelled AI draft.".into();
     }
@@ -2234,6 +2449,17 @@ impl StudioRuntime {
                     receiver = "studio_overlay".to_string();
                 } else {
                     error = Some(format!("unknown overlay control `{id}`"));
+                }
+                if error.is_none()
+                    && matches!(
+                        id.as_str(),
+                        "ai-ask-btn"
+                            | "scope-confirm-btn"
+                            | "scope-fallback-single-btn"
+                            | "export-build-btn"
+                    )
+                {
+                    self.wait_background_jobs(Duration::from_secs(60));
                 }
             }
             StudioScriptAction::ClickProduct {
@@ -2508,6 +2734,7 @@ impl StudioRuntime {
                         targets.clone(),
                         rule_summary.clone(),
                     );
+                    self.wait_background_jobs(Duration::from_secs(60));
                     receiver = "studio_overlay".to_string();
                 }
             }
@@ -2762,6 +2989,7 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "export-ac" => Some(StudioOverlayMsg::ExportAc),
         "export-a2r" => Some(StudioOverlayMsg::ExportA2r),
         "export-bundle-toggle" => Some(StudioOverlayMsg::ToggleExportModal),
+        "export-cancel-btn" => Some(StudioOverlayMsg::CancelExport),
         "export-close-btn" => Some(StudioOverlayMsg::CloseExportModal),
         "export-backend-ac" => Some(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac)),
         "export-backend-a2r" => Some(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r)),

@@ -10,6 +10,7 @@ pub mod canvas2d;
 pub mod cli;
 pub mod compositor;
 pub mod export_modal;
+pub mod jobs;
 pub mod launcher;
 pub mod script;
 pub mod settings;
@@ -21,7 +22,9 @@ pub use compositor::{
     run_headless_smoke, run_windowed_studio, StudioCompositor, StudioError, StudioShell,
     WindowClickOutcome,
 };
-pub use launcher::{create_prototype_from_launcher, LauncherSurfaceUi, StarterTemplateAgent};
+pub use launcher::{
+    create_prototype_from_launcher, LauncherSurfaceUi, LauncherTrialSummary, StarterTemplateAgent,
+};
 pub use script::{ActionTrace, SmokeReport, StudioScriptAction};
 pub use settings::{
     load_settings, recent_store_path, resolve_studio_home, save_settings, LauncherSettings,

@@ -35,6 +35,18 @@ pub struct CandidateOutcome {
     pub initial_observation: Observation,
 }
 
+#[derive(Debug)]
+pub enum AsyncJobPreparation {
+    Immediate(Box<JobSubmission>),
+    Ready {
+        job_id: String,
+        ctx: Box<ContextSnapshot>,
+        record: Box<JobRecord>,
+        cancel: CancelToken,
+        prompt: String,
+    },
+}
+
 pub struct AgentOrchestrator {
     pub policy: ProposalPolicy,
     pub max_repair_attempts: u32,
@@ -97,20 +109,16 @@ impl AgentOrchestrator {
         )
     }
 
-    /// Runs the full Planning -> Validating -> PreviewReady pipeline with bounded
-    /// self-repair, never mutating the authoritative project root prior to user accept.
     #[allow(clippy::too_many_arguments)]
-    pub fn submit_and_prepare(
+    pub fn prepare_async_prompt(
         &mut self,
         project: &ForgeProject,
-        provider: &dyn AgentPort,
-        registry: &OwnerRegistry,
         page_or_scene: &str,
         selection: Option<Selection>,
         scope: TargetScope,
         user_prompt: &str,
         confirmed_preferences: Vec<String>,
-    ) -> Result<JobSubmission, AgentError> {
+    ) -> Result<AsyncJobPreparation, AgentError> {
         let job_id = format!("job-{}", NEXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed));
         let cancel = CancelToken::new();
         self.cancel_tokens.insert(job_id.clone(), cancel.clone());
@@ -119,10 +127,10 @@ impl AgentOrchestrator {
             project,
             &job_id,
             page_or_scene,
-            selection.clone(),
+            selection,
             scope.clone(),
             Vec::new(),
-            confirmed_preferences.clone(),
+            confirmed_preferences,
         );
 
         let mut record = JobRecord {
@@ -141,7 +149,6 @@ impl AgentOrchestrator {
         };
         self.persist_job(&project.roots.root, &record)?;
 
-        // If scope is unconfirmed collection/generator-rule/project-wide, ask user before calling provider or modifying anything.
         let clarify_question = match &scope {
             TargetScope::ExplicitCollection {
                 keys,
@@ -191,30 +198,120 @@ impl AgentOrchestrator {
         };
 
         if let Some(q) = clarify_question {
-            record.pending_scope = Some(scope.clone());
+            record.pending_scope = Some(scope);
             record.state = JobState::NeedsClarification(q);
             self.persist_job(&project.roots.root, &record)?;
             self.jobs.insert(job_id.clone(), record.clone());
-            return Ok(JobSubmission {
+            return Ok(AsyncJobPreparation::Immediate(Box::new(JobSubmission {
                 job_id,
                 state: record.state,
                 observation: None,
                 stream_events: Vec::new(),
-            });
+            })));
         }
 
-        self.drive_planning_loop(
+        record.state = JobState::Planning;
+        self.persist_job(&project.roots.root, &record)?;
+        self.jobs.insert(job_id.clone(), record.clone());
+        Ok(AsyncJobPreparation::Ready {
+            job_id,
+            ctx: Box::new(ctx),
+            record: Box::new(record),
+            cancel,
+            prompt: user_prompt.to_string(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_provider_reply(
+        &mut self,
+        project: &ForgeProject,
+        registry: &OwnerRegistry,
+        mut record: JobRecord,
+        ctx: &ContextSnapshot,
+        cancel: &CancelToken,
+        provider_name: &str,
+        reply_res: Result<ProviderReply, AgentError>,
+        stream_events: Vec<StreamEvent>,
+    ) -> Result<JobSubmission, AgentError> {
+        if record.base_revision.seq != project.revision.seq
+            || record.base_revision.content_digest() != project.revision.content_digest()
+        {
+            record.state = JobState::Failed("stale project revision before staging".into());
+            self.persist_job(&project.roots.root, &record)?;
+            self.jobs.insert(record.job_id.clone(), record.clone());
+            return Err(AgentError::StaleContext {
+                expected_seq: record.base_revision.seq,
+                actual_seq: project.revision.seq,
+                expected_hash: record.context_hash,
+                actual_hash: project.revision.content_digest(),
+            });
+        }
+        match self.stage_single_reply(
             project,
-            provider,
             registry,
-            &cancel,
-            record,
+            cancel,
+            &mut record,
+            ctx,
+            provider_name,
+            0,
+            reply_res,
+            stream_events,
+        )? {
+            Ok(sub) => Ok(sub),
+            Err(diags) => {
+                record.state = JobState::Failed("compile/verify failed".into());
+                self.persist_job(&project.roots.root, &record)?;
+                self.jobs.insert(record.job_id.clone(), record);
+                Err(AgentError::CompileFailed {
+                    attempts: 1,
+                    diagnostics: diags,
+                })
+            }
+        }
+    }
+
+    /// Runs the Planning -> Validating -> PreviewReady pipeline with bounded
+    /// self-repair, never mutating the authoritative project root prior to user accept.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_and_prepare(
+        &mut self,
+        project: &ForgeProject,
+        provider: &dyn AgentPort,
+        registry: &OwnerRegistry,
+        page_or_scene: &str,
+        selection: Option<Selection>,
+        scope: TargetScope,
+        user_prompt: &str,
+        confirmed_preferences: Vec<String>,
+    ) -> Result<JobSubmission, AgentError> {
+        match self.prepare_async_prompt(
+            project,
             page_or_scene,
-            selection,
-            scope,
+            selection.clone(),
+            scope.clone(),
             user_prompt,
-            confirmed_preferences,
-        )
+            confirmed_preferences.clone(),
+        )? {
+            AsyncJobPreparation::Immediate(sub) => Ok(*sub),
+            AsyncJobPreparation::Ready {
+                record,
+                cancel,
+                prompt,
+                ..
+            } => self.drive_planning_loop(
+                project,
+                provider,
+                registry,
+                &cancel,
+                *record,
+                page_or_scene,
+                selection,
+                scope,
+                &prompt,
+                confirmed_preferences,
+            ),
+        }
     }
 
     pub fn answer_clarification(
@@ -322,177 +419,207 @@ impl AgentOrchestrator {
             );
             record.context_hash = ctx.context_hash.clone();
 
-            let reply =
-                match provider.propose(&record.job_id, &ctx, user_prompt, cancel, &mut |ev| {
+            let reply_res =
+                provider.propose(&record.job_id, &ctx, user_prompt, cancel, &mut |ev| {
                     stream_events.push(ev)
-                }) {
-                    Ok(r) => {
-                        record.tool_records.push(ToolRecord {
-                            tool_name: provider.name().into(),
-                            ok: true,
-                            summary: format!("attempt {attempt} returned response"),
-                        });
-                        r
-                    }
-                    Err(e) => {
-                        let msg = self.redact(&e.to_string());
-                        record.tool_records.push(ToolRecord {
-                            tool_name: provider.name().into(),
-                            ok: false,
-                            summary: msg.clone(),
-                        });
-                        record.state = JobState::Failed(msg);
-                        self.persist_job(&project.roots.root, &record)?;
-                        self.jobs.insert(record.job_id.clone(), record);
-                        return Err(e);
-                    }
-                };
-
-            if cancel.is_cancelled() {
-                record.state = JobState::Cancelled;
-                self.persist_job(&project.roots.root, &record)?;
-                self.jobs.insert(record.job_id.clone(), record);
-                return Err(AgentError::Cancelled("cancelled during stream".into()));
-            }
-
-            let proposal = match reply {
-                ProviderReply::Cancelled => {
-                    record.state = JobState::Cancelled;
-                    self.persist_job(&project.roots.root, &record)?;
-                    self.jobs.insert(record.job_id.clone(), record);
-                    return Err(AgentError::Cancelled("provider cancelled".into()));
-                }
-                ProviderReply::Clarify(mut q) => {
-                    q.base_revision = project.revision.clone();
-                    q.context_hash = ctx.context_hash.clone();
-                    record.state = JobState::NeedsClarification(q);
-                    self.persist_job(&project.roots.root, &record)?;
-                    let st = record.state.clone();
-                    let jid = record.job_id.clone();
-                    self.jobs.insert(jid.clone(), record);
-                    return Ok(JobSubmission {
-                        job_id: jid,
-                        state: st,
-                        observation: None,
-                        stream_events,
-                    });
-                }
-                ProviderReply::Proposed(p) => p,
-            };
-
-            record.state = JobState::Proposed;
-            record.proposal = Some(proposal.clone());
-
-            // Validate policy, revision, authorization, and budgets BEFORE compiling or running preview.
-            let changeset = match validate_proposal(
-                &project.roots.root,
-                &project.revision,
-                &project.source_files,
-                &project.source_index,
+                });
+            match self.stage_single_reply(
+                project,
+                registry,
+                cancel,
+                &mut record,
                 &ctx,
-                &proposal,
-                &self.policy,
-            ) {
-                Ok(cs) => cs,
-                Err(e) => {
-                    let msg = self.redact(&e.to_string());
-                    record.tool_records.push(ToolRecord {
-                        tool_name: "policy_gate".into(),
-                        ok: false,
-                        summary: msg.clone(),
-                    });
-                    record.state = JobState::Failed(msg);
+                provider.name(),
+                attempt,
+                reply_res,
+                std::mem::take(&mut stream_events),
+            )? {
+                Ok(sub) => return Ok(sub),
+                Err(diags) => {
+                    if attempt < self.max_repair_attempts {
+                        current_diags = diags;
+                        continue;
+                    }
+                    record.state =
+                        JobState::Failed("compile/verify failed after repair budget".into());
                     self.persist_job(&project.roots.root, &record)?;
                     self.jobs.insert(record.job_id.clone(), record);
-                    return Err(e);
+                    return Err(AgentError::CompileFailed {
+                        attempts: attempt + 1,
+                        diagnostics: diags,
+                    });
                 }
-            };
-
-            // Validate compile via shared LanguagePort
-            record.state = JobState::Validating;
-            let candidate_files = project.preview_files_for_changeset(&changeset)?;
-            if let Err(diags) = LanguagePort::verify_project(&candidate_files) {
-                record.diagnostics = diags.clone();
-                record.tool_records.push(ToolRecord {
-                    tool_name: "verify_compile".into(),
-                    ok: false,
-                    summary: format!("{} diagnostic(s)", diags.len()),
-                });
-                if attempt < self.max_repair_attempts {
-                    current_diags = diags;
-                    continue;
-                }
-                record.state = JobState::Failed("compile/verify failed after repair budget".into());
-                self.persist_job(&project.roots.root, &record)?;
-                self.jobs.insert(record.job_id.clone(), record);
-                return Err(AgentError::CompileFailed {
-                    attempts: attempt + 1,
-                    diagnostics: diags,
-                });
             }
-
-            if cancel.is_cancelled() {
-                record.state = JobState::Cancelled;
-                self.persist_job(&project.roots.root, &record)?;
-                self.jobs.insert(record.job_id.clone(), record);
-                return Err(AgentError::Cancelled("cancelled before preview".into()));
-            }
-
-            // Launch isolated AV PreviewSession
-            let mut preview = PreviewSession::start(
-                PreviewRequest {
-                    project_id: project.revision.project_id.clone(),
-                    revision_seq: project.revision.seq,
-                    candidate_files,
-                    candidate_assets: project.asset_files.clone(),
-                    grants: PreviewGrants::default_minimal(),
-                    viewport: ViewportTransform::default(),
-                },
-                Some(registry.clone()),
-            )?;
-            let initial_observation = preview.observe()?;
-
-            if cancel.is_cancelled() {
-                preview.close();
-                record.state = JobState::Cancelled;
-                self.persist_job(&project.roots.root, &record)?;
-                self.jobs.insert(record.job_id.clone(), record);
-                return Err(AgentError::Cancelled("cancelled during preview".into()));
-            }
-
-            record.state = JobState::PreviewReady;
-            record.tool_records.push(ToolRecord {
-                tool_name: "run_isolated_preview".into(),
-                ok: true,
-                summary: format!("session {} ready", preview.session_id),
-            });
-            self.persist_job(&project.roots.root, &record)?;
-
-            let jid = record.job_id.clone();
-            self.jobs.insert(jid.clone(), record);
-            self.active_candidates.insert(
-                jid.clone(),
-                CandidateOutcome {
-                    job_id: jid.clone(),
-                    proposal,
-                    changeset,
-                    preview,
-                    initial_observation: initial_observation.clone(),
-                },
-            );
-
-            return Ok(JobSubmission {
-                job_id: jid,
-                state: JobState::PreviewReady,
-                observation: Some(initial_observation),
-                stream_events,
-            });
         }
 
         Err(AgentError::CompileFailed {
             attempts: self.max_repair_attempts + 1,
             diagnostics: current_diags,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_single_reply(
+        &mut self,
+        project: &ForgeProject,
+        registry: &OwnerRegistry,
+        cancel: &CancelToken,
+        record: &mut JobRecord,
+        ctx: &ContextSnapshot,
+        provider_name: &str,
+        attempt: u32,
+        reply_res: Result<ProviderReply, AgentError>,
+        stream_events: Vec<StreamEvent>,
+    ) -> Result<Result<JobSubmission, Vec<SourceDiagnostic>>, AgentError> {
+        let reply = match reply_res {
+            Ok(r) => {
+                record.tool_records.push(ToolRecord {
+                    tool_name: provider_name.into(),
+                    ok: true,
+                    summary: format!("attempt {attempt} returned response"),
+                });
+                r
+            }
+            Err(e) => {
+                let msg = self.redact(&e.to_string());
+                record.tool_records.push(ToolRecord {
+                    tool_name: provider_name.into(),
+                    ok: false,
+                    summary: msg.clone(),
+                });
+                record.state = JobState::Failed(msg);
+                self.persist_job(&project.roots.root, record)?;
+                self.jobs.insert(record.job_id.clone(), record.clone());
+                return Err(e);
+            }
+        };
+
+        if cancel.is_cancelled() {
+            record.state = JobState::Cancelled;
+            self.persist_job(&project.roots.root, record)?;
+            self.jobs.insert(record.job_id.clone(), record.clone());
+            return Err(AgentError::Cancelled("cancelled during stream".into()));
+        }
+
+        let proposal = match reply {
+            ProviderReply::Cancelled => {
+                record.state = JobState::Cancelled;
+                self.persist_job(&project.roots.root, record)?;
+                self.jobs.insert(record.job_id.clone(), record.clone());
+                return Err(AgentError::Cancelled("provider cancelled".into()));
+            }
+            ProviderReply::Clarify(mut q) => {
+                q.base_revision = project.revision.clone();
+                q.context_hash = ctx.context_hash.clone();
+                record.state = JobState::NeedsClarification(q);
+                self.persist_job(&project.roots.root, record)?;
+                let st = record.state.clone();
+                let jid = record.job_id.clone();
+                self.jobs.insert(jid.clone(), record.clone());
+                return Ok(Ok(JobSubmission {
+                    job_id: jid,
+                    state: st,
+                    observation: None,
+                    stream_events,
+                }));
+            }
+            ProviderReply::Proposed(p) => p,
+        };
+
+        record.state = JobState::Proposed;
+        record.proposal = Some(proposal.clone());
+
+        let changeset = match validate_proposal(
+            &project.roots.root,
+            &project.revision,
+            &project.source_files,
+            &project.source_index,
+            ctx,
+            &proposal,
+            &self.policy,
+        ) {
+            Ok(cs) => cs,
+            Err(e) => {
+                let msg = self.redact(&e.to_string());
+                record.tool_records.push(ToolRecord {
+                    tool_name: "policy_gate".into(),
+                    ok: false,
+                    summary: msg.clone(),
+                });
+                record.state = JobState::Failed(msg);
+                self.persist_job(&project.roots.root, record)?;
+                self.jobs.insert(record.job_id.clone(), record.clone());
+                return Err(e);
+            }
+        };
+
+        record.state = JobState::Validating;
+        let candidate_files = project.preview_files_for_changeset(&changeset)?;
+        if let Err(diags) = LanguagePort::verify_project(&candidate_files) {
+            record.diagnostics = diags.clone();
+            record.tool_records.push(ToolRecord {
+                tool_name: "verify_compile".into(),
+                ok: false,
+                summary: format!("{} diagnostic(s)", diags.len()),
+            });
+            return Ok(Err(diags));
+        }
+
+        if cancel.is_cancelled() {
+            record.state = JobState::Cancelled;
+            self.persist_job(&project.roots.root, record)?;
+            self.jobs.insert(record.job_id.clone(), record.clone());
+            return Err(AgentError::Cancelled("cancelled before preview".into()));
+        }
+
+        let mut preview = PreviewSession::start(
+            PreviewRequest {
+                project_id: project.revision.project_id.clone(),
+                revision_seq: project.revision.seq,
+                candidate_files,
+                candidate_assets: project.asset_files.clone(),
+                grants: PreviewGrants::default_minimal(),
+                viewport: ViewportTransform::default(),
+            },
+            Some(registry.clone()),
+        )?;
+        let initial_observation = preview.observe()?;
+
+        if cancel.is_cancelled() {
+            preview.close();
+            record.state = JobState::Cancelled;
+            self.persist_job(&project.roots.root, record)?;
+            self.jobs.insert(record.job_id.clone(), record.clone());
+            return Err(AgentError::Cancelled("cancelled during preview".into()));
+        }
+
+        record.state = JobState::PreviewReady;
+        record.tool_records.push(ToolRecord {
+            tool_name: "run_isolated_preview".into(),
+            ok: true,
+            summary: format!("session {} ready", preview.session_id),
+        });
+        self.persist_job(&project.roots.root, record)?;
+
+        let jid = record.job_id.clone();
+        self.jobs.insert(jid.clone(), record.clone());
+        self.active_candidates.insert(
+            jid.clone(),
+            CandidateOutcome {
+                job_id: jid.clone(),
+                proposal,
+                changeset,
+                preview,
+                initial_observation: initial_observation.clone(),
+            },
+        );
+
+        Ok(Ok(JobSubmission {
+            job_id: jid,
+            state: JobState::PreviewReady,
+            observation: Some(initial_observation),
+            stream_events,
+        }))
     }
 
     pub fn accept_job(

@@ -67,7 +67,7 @@
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
 > | **PLAN-020** · Windowed Pointer Routing & Toolbar Cleanup | `PLAN-017`、`PLAN-019` | **已完成并合入 `main`**（`forge-studio` `26/26` 全绿，`WindowedStudioApp` + `StudioCompositor::route_window_left_click` 严格单接收者分流、2D/3D/App 拾取与 `Export AC`/`A2R` 收口，见 [020](../plans/archive/020-windowed-pointer-routing-and-toolbar-cleanup.md)） |
-> | **PLAN-021** · Async Background Jobs & Launcher Flow | `PLAN-015`、`PLAN-020` | AI/原型创建/导出全后台线程流式进展与真 `CancelToken` 取消；Launcher 打开任意工程与创建先试玩再接受 |
+> | **PLAN-021** · Async Background Jobs & Launcher Flow | `PLAN-015`、`PLAN-020` | **已完成并合入 `main`**（`forge-studio` 全绿 / `plan021_async_launcher` `4/4` 通过，`BackgroundJobManager` 8 MB 后台线程 + 流式进展 + 真 `CancelToken`、Launcher 打开任意工程及试玩确认流，见 [021](../plans/archive/021-async-background-jobs-and-launcher-workflow.md)） |
 > | **PLAN-022** · Rich Product Rendering, Sprites, Audio & 3D Player | `PLAN-019`、`PLAN-020` | 真实 `.at` 控件/输入框树渲染、2D PNG 精灵绘制与任意节点名泛化、`kira` OGG/WAV 播放及 `forge-player` 3D 交互/`--send` |
 > | **PLAN-023** · Creator Power Panels & Native File Dialogs | `PLAN-018`、`PLAN-020`、`PLAN-021` | 多行源码编辑器与诊断跳转、2D/3D 层级大纲、AI 作用域切换器、`.forge/memory.json` 管理界面与 Windows 原生文件/目录框 |
 >

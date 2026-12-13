@@ -353,6 +353,14 @@ pub enum PrototypeError {
     Json(#[from] serde_json::Error),
 }
 
+#[derive(Clone, Debug)]
+pub struct PrototypeAsyncPrep {
+    pub req: CreationRequest,
+    pub ctx: ContextSnapshot,
+    pub prompt_for_model: String,
+    pub template_id: String,
+}
+
 pub struct PrototypeCoordinator {
     pub templates: TemplateRegistry,
     pub policy: ProposalPolicy,
@@ -404,11 +412,88 @@ impl PrototypeCoordinator {
         }
     }
 
+    /// Prepare all `Send` inputs (`ContextSnapshot`, prompt, template check, target check)
+    /// so `AgentPort::propose` can execute cleanly on a background worker thread.
+    pub fn prepare_prototype_async(
+        &mut self,
+        req: &CreationRequest,
+        cancel: &CancelToken,
+    ) -> Result<PrototypeAsyncPrep, PrototypeError> {
+        let req_id = req.request_id.clone();
+        if self.cancelled_requests.contains(&req_id) || cancel.is_cancelled() {
+            self.cancelled_requests.insert(req_id.clone());
+            return Err(PrototypeError::RequestCancelled(req_id));
+        }
+        if req.prompt_draft.trim().is_empty() {
+            return Err(PrototypeError::EmptyPrompt);
+        }
+        self.validate_target_dir(&req.authorized_workspace_root, &req.target_root, true)?;
+        let template = self.templates.verify_template(&req.template_id)?;
+        if template.kind != req.kind {
+            return Err(PrototypeError::TemplateInvalid {
+                template_id: template.id,
+                reason: format!(
+                    "template kind {:?} does not match requested kind {:?}",
+                    template.kind, req.kind
+                ),
+            });
+        }
+        let project_id = derive_project_id(&req.target_root);
+        let base_rev = baseline_revision(&project_id, &template.files);
+        let ctx = ContextSnapshot::build(
+            &project_id,
+            base_rev,
+            &req.request_id,
+            "src/front/app.at",
+            None,
+            TargetScope::EmptyBaseline {
+                project_kind: req.kind.as_str().into(),
+            },
+            &template.files,
+            Vec::new(),
+            Vec::new(),
+        );
+        let prompt_for_model = build_prototype_model_prompt(
+            req.kind,
+            &req.template_id,
+            &project_id,
+            &req.prompt_draft,
+        );
+        Ok(PrototypeAsyncPrep {
+            req: req.clone(),
+            ctx,
+            prompt_for_model,
+            template_id: template.id,
+        })
+    }
+
+    /// Finish prototype validation and isolated `PreviewSession` startup on the main thread
+    /// using an off-thread `ProviderReply` (with optional fallback provider for repair retries).
+    pub fn submit_prototype_from_reply(
+        &mut self,
+        req: &CreationRequest,
+        reply: ProviderReply,
+        fallback_provider: &dyn AgentPort,
+        cancel: &CancelToken,
+    ) -> Result<&PrototypeCandidate, PrototypeError> {
+        self.submit_prototype_inner(req, fallback_provider, cancel, Some(reply))
+    }
+
     pub fn submit_prototype(
         &mut self,
         req: &CreationRequest,
         provider: &dyn AgentPort,
         cancel: &CancelToken,
+    ) -> Result<&PrototypeCandidate, PrototypeError> {
+        self.submit_prototype_inner(req, provider, cancel, None)
+    }
+
+    fn submit_prototype_inner(
+        &mut self,
+        req: &CreationRequest,
+        provider: &dyn AgentPort,
+        cancel: &CancelToken,
+        mut precomputed_first_reply: Option<ProviderReply>,
     ) -> Result<&PrototypeCandidate, PrototypeError> {
         let overall_start = Instant::now();
         let req_id = req.request_id.clone();
@@ -475,10 +560,14 @@ impl PrototypeCoordinator {
                 &req.prompt_draft,
             );
             let prov_start = Instant::now();
-            let mut events = Vec::new();
-            let reply = provider.propose(&req_id, &ctx, &prompt_for_model, cancel, &mut |evt| {
-                events.push(evt)
-            })?;
+            let reply = if let Some(precomputed) = precomputed_first_reply.take() {
+                precomputed
+            } else {
+                let mut events = Vec::new();
+                provider.propose(&req_id, &ctx, &prompt_for_model, cancel, &mut |evt| {
+                    events.push(evt)
+                })?
+            };
             provider_ms_total += prov_start.elapsed().as_millis() as u64;
 
             // Crucial late-cancel gate: if user cancelled while the provider was in-flight,

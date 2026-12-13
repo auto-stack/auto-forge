@@ -2,8 +2,10 @@
 //! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
 use crate::cli::StudioCliArgs;
+use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::launcher::{
-    create_prototype_from_launcher, LauncherCommand, LauncherMsg, LauncherSurfaceUi,
+    prepare_launcher_prototype, LauncherCommand, LauncherMsg, LauncherSurfaceUi,
+    LauncherTrialSummary,
 };
 use crate::script::{ActionTrace, SmokeReport, StudioAdapterReport, StudioScriptAction};
 use crate::settings::{
@@ -16,15 +18,15 @@ use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::error::RendererError;
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
 use forge_agent::{
-    AgentPort, Proposal, ProposalFilePatch, ProviderReply, ReplayProvider, ReplayStep,
+    AgentPort, CancelToken, Proposal, ProposalFilePatch, ProviderReply, ReplayProvider, ReplayStep,
 };
 use forge_app::{
-    DispatchAction, ForgeAppError, InteractionMode, PrototypeError, PrototypeKind,
-    RecentProjectEntry, RecentProjectsStore,
+    DispatchAction, ForgeAppError, InteractionMode, PrototypeCoordinator, PrototypeError,
+    PrototypeKind, RecentProjectEntry, RecentProjectsStore,
 };
 use forge_project::FileEditKind;
 use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuPickOutcome, View3dGpuSession};
-use forge_runtime::{ProjectProfileKind, Selection};
+use forge_runtime::{Observation, ProjectProfileKind, Selection};
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::{mouse, Event, Point, Size, SmolStr};
@@ -133,6 +135,16 @@ fn apply_view3d_pick_outcome(
     }
 }
 
+/// Active staged trial identity held by `StudioShell` prior to Accept or Discard.
+pub struct PendingLauncherTrial {
+    pub request_id: String,
+    pub kind: PrototypeKind,
+    pub slug: String,
+    pub theme: String,
+    pub prompt: String,
+    pub cancel: CancelToken,
+}
+
 /// Top-level desktop shell state managing transitions between the Launcher
 /// and an active project [`StudioRuntime`], releasing prior sessions cleanly.
 pub struct StudioShell {
@@ -142,6 +154,9 @@ pub struct StudioShell {
     pub launcher_ui: LauncherSurfaceUi,
     pub runtime: Option<StudioRuntime>,
     pub provider_override: Option<Arc<dyn AgentPort>>,
+    pub launcher_jobs: BackgroundJobManager,
+    pub prototype_coordinator: PrototypeCoordinator,
+    pub pending_trial: Option<PendingLauncherTrial>,
     pub width: u32,
     pub height: u32,
 }
@@ -244,6 +259,9 @@ impl StudioShell {
             launcher_ui,
             runtime,
             provider_override,
+            launcher_jobs: BackgroundJobManager::new(),
+            prototype_coordinator: PrototypeCoordinator::default(),
+            pending_trial: None,
             width: args.width,
             height: args.height,
         };
@@ -262,9 +280,141 @@ impl StudioShell {
         if let Some(rt) = self.runtime.take() {
             rt.session.close();
         }
+        self.clear_pending_trial();
         compositor.clear_view3d();
         self.launcher_ui
             .sync_from_stores(&self.settings, self.recents.entries());
+    }
+
+    fn clear_pending_trial(&mut self) {
+        let _ = self
+            .launcher_jobs
+            .cancel_kind(BackgroundJobKind::CreatePrototypeTrial);
+        if let Some(trial) = self.pending_trial.take() {
+            self.prototype_coordinator
+                .cancel_request(&trial.request_id, &trial.cancel);
+        }
+        self.launcher_ui.trial = None;
+        self.launcher_ui.trial_in_flight = false;
+        self.launcher_ui.trial_stage.clear();
+    }
+
+    pub fn poll_background_jobs(&mut self) -> usize {
+        if let Some(rt) = self.runtime.as_mut() {
+            return rt.poll_background_jobs();
+        }
+        let events = self.launcher_jobs.poll();
+        let count = events.len();
+        for ev in events {
+            match ev {
+                JobEvent::Progress(p) if p.kind == BackgroundJobKind::CreatePrototypeTrial => {
+                    if self
+                        .pending_trial
+                        .as_ref()
+                        .is_some_and(|t| t.request_id == p.job_id)
+                    {
+                        self.launcher_ui.trial_in_flight = true;
+                        self.launcher_ui.trial_stage = p.stage.clone();
+                        self.launcher_ui.status_message =
+                            format!("Staging prototype trial: {}", p.stage);
+                    }
+                }
+                JobEvent::PrototypeTrialFinished(payload) => {
+                    let crate::jobs::PrototypeTrialFinished {
+                        job_id,
+                        prep,
+                        provider,
+                        kind,
+                        slug,
+                        prompt,
+                        cancel,
+                        reply,
+                    } = *payload;
+                    let is_current = self
+                        .pending_trial
+                        .as_ref()
+                        .is_some_and(|t| t.request_id == job_id);
+                    if !is_current || cancel.is_cancelled() {
+                        continue;
+                    }
+                    self.launcher_ui.trial_in_flight = false;
+                    self.launcher_ui.trial_stage.clear();
+                    let theme = self
+                        .pending_trial
+                        .as_ref()
+                        .map(|t| t.theme.clone())
+                        .unwrap_or_else(|| "default".into());
+                    match reply {
+                        Ok(provider_reply) => {
+                            match self.prototype_coordinator.submit_prototype_from_reply(
+                                &prep.req,
+                                provider_reply,
+                                provider.as_ref(),
+                                &cancel,
+                            ) {
+                                Ok(cand) => {
+                                    let title = cand
+                                        .initial_observation
+                                        .states
+                                        .get("title")
+                                        .cloned()
+                                        .unwrap_or_else(|| slug.clone());
+                                    let summary = summarize_observation(&cand.initial_observation);
+                                    self.launcher_ui.trial = Some(LauncherTrialSummary {
+                                        request_id: prep.req.request_id.clone(),
+                                        kind,
+                                        title,
+                                        theme,
+                                        prompt,
+                                        interactions: 0,
+                                        observation_summary: summary,
+                                    });
+                                    self.launcher_ui.status_message = format!(
+                                        "Trial `{}` ready: Try Interaction, Accept, or Discard.",
+                                        prep.req.request_id
+                                    );
+                                }
+                                Err(e) => {
+                                    self.pending_trial = None;
+                                    self.launcher_ui.status_message =
+                                        format!("Create prototype failed: {e}");
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.pending_trial = None;
+                            self.launcher_ui.status_message =
+                                format!("Create prototype failed: {e}");
+                        }
+                    }
+                }
+                JobEvent::Cancelled {
+                    kind: BackgroundJobKind::CreatePrototypeTrial,
+                    ..
+                } => {
+                    self.launcher_ui.trial_in_flight = false;
+                    self.launcher_ui.trial_stage.clear();
+                    self.launcher_ui.trial = None;
+                    self.pending_trial = None;
+                    self.launcher_ui.status_message =
+                        "Cancelled prototype trial; prompt preserved.".to_string();
+                }
+                _ => {}
+            }
+        }
+        count
+    }
+
+    pub fn wait_launcher_jobs_for_test(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.poll_background_jobs();
+            if !self.launcher_jobs.has_active() || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.poll_background_jobs();
     }
 
     /// Close any prior workspace & GPU 3D session, open `project_dir`, and record in recents.
@@ -305,6 +455,7 @@ impl StudioShell {
     }
 
     pub fn process_pending_commands(&mut self, compositor: &mut StudioCompositor) {
+        let _ = self.poll_background_jobs();
         if let Some(rt) = self.runtime.as_mut() {
             let _ = rt.apply_surface_messages();
             if rt.overlay_ui.return_home_requested {
@@ -331,23 +482,151 @@ impl StudioShell {
                     }
                 }
                 LauncherCommand::CreatePrototype => {
-                    match create_prototype_from_launcher(
+                    self.clear_pending_trial();
+                    match prepare_launcher_prototype(
                         &self.launcher_ui,
                         &self.settings,
-                        &mut self.recents,
+                        self.provider_override.clone(),
                     ) {
-                        Ok(session) => {
-                            let root = session.project.roots.root.clone();
-                            session.close();
-                            if let Err(e) = self.open_project_workspace(&root, compositor) {
-                                self.launcher_ui.status_message =
-                                    format!("Open created project failed: {e}");
+                        Ok(prepared) => {
+                            let cancel = CancelToken::new();
+                            match self
+                                .prototype_coordinator
+                                .prepare_prototype_async(&prepared.req, &cancel)
+                            {
+                                Ok(async_prep) => {
+                                    self.pending_trial = Some(PendingLauncherTrial {
+                                        request_id: prepared.req.request_id.clone(),
+                                        kind: self.launcher_ui.selected_kind,
+                                        slug: prepared.slug.clone(),
+                                        theme: prepared.theme.clone(),
+                                        prompt: prepared.prompt.clone(),
+                                        cancel: cancel.clone(),
+                                    });
+                                    self.launcher_ui.trial_in_flight = true;
+                                    self.launcher_ui.trial_stage = "Queued".into();
+                                    self.launcher_ui.status_message = format!(
+                                        "Staging `{}` trial in background...",
+                                        prepared.req.request_id
+                                    );
+                                    self.launcher_jobs.spawn_prototype_trial(
+                                        async_prep,
+                                        prepared.provider,
+                                        self.launcher_ui.selected_kind,
+                                        prepared.slug,
+                                        prepared.prompt,
+                                        cancel,
+                                    );
+                                }
+                                Err(e) => {
+                                    self.launcher_ui.status_message =
+                                        format!("Create prototype failed: {e}");
+                                }
                             }
                         }
                         Err(e) => {
                             self.launcher_ui.status_message =
                                 format!("Create prototype failed: {e}");
                         }
+                    }
+                }
+                LauncherCommand::TrialInteract => {
+                    if let Some(trial_meta) = &self.pending_trial {
+                        let req_id = trial_meta.request_id.clone();
+                        let is_app = trial_meta.kind == PrototypeKind::App;
+                        if is_app {
+                            let msg = self
+                                .prototype_coordinator
+                                .active_candidates
+                                .get(&req_id)
+                                .and_then(|c| {
+                                    c.preview
+                                        .hit_elements()
+                                        .into_iter()
+                                        .find_map(|h| h.action_msg)
+                                })
+                                .unwrap_or_else(|| "Pulse".to_string());
+                            match self.prototype_coordinator.dispatch_candidate_event(
+                                &req_id,
+                                &msg,
+                                &[],
+                            ) {
+                                Ok(obs) => {
+                                    if let Some(t) = self.launcher_ui.trial.as_mut() {
+                                        t.interactions += 1;
+                                        t.observation_summary = summarize_observation(&obs);
+                                    }
+                                    self.launcher_ui.status_message =
+                                        format!("Interacted with trial `{req_id}` (`{msg}`).");
+                                }
+                                Err(e) => {
+                                    self.launcher_ui.status_message =
+                                        format!("Trial interaction failed: {e}");
+                                }
+                            }
+                        } else {
+                            match self.prototype_coordinator.trigger_enter_game(&req_id) {
+                                Ok(ev) => {
+                                    if let Some(t) = self.launcher_ui.trial.as_mut() {
+                                        t.interactions += 1;
+                                        t.observation_summary = format!(
+                                            "{} (entries={})",
+                                            ev.capability_status, ev.entry_count
+                                        );
+                                    }
+                                    self.launcher_ui.status_message = format!(
+                                        "Interacted with `{req_id}`: {}",
+                                        ev.capability_status
+                                    );
+                                }
+                                Err(e) => {
+                                    self.launcher_ui.status_message =
+                                        format!("Trial interaction failed: {e}");
+                                }
+                            }
+                        }
+                    }
+                }
+                LauncherCommand::TrialAccept => {
+                    if let Some(trial_meta) = self.pending_trial.take() {
+                        match self.prototype_coordinator.accept_prototype(
+                            &trial_meta.request_id,
+                            None,
+                            &mut self.recents,
+                        ) {
+                            Ok(session) => {
+                                let root = session.project.roots.root.clone();
+                                session.close();
+                                self.launcher_ui.trial = None;
+                                self.launcher_ui.trial_in_flight = false;
+                                if let Err(e) = self.open_project_workspace(&root, compositor) {
+                                    self.launcher_ui.status_message =
+                                        format!("Open created project failed: {e}");
+                                }
+                            }
+                            Err(e) => {
+                                self.pending_trial = Some(trial_meta);
+                                self.launcher_ui.status_message =
+                                    format!("Accept trial failed: {e}");
+                            }
+                        }
+                    }
+                }
+                LauncherCommand::TrialDiscard | LauncherCommand::CancelTrial => {
+                    self.clear_pending_trial();
+                    self.launcher_ui.status_message =
+                        "Discarded prototype trial (0 files written); prompt preserved."
+                            .to_string();
+                }
+                LauncherCommand::OpenExistingProject(path) => {
+                    if path.as_os_str().is_empty() || !path.is_dir() {
+                        self.launcher_ui.status_message = format!(
+                            "Failed opening project: `{}` is not an existing directory",
+                            path.display()
+                        );
+                    } else if let Err(e) = self.open_project_workspace(&path, compositor) {
+                        self.launcher_ui.status_message =
+                            format!("Failed opening `{}`: {e}", path.display());
                     }
                 }
                 LauncherCommand::OpenRecent(idx) => {
@@ -779,6 +1058,7 @@ impl StudioCompositor {
         studio_events: &[Event],
         cursor: mouse::Cursor,
     ) {
+        runtime.poll_background_jobs();
         let _ = self.sync_view3d(runtime);
         let has_view3d = if let Some(v3d) = self.view3d.as_mut() {
             v3d.render_gpu_frame().is_ok()
@@ -970,6 +1250,7 @@ fn execute_launcher_script_step(
                 match id.as_str() {
                     "launcher-project-name" => shell.launcher_ui.project_name = text.clone(),
                     "launcher-prompt" => shell.launcher_ui.prompt_draft = text.clone(),
+                    "launcher-open-path" => shell.launcher_ui.open_project_path = text.clone(),
                     "settings-base-url" => shell.launcher_ui.base_url = text.clone(),
                     "settings-model" => shell.launcher_ui.model = text.clone(),
                     "settings-api-key-env" => shell.launcher_ui.api_key_env = text.clone(),
@@ -1012,6 +1293,13 @@ fn execute_launcher_script_step(
                     }
                     "settings-save" => shell.launcher_ui.update(LauncherMsg::SaveSettings),
                     "launcher-create" => shell.launcher_ui.update(LauncherMsg::CreatePrototype),
+                    "launcher-open-btn" => shell.launcher_ui.update(LauncherMsg::OpenProjectPath),
+                    "launcher-trial-interact" => {
+                        shell.launcher_ui.update(LauncherMsg::TrialInteract)
+                    }
+                    "launcher-trial-accept" => shell.launcher_ui.update(LauncherMsg::TrialAccept),
+                    "launcher-trial-discard" => shell.launcher_ui.update(LauncherMsg::TrialDiscard),
+                    "launcher-trial-cancel" => shell.launcher_ui.update(LauncherMsg::CancelTrial),
                     other if other.starts_with("recent-") => {
                         if let Ok(idx) = other.trim_start_matches("recent-").parse::<usize>() {
                             shell.launcher_ui.update(LauncherMsg::OpenRecent(idx));
@@ -1023,6 +1311,9 @@ fn execute_launcher_script_step(
                 }
             }
             shell.process_pending_commands(compositor);
+            if id == "launcher-create" {
+                shell.wait_launcher_jobs_for_test(Duration::from_secs(60));
+            }
             if shell.is_launcher() && shell.launcher_ui.status_message.contains("failed") {
                 error = Some(shell.launcher_ui.status_message.clone());
             }
@@ -1596,5 +1887,26 @@ impl ApplicationHandler for WindowedStudioApp {
         event_loop.set_control_flow(ControlFlow::WaitUntil(
             Instant::now() + Duration::from_millis(16),
         ));
+    }
+}
+
+fn summarize_observation(obs: &Observation) -> String {
+    let states_summary: Vec<String> = obs
+        .states
+        .iter()
+        .take(4)
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    if states_summary.is_empty() && obs.texts.is_empty() {
+        format!("r{} ready", obs.revision_seq)
+    } else if states_summary.is_empty() {
+        obs.texts
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ")
+    } else {
+        states_summary.join(", ")
     }
 }

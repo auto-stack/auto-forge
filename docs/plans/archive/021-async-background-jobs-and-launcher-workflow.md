@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-021
-status: drafting
+status: done
 feature_name: AutoForge Async Jobs & Launcher Flow · 异步后台任务流与启动页完整工作流
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-015, auto-forge/PLAN-020]
 supersedes_spec_components: []
@@ -76,20 +76,21 @@ Windows `x86_64`、`std::thread` + `std::sync::mpsc`、`forge-agent` (`CancelTok
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `AgentPort`/`PrototypeCoordinator`/`build_standalone_bundle` 线程边界并冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan021_async_launcher.rs` 骨架。[AC-01]
-- [ ] T-03 / work（T-02）实现 `crates/forge-studio/src/jobs.rs` 与 AI/打包异步管线及 `CancelToken`  Wiring。[AC-02]
-- [ ] T-04 / work（T-03）实现 Launcher 打开工程入口、试玩确认工作流并打通全部 4 项测试。[AC-02]
-- [ ] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings` 与全工作区回归。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立复审取消竞态与试玩回退清洁度。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新台账/路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `AgentPort`/`PrototypeCoordinator`/`build_standalone_bundle` 线程边界并冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan021_async_launcher.rs` 骨架。[AC-01]
+- [x] T-03 / work（T-02）实现 `crates/forge-studio/src/jobs.rs` 与 AI/打包异步管线及 `CancelToken`  Wiring。[AC-02]
+- [x] T-04 / work（T-03）实现 Launcher 打开工程入口、试玩确认工作流并打通全部 4 项测试。[AC-02]
+- [x] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings` 与全工作区回归。[AC-03]
+- [x] T-06 / review（T-05 停写）独立复审取消竞态与试玩回退清洁度。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新台账/路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）复验 `main`、`wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-021/auto-forge`，分支 `codex/plan-forge-021-dev`，记录目录 `D:/autostack/plan-artifacts/plan-021/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-021 r1 · outcome: pass（规划静态检查）。
+2026-12-13 · stage: review · PLAN-021 r1 · outcome: pass（`fmt --check`、`clippy -D warnings`、`forge-studio` 全量及 `plan021_async_launcher` `4/4`、`forge-agent`/`forge-app`/`forge-runtime`/`forge-project` 全绿，验证非阻塞流式进展、`CancelToken` 真取消、过期修订丢弃、Launcher 打开任意工程与试玩零写入回退/正式接受，沉淀 `docs/specs/async-jobs-and-launcher-workflow.md` 并归档合入 `main`）。
 
 ## 10. 待澄清事项
 
