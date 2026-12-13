@@ -1,22 +1,33 @@
 //! GPU compositor owning `GpuDevice`, `IcedSurface`s, `PortalQuadPipeline`, `FullScreenBlit`,
-//! and headless / windowed runners for `auto-forge.exe`.
+//! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
 use crate::cli::StudioCliArgs;
-use crate::script::{SmokeReport, StudioAdapterReport, StudioScriptAction};
+use crate::launcher::{
+    create_prototype_from_launcher, LauncherCommand, LauncherMsg, LauncherSurfaceUi,
+};
+use crate::script::{ActionTrace, SmokeReport, StudioAdapterReport, StudioScriptAction};
+use crate::settings::{
+    load_settings, recent_store_path, resolve_studio_home, save_settings, LauncherSettings,
+};
 use crate::studio_app::{StudioModeLabel, StudioRuntime};
-use agp::host::iced_surface::IcedSurface;
+use agp::host::iced_surface::{IcedSurface, SurfaceUi};
 use agp::renderer::capture::{capture_png, sha256_hex};
 use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::error::RendererError;
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
-use forge_app::{ForgeAppError, InteractionMode};
+use forge_app::{
+    ForgeAppError, InteractionMode, PrototypeError, PrototypeKind, RecentProjectEntry,
+    RecentProjectsStore,
+};
 use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuSession};
 use forge_runtime::ProjectProfileKind;
-use iced_wgpu::core::{mouse, Event, Size};
+use iced_wgpu::core::keyboard;
+use iced_wgpu::core::widget::Id;
+use iced_wgpu::core::{mouse, Event, Point, Size, SmolStr};
 use iced_wgpu::wgpu;
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -30,6 +41,9 @@ use winit::window::{Window, WindowId};
 pub enum StudioError {
     #[error("forge-app error: {0}")]
     App(#[from] ForgeAppError),
+
+    #[error("prototype error: {0}")]
+    Prototype(#[from] PrototypeError),
 
     #[error("GPU renderer error: {0}")]
     Renderer(#[from] RendererError),
@@ -45,6 +59,175 @@ pub enum StudioError {
 
     #[error("view3d GPU error: {0}")]
     View3d(#[from] View3dGpuError),
+}
+
+/// Top-level desktop shell state managing transitions between the Launcher
+/// and an active project [`StudioRuntime`], releasing prior sessions cleanly.
+pub struct StudioShell {
+    pub home_dir: PathBuf,
+    pub settings: LauncherSettings,
+    pub recents: RecentProjectsStore,
+    pub launcher_ui: LauncherSurfaceUi,
+    pub runtime: Option<StudioRuntime>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl StudioShell {
+    pub fn open_from_args(args: &StudioCliArgs) -> Result<Self, StudioError> {
+        let home_dir = resolve_studio_home(args.home.as_deref());
+        fs::create_dir_all(&home_dir)?;
+        let settings = load_settings(&home_dir);
+        let mut recents = RecentProjectsStore::open(recent_store_path(&home_dir))?;
+        let launcher_ui = LauncherSurfaceUi::new(&settings, recents.entries());
+
+        let runtime = if let Some(proj) = &args.project {
+            let rt = StudioRuntime::open(proj, args.width, args.height)?;
+            let kind = match rt.session.live.profile {
+                ProjectProfileKind::View3d => PrototypeKind::Game3D,
+                ProjectProfileKind::Scene2D => PrototypeKind::Game2D,
+                ProjectProfileKind::UiWidget => PrototypeKind::App,
+            };
+            let title = proj
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&rt.session.project.revision.project_id)
+                .to_string();
+            let _ = recents.record(RecentProjectEntry {
+                project_id: rt.session.project.revision.project_id.clone(),
+                kind,
+                title,
+                root: proj.clone(),
+                revision_seq: rt.session.project.revision.seq,
+            });
+            Some(rt)
+        } else {
+            None
+        };
+
+        let mut shell = Self {
+            home_dir,
+            settings,
+            recents,
+            launcher_ui,
+            runtime,
+            width: args.width,
+            height: args.height,
+        };
+        shell
+            .launcher_ui
+            .sync_from_stores(&shell.settings, shell.recents.entries());
+        Ok(shell)
+    }
+
+    pub fn is_launcher(&self) -> bool {
+        self.runtime.is_none()
+    }
+
+    /// Release any open workspace session + GPU 3D viewport and return to Launcher.
+    pub fn return_to_launcher(&mut self, compositor: &mut StudioCompositor) {
+        if let Some(rt) = self.runtime.take() {
+            rt.session.close();
+        }
+        compositor.clear_view3d();
+        self.launcher_ui
+            .sync_from_stores(&self.settings, self.recents.entries());
+    }
+
+    /// Close any prior workspace & GPU 3D session, open `project_dir`, and record in recents.
+    pub fn open_project_workspace(
+        &mut self,
+        project_dir: &Path,
+        compositor: &mut StudioCompositor,
+    ) -> Result<(), StudioError> {
+        self.return_to_launcher(compositor);
+        let rt = StudioRuntime::open(project_dir, self.width, self.height)?;
+        let kind = match rt.session.live.profile {
+            ProjectProfileKind::View3d => PrototypeKind::Game3D,
+            ProjectProfileKind::Scene2D => PrototypeKind::Game2D,
+            ProjectProfileKind::UiWidget => PrototypeKind::App,
+        };
+        let title = project_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&rt.session.project.revision.project_id)
+            .to_string();
+        let _ = self.recents.record(RecentProjectEntry {
+            project_id: rt.session.project.revision.project_id.clone(),
+            kind,
+            title,
+            root: project_dir.to_path_buf(),
+            revision_seq: rt.session.project.revision.seq,
+        });
+        self.runtime = Some(rt);
+        self.launcher_ui
+            .sync_from_stores(&self.settings, self.recents.entries());
+        Ok(())
+    }
+
+    pub fn process_pending_commands(&mut self, compositor: &mut StudioCompositor) {
+        if let Some(rt) = self.runtime.as_mut() {
+            let _ = rt.apply_surface_messages();
+            if rt.overlay_ui.return_home_requested {
+                rt.overlay_ui.return_home_requested = false;
+                self.return_to_launcher(compositor);
+            }
+            return;
+        }
+
+        if let Some(cmd) = self.launcher_ui.pending_cmd.take() {
+            match cmd {
+                LauncherCommand::SaveSettings => {
+                    self.settings.base_url = self.launcher_ui.base_url.trim().to_string();
+                    self.settings.model = self.launcher_ui.model.trim().to_string();
+                    self.settings.api_key_env = self.launcher_ui.api_key_env.trim().to_string();
+                    match save_settings(&self.home_dir, &self.settings) {
+                        Ok(()) => {
+                            self.launcher_ui.status_message =
+                                format!("Saved settings to {}", self.home_dir.display());
+                        }
+                        Err(e) => {
+                            self.launcher_ui.status_message = format!("Save settings failed: {e}");
+                        }
+                    }
+                }
+                LauncherCommand::CreatePrototype => {
+                    match create_prototype_from_launcher(
+                        &self.launcher_ui,
+                        &self.settings,
+                        &mut self.recents,
+                    ) {
+                        Ok(session) => {
+                            let root = session.project.roots.root.clone();
+                            session.close();
+                            if let Err(e) = self.open_project_workspace(&root, compositor) {
+                                self.launcher_ui.status_message =
+                                    format!("Open created project failed: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            self.launcher_ui.status_message =
+                                format!("Create prototype failed: {e}");
+                        }
+                    }
+                }
+                LauncherCommand::OpenRecent(idx) => {
+                    if let Some(entry) = self.recents.entries().get(idx).cloned() {
+                        if let Err(e) = self.open_project_workspace(&entry.root, compositor) {
+                            self.launcher_ui.status_message =
+                                format!("Failed opening `{}`: {e}", entry.root.display());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn close(mut self) {
+        if let Some(rt) = self.runtime.take() {
+            rt.session.close();
+        }
+    }
 }
 
 /// Real `wgpu` offscreen compositor used both headless (`--smoke-frames`) and by the live window.
@@ -83,8 +266,14 @@ impl StudioCompositor {
         })
     }
 
+    pub fn clear_view3d(&mut self) {
+        self.view3d = None;
+        self.view3d_revision = 0;
+    }
+
     pub fn sync_view3d(&mut self, runtime: &StudioRuntime) -> Result<(), StudioError> {
         if runtime.session.live.profile != ProjectProfileKind::View3d {
+            self.clear_view3d();
             return Ok(());
         }
         let rev = runtime.session.project.revision.seq;
@@ -129,6 +318,53 @@ impl StudioCompositor {
         self.width = width;
         self.height = height;
         Ok(())
+    }
+
+    /// Render the Launcher UI directly into `composite_target`.
+    pub fn render_launcher_frame(
+        &mut self,
+        launcher_ui: &mut LauncherSurfaceUi,
+        events: &[Event],
+        cursor: mouse::Cursor,
+    ) {
+        let _ = self.studio_surface.frame(launcher_ui, events, cursor);
+        let mut encoder =
+            self.gpu
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("forge-studio launcher composite"),
+                });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("forge-studio launcher pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: self.composite_target.view(),
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let parent_size = [self.width as f32, self.height as f32];
+            let rect = [0.0, 0.0, parent_size[0], parent_size[1]];
+            self.portal_quad.draw(
+                self.gpu.device(),
+                self.gpu.queue(),
+                &mut pass,
+                self.studio_surface.content(),
+                rect,
+                Some(rect),
+                parent_size,
+            );
+        }
+        self.gpu.queue().submit([encoder.finish()]);
+        self.gpu.wait_idle();
+        self.frames_rendered += 1;
     }
 
     /// Render the product layer and optional Studio HUD layer, then composite onto `composite_target`.
@@ -215,6 +451,20 @@ impl StudioCompositor {
         self.frames_rendered += 1;
     }
 
+    pub fn render_shell_frame(
+        &mut self,
+        shell: &mut StudioShell,
+        product_events: &[Event],
+        studio_events: &[Event],
+        cursor: mouse::Cursor,
+    ) {
+        if let Some(rt) = shell.runtime.as_mut() {
+            self.render_frame(rt, product_events, studio_events, cursor);
+        } else {
+            self.render_launcher_frame(&mut shell.launcher_ui, studio_events, cursor);
+        }
+    }
+
     /// Capture the current GPU composite texture into PNG bytes and verify non-uniformity.
     pub fn capture_png_and_stats(&self) -> Result<(Vec<u8>, String, usize), StudioError> {
         let (png_bytes, rgba) = capture_png(&self.gpu, &self.composite_target)?;
@@ -232,14 +482,199 @@ impl StudioCompositor {
     }
 }
 
+fn synthetic_char_key_events(text: &str) -> Vec<Event> {
+    use iced_wgpu::core::keyboard::key::{NativeCode, Physical};
+    let mut events = Vec::new();
+    for ch in text.chars() {
+        let s = SmolStr::new(ch.to_string());
+        let key = keyboard::Key::Character(s.clone());
+        events.push(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: Some(s),
+            repeat: false,
+        }));
+    }
+    events
+}
+
+fn select_all_and_backspace_events() -> Vec<Event> {
+    use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
+    vec![
+        Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::CTRL)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character(SmolStr::new("a")),
+            modified_key: keyboard::Key::Character(SmolStr::new("a")),
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::CTRL,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::default(),
+        )),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Backspace),
+            modified_key: keyboard::Key::Named(Named::Backspace),
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        }),
+    ]
+}
+
+fn execute_launcher_script_step(
+    step_idx: usize,
+    action: &StudioScriptAction,
+    shell: &mut StudioShell,
+    compositor: &mut StudioCompositor,
+) -> Result<ActionTrace, StudioError> {
+    let mut receiver = "launcher".to_string();
+    let mut error = None;
+    let kind_name;
+
+    match action {
+        StudioScriptAction::TypeInput { id, text } => {
+            kind_name = format!("type_input:{id}");
+            if let Some(bounds) = compositor
+                .studio_surface
+                .widget_bounds(&shell.launcher_ui, Id::from(id.clone()))
+            {
+                let center = Point::new(
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + bounds.height * 0.5,
+                );
+                let mut evs = vec![
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ];
+                evs.extend(select_all_and_backspace_events());
+                evs.extend(synthetic_char_key_events(text));
+                compositor.studio_surface.frame(
+                    &mut shell.launcher_ui,
+                    &evs,
+                    compositor.studio_surface.local_cursor(center),
+                );
+            } else {
+                // Direct state fallback when bounds not yet laid out
+                match id.as_str() {
+                    "launcher-project-name" => shell.launcher_ui.project_name = text.clone(),
+                    "launcher-prompt" => shell.launcher_ui.prompt_draft = text.clone(),
+                    "settings-base-url" => shell.launcher_ui.base_url = text.clone(),
+                    "settings-model" => shell.launcher_ui.model = text.clone(),
+                    "settings-api-key-env" => shell.launcher_ui.api_key_env = text.clone(),
+                    _ => error = Some(format!("unknown launcher input `{id}`")),
+                }
+            }
+        }
+        StudioScriptAction::ClickLauncherButton { id } => {
+            kind_name = format!("click_launcher_button:{id}");
+            if let Some(bounds) = compositor
+                .studio_surface
+                .widget_bounds(&shell.launcher_ui, Id::from(id.clone()))
+            {
+                let center = Point::new(
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + bounds.height * 0.5,
+                );
+                let evs = [
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ];
+                compositor.studio_surface.frame(
+                    &mut shell.launcher_ui,
+                    &evs,
+                    compositor.studio_surface.local_cursor(center),
+                );
+            } else {
+                match id.as_str() {
+                    "kind-app" => shell
+                        .launcher_ui
+                        .update(LauncherMsg::SelectKind(PrototypeKind::App)),
+                    "kind-game2d" => shell
+                        .launcher_ui
+                        .update(LauncherMsg::SelectKind(PrototypeKind::Game2D)),
+                    "kind-game3d" => shell
+                        .launcher_ui
+                        .update(LauncherMsg::SelectKind(PrototypeKind::Game3D)),
+                    "launcher-settings-toggle" => {
+                        shell.launcher_ui.update(LauncherMsg::ToggleSettings)
+                    }
+                    "settings-save" => shell.launcher_ui.update(LauncherMsg::SaveSettings),
+                    "launcher-create" => shell.launcher_ui.update(LauncherMsg::CreatePrototype),
+                    other if other.starts_with("recent-") => {
+                        if let Ok(idx) = other.trim_start_matches("recent-").parse::<usize>() {
+                            shell.launcher_ui.update(LauncherMsg::OpenRecent(idx));
+                        } else {
+                            error = Some(format!("invalid recent button id `{id}`"));
+                        }
+                    }
+                    _ => error = Some(format!("unknown launcher button `{id}`")),
+                }
+            }
+            shell.process_pending_commands(compositor);
+            if shell.is_launcher() && shell.launcher_ui.status_message.contains("failed") {
+                error = Some(shell.launcher_ui.status_message.clone());
+            }
+        }
+        StudioScriptAction::CapturePng { .. } => {
+            kind_name = "capture_png".to_string();
+            receiver = "compositor".to_string();
+        }
+        StudioScriptAction::ReturnHome => {
+            kind_name = "return_home".to_string();
+            shell.return_to_launcher(compositor);
+        }
+        _ => {
+            kind_name = "unsupported_in_launcher".to_string();
+            receiver = "rejected".to_string();
+            error = Some("workspace action attempted while in Launcher".to_string());
+        }
+    }
+
+    let (mode_after, selected_node_after, revision_after, overlay_drawn, events_after) =
+        if let Some(rt) = &shell.runtime {
+            (
+                StudioModeLabel::as_str(rt.session.dispatcher.mode).to_string(),
+                rt.selected_node.clone(),
+                format!("r{}", rt.session.project.revision.seq),
+                rt.overlay_drawn(),
+                rt.product_events_dispatched,
+            )
+        } else {
+            ("Launcher".to_string(), None, "r0".to_string(), true, 0)
+        };
+
+    Ok(ActionTrace {
+        step: step_idx,
+        kind: kind_name,
+        receiver,
+        overlay_drawn,
+        mode_before: "Launcher".to_string(),
+        mode_after,
+        product_events_before: 0,
+        product_events_after: events_after,
+        selected_node_after,
+        revision_after,
+        png_sha256: None,
+        error,
+    })
+}
+
 /// Run headless real-GPU smoke frames and optional script replay, emitting PNG & JSON evidence.
 pub fn run_headless_smoke(args: &StudioCliArgs) -> Result<SmokeReport, StudioError> {
-    let mut runtime = StudioRuntime::open(&args.project, args.width, args.height)?;
+    let mut shell = StudioShell::open_from_args(args)?;
     let mut compositor = StudioCompositor::new(args.width, args.height, 1.0)?;
 
     let target_frames = args.smoke_frames.unwrap_or(1).max(1);
     for _ in 0..target_frames {
-        compositor.render_frame(&mut runtime, &[], &[], mouse::Cursor::Unavailable);
+        compositor.render_shell_frame(&mut shell, &[], &[], mouse::Cursor::Unavailable);
     }
 
     let mut action_traces = Vec::new();
@@ -247,9 +682,41 @@ pub fn run_headless_smoke(args: &StudioCliArgs) -> Result<SmokeReport, StudioErr
         let raw = fs::read_to_string(script_path)?;
         let actions: Vec<StudioScriptAction> = serde_json::from_str(&raw)?;
         for (idx, action) in actions.iter().enumerate() {
-            let mut trace =
-                runtime.execute_script_step(idx, action, &mut compositor.studio_surface)?;
-            compositor.render_frame(&mut runtime, &[], &[], mouse::Cursor::Unavailable);
+            let mut trace = if shell.is_launcher() {
+                execute_launcher_script_step(idx, action, &mut shell, &mut compositor)?
+            } else {
+                match action {
+                    StudioScriptAction::ReturnHome => {
+                        let rt = shell.runtime.as_ref().expect("checked");
+                        let mode_before =
+                            StudioModeLabel::as_str(rt.session.dispatcher.mode).to_string();
+                        let events_before = rt.product_events_dispatched;
+                        shell.return_to_launcher(&mut compositor);
+                        ActionTrace {
+                            step: idx,
+                            kind: "return_home".to_string(),
+                            receiver: "studio_shell".to_string(),
+                            overlay_drawn: true,
+                            mode_before,
+                            mode_after: "Launcher".to_string(),
+                            product_events_before: events_before,
+                            product_events_after: events_before,
+                            selected_node_after: None,
+                            revision_after: "r0".to_string(),
+                            png_sha256: None,
+                            error: None,
+                        }
+                    }
+                    _ => {
+                        let rt = shell.runtime.as_mut().expect("checked");
+                        let t =
+                            rt.execute_script_step(idx, action, &mut compositor.studio_surface)?;
+                        shell.process_pending_commands(&mut compositor);
+                        t
+                    }
+                }
+            };
+            compositor.render_shell_frame(&mut shell, &[], &[], mouse::Cursor::Unavailable);
             if let StudioScriptAction::CapturePng { path } = action {
                 let (png, sha, _) = compositor.capture_png_and_stats()?;
                 if let Some(parent) = path.parent() {
@@ -273,6 +740,18 @@ pub fn run_headless_smoke(args: &StudioCliArgs) -> Result<SmokeReport, StudioErr
         None
     };
 
+    let (final_mode, final_revision, overlay_drawn_final, selected_node) =
+        if let Some(rt) = &shell.runtime {
+            (
+                StudioModeLabel::as_str(rt.session.dispatcher.mode).to_string(),
+                format!("r{}", rt.session.project.revision.seq),
+                rt.overlay_drawn(),
+                rt.selected_node.clone(),
+            )
+        } else {
+            ("Launcher".to_string(), "r0".to_string(), true, None)
+        };
+
     let report = SmokeReport {
         adapter: StudioAdapterReport::from(compositor.gpu.adapter_info()),
         device_token: compositor.gpu.token().to_report(),
@@ -282,10 +761,10 @@ pub fn run_headless_smoke(args: &StudioCliArgs) -> Result<SmokeReport, StudioErr
         distinct_rgb_samples,
         non_uniform_pixels: distinct_rgb_samples > 1,
         portal_upload_bytes: compositor.portal_quad.uploads.snapshot().bytes_rewritten,
-        final_mode: StudioModeLabel::as_str(runtime.session.dispatcher.mode).to_string(),
-        final_revision: format!("r{}", runtime.session.project.revision.seq),
-        overlay_drawn_final: runtime.overlay_drawn(),
-        selected_node: runtime.selected_node.clone(),
+        final_mode,
+        final_revision,
+        overlay_drawn_final,
+        selected_node,
         actions: action_traces,
     };
 
@@ -293,7 +772,7 @@ pub fn run_headless_smoke(args: &StudioCliArgs) -> Result<SmokeReport, StudioErr
         write_report(report_path, &report)?;
     }
 
-    runtime.session.close();
+    shell.close();
     Ok(report)
 }
 
@@ -307,37 +786,96 @@ fn write_report(path: &Path, report: &SmokeReport) -> Result<(), StudioError> {
 
 /// Interactive desktop `winit` host for `auto-forge.exe`.
 pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
-    let runtime = StudioRuntime::open(&args.project, args.width, args.height)?;
+    let shell = StudioShell::open_from_args(args)?;
     let mut app = WindowedStudioApp {
         width: args.width,
         height: args.height,
-        runtime: Some(runtime),
+        shell: Some(shell),
         window: None,
         target: None,
         blit: None,
         compositor: None,
         cursor: [0.0, 0.0],
+        modifiers: keyboard::Modifiers::default(),
         pending_events: Vec::new(),
     };
     let event_loop = EventLoop::new().map_err(|e| StudioError::EventLoop(e.to_string()))?;
     event_loop
         .run_app(&mut app)
         .map_err(|e| StudioError::EventLoop(e.to_string()))?;
-    if let Some(rt) = app.runtime.take() {
-        rt.session.close();
+    if let Some(shell) = app.shell.take() {
+        shell.close();
     }
     Ok(())
+}
+
+pub fn winit_key_to_iced(
+    event: &winit::event::KeyEvent,
+    modifiers: keyboard::Modifiers,
+    pressed: bool,
+) -> Option<keyboard::Event> {
+    use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
+    use winit::keyboard::Key as WKey;
+    use winit::keyboard::NamedKey as WNamed;
+
+    let key = match &event.logical_key {
+        WKey::Character(s) => keyboard::Key::Character(SmolStr::new(s.as_str())),
+        WKey::Named(WNamed::Enter) => keyboard::Key::Named(Named::Enter),
+        WKey::Named(WNamed::Backspace) => keyboard::Key::Named(Named::Backspace),
+        WKey::Named(WNamed::Delete) => keyboard::Key::Named(Named::Delete),
+        WKey::Named(WNamed::Escape) => keyboard::Key::Named(Named::Escape),
+        WKey::Named(WNamed::Tab) => keyboard::Key::Named(Named::Tab),
+        WKey::Named(WNamed::Space) => keyboard::Key::Named(Named::Space),
+        WKey::Named(WNamed::ArrowLeft) => keyboard::Key::Named(Named::ArrowLeft),
+        WKey::Named(WNamed::ArrowRight) => keyboard::Key::Named(Named::ArrowRight),
+        WKey::Named(WNamed::ArrowUp) => keyboard::Key::Named(Named::ArrowUp),
+        WKey::Named(WNamed::ArrowDown) => keyboard::Key::Named(Named::ArrowDown),
+        WKey::Named(WNamed::Home) => keyboard::Key::Named(Named::Home),
+        WKey::Named(WNamed::End) => keyboard::Key::Named(Named::End),
+        _ => return None,
+    };
+    let location = match event.location {
+        winit::keyboard::KeyLocation::Standard => keyboard::Location::Standard,
+        winit::keyboard::KeyLocation::Left => keyboard::Location::Left,
+        winit::keyboard::KeyLocation::Right => keyboard::Location::Right,
+        winit::keyboard::KeyLocation::Numpad => keyboard::Location::Numpad,
+    };
+    if pressed {
+        let text = event
+            .text
+            .as_deref()
+            .filter(|t| !t.chars().all(char::is_control))
+            .map(SmolStr::new);
+        Some(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location,
+            modifiers,
+            text,
+            repeat: event.repeat,
+        })
+    } else {
+        Some(keyboard::Event::KeyReleased {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location,
+            modifiers,
+        })
+    }
 }
 
 struct WindowedStudioApp {
     width: u32,
     height: u32,
-    runtime: Option<StudioRuntime>,
+    shell: Option<StudioShell>,
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
     blit: Option<FullScreenBlit>,
     compositor: Option<StudioCompositor>,
     cursor: [f32; 2],
+    modifiers: keyboard::Modifiers,
     pending_events: Vec<Event>,
 }
 
@@ -377,8 +915,8 @@ impl ApplicationHandler for WindowedStudioApp {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                if let Some(rt) = self.runtime.take() {
-                    rt.session.close();
+                if let Some(shell) = self.shell.take() {
+                    shell.close();
                 }
                 event_loop.exit();
             }
@@ -411,37 +949,39 @@ impl ApplicationHandler for WindowedStudioApp {
                 };
                 self.pending_events.push(ev);
             }
+            WindowEvent::ModifiersChanged(new_mods) => {
+                let state = new_mods.state();
+                let mut m = keyboard::Modifiers::empty();
+                m.set(keyboard::Modifiers::SHIFT, state.shift_key());
+                m.set(keyboard::Modifiers::CTRL, state.control_key());
+                m.set(keyboard::Modifiers::ALT, state.alt_key());
+                m.set(keyboard::Modifiers::LOGO, state.super_key());
+                self.modifiers = m;
+                self.pending_events
+                    .push(Event::Keyboard(keyboard::Event::ModifiersChanged(m)));
+            }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed {
-                    if let Some(rt) = self.runtime.as_mut() {
-                        match &event.logical_key {
-                            Key::Named(NamedKey::Escape) => {
-                                if rt.session.dispatcher.mode == InteractionMode::Play {
-                                    rt.session.set_mode(InteractionMode::Create);
-                                    rt.sync_surfaces();
-                                }
-                            }
-                            Key::Character(ch) if ch.as_str() == "1" => {
+                let pressed = event.state == ElementState::Pressed;
+                if let Some(kb_ev) = winit_key_to_iced(&event, self.modifiers, pressed) {
+                    self.pending_events.push(Event::Keyboard(kb_ev));
+                }
+                if pressed {
+                    if let Some(shell) = self.shell.as_mut() {
+                        if let Some(rt) = shell.runtime.as_mut() {
+                            if matches!(event.logical_key, Key::Named(NamedKey::Escape))
+                                && rt.session.dispatcher.mode == InteractionMode::Play
+                            {
                                 rt.session.set_mode(InteractionMode::Create);
                                 rt.sync_surfaces();
                             }
-                            Key::Character(ch) if ch.as_str() == "2" => {
-                                rt.session.set_mode(InteractionMode::Edit);
-                                rt.sync_surfaces();
-                            }
-                            Key::Character(ch) if ch.as_str() == "3" => {
-                                rt.session.set_mode(InteractionMode::Play);
-                                rt.sync_surfaces();
-                            }
-                            _ => {}
                         }
                     }
                 }
             }
             WindowEvent::RedrawRequested => {
-                let (Some(comp), Some(rt), Some(target), Some(blit), Some(win)) = (
+                let (Some(comp), Some(shell), Some(target), Some(blit), Some(win)) = (
                     self.compositor.as_mut(),
-                    self.runtime.as_mut(),
+                    self.shell.as_mut(),
                     self.target.as_mut(),
                     self.blit.as_ref(),
                     self.window.as_ref(),
@@ -454,12 +994,16 @@ impl ApplicationHandler for WindowedStudioApp {
                     self.cursor[1] / scale,
                 ));
                 let events = std::mem::take(&mut self.pending_events);
-                if rt.overlay_drawn() {
-                    comp.render_frame(rt, &[], &events, logical_cursor);
+                if let Some(rt) = shell.runtime.as_mut() {
+                    if rt.overlay_drawn() {
+                        comp.render_frame(rt, &[], &events, logical_cursor);
+                    } else {
+                        comp.render_frame(rt, &events, &[], logical_cursor);
+                    }
                 } else {
-                    comp.render_frame(rt, &events, &[], logical_cursor);
+                    comp.render_launcher_frame(&mut shell.launcher_ui, &events, logical_cursor);
                 }
-                let _ = rt.apply_surface_messages();
+                shell.process_pending_commands(comp);
                 let _ = target.present_frame(&comp.gpu, |view| {
                     let mut encoder =
                         comp.gpu

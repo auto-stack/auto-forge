@@ -30,3 +30,7 @@ tempfile = { workspace = true }
 [[test]]
 name = "plan010_studio"
 path = "tests/plan010_studio.rs"
+
+[[test]]
+name = "plan015_launcher"
+path = "tests/plan015_launcher.rs"

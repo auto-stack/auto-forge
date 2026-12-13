@@ -13,16 +13,28 @@ fn main() -> ExitCode {
     };
 
     if args.smoke_frames.is_some() {
-        match run_headless_smoke(&args) {
-            Ok(report) => {
+        let handle = std::thread::Builder::new()
+            .name("studio-headless".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || run_headless_smoke(&args));
+        match handle.map(|h| h.join()) {
+            Ok(Ok(Ok(report))) => {
                 println!(
                     "auto-forge smoke ok: frames={} sha256={} adapter={}",
                     report.frames_rendered, report.composite_png_sha256, report.adapter.name
                 );
                 ExitCode::SUCCESS
             }
-            Err(err) => {
+            Ok(Ok(Err(err))) => {
                 eprintln!("auto-forge smoke failed: {err}");
+                ExitCode::from(1)
+            }
+            Ok(Err(_)) => {
+                eprintln!("auto-forge smoke thread panicked");
+                ExitCode::from(1)
+            }
+            Err(err) => {
+                eprintln!("auto-forge smoke thread spawn failed: {err}");
                 ExitCode::from(1)
             }
         }

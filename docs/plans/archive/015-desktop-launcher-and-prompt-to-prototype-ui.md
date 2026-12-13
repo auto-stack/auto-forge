@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-015
-status: drafting
+status: completed
 feature_name: AutoForge Desktop Launcher · 无参启动页、新建原型与本地模型设置
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-010, auto-forge/PLAN-011]
 supersedes_spec_components: []
@@ -76,20 +76,21 @@ Windows `x86_64`、`forge-studio`、`winit` 0.30、`iced` / `iced_wgpu` 0.14、`
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `iced` 0.14 键盘事件、`text_input` 与 `PrototypeCoordinator` / `RecentProjectsStore` 接口，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan015_launcher.rs` 骨架与脚手架。[AC-01]
-- [ ] T-03 / work（T-02）实现 `cli.rs` 可选 `--project`/`--home`、`settings.rs` 与 `winit` 键盘文本路由。[AC-02]
-- [ ] T-04 / work（T-03）实现 `launcher.rs`、`StudioShell` 切换逻辑并打通 `plan015_launcher` 4 用例。[AC-02]
-- [ ] T-05 / work（T-04）复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立核查 Launcher 状态切换释放与设置/工程隔离边界。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `iced` 0.14 键盘事件、`text_input` 与 `PrototypeCoordinator` / `RecentProjectsStore` 接口，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan015_launcher.rs` 骨架与脚手架。[AC-01]
+- [x] T-03 / work（T-02）实现 `cli.rs` 可选 `--project`/`--home`、`settings.rs` 与 `winit` 键盘文本路由。[AC-02]
+- [x] T-04 / work（T-03）实现 `launcher.rs`、`StudioShell` 切换逻辑并打通 `plan015_launcher` 4 用例。[AC-02]
+- [x] T-05 / work（T-04）复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
+- [x] T-06 / review（T-05 停写）独立核查 Launcher 状态切换释放与设置/工程隔离边界。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-015/auto-forge`，分支 `codex/plan-forge-015-dev`，记录目录 `D:/autostack/plan-artifacts/plan-015/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-015 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 `PLAN-010`、`PLAN-011` 均已合入 `main`。next: work，按 T-01 启动。
+2026-12-13 · stage: review/merge · PLAN-015 r1 · outcome: pass（`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 与 `cargo test --workspace -- --test-threads=1` `78/78` 全绿，`docs/specs/desktop-launcher-and-settings.md` 已沉淀并归档合入 `main`）。
 
 ## 10. 待澄清事项
 
