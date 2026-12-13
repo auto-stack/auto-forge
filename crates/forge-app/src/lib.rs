@@ -3,12 +3,17 @@
 //! workflow.
 
 pub mod agent;
+pub mod assets;
 pub mod journey;
 pub mod mode;
 pub mod progressive;
 pub mod prototype;
+pub mod scope;
 pub mod session;
 pub mod world3d;
+
+pub use assets::{AssetImportRequest, AssetKind, AssetWorkbench, ImportedAssetReceipt};
+pub use scope::{ScopeCoordinator, ScopePreview, ScopeTier};
 
 pub use journey::{
     notes_favorites_starter_template, BackendAcceptanceStatus, JourneyEvidenceEntry,

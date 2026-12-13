@@ -137,16 +137,16 @@ impl AgentOrchestrator {
             diagnostics: Vec::new(),
             repair_attempts: 0,
             max_repair_attempts: self.max_repair_attempts,
+            pending_scope: None,
         };
         self.persist_job(&project.roots.root, &record)?;
 
-        // If scope is unconfirmed collection/project-wide, ask user before calling provider or modifying anything.
-        if let TargetScope::ExplicitCollection {
-            keys,
-            confirmed: false,
-        } = &scope
-        {
-            let q = crate::protocol::ClarificationQuestion {
+        // If scope is unconfirmed collection/generator-rule/project-wide, ask user before calling provider or modifying anything.
+        let clarify_question = match &scope {
+            TargetScope::ExplicitCollection {
+                keys,
+                confirmed: false,
+            } => Some(crate::protocol::ClarificationQuestion {
                 question_id: format!("clarify-{job_id}"),
                 prompt: format!(
                     "Confirm modifying {} target(s) in {}?",
@@ -157,7 +157,41 @@ impl AgentOrchestrator {
                 affected_keys: keys.clone(),
                 base_revision: project.revision.clone(),
                 context_hash: ctx.context_hash.clone(),
-            };
+            }),
+            TargetScope::GeneratorRule {
+                rule_key,
+                affected_summary,
+                confirmed: false,
+            } => Some(crate::protocol::ClarificationQuestion {
+                question_id: format!("clarify-{job_id}"),
+                prompt: format!(
+                    "Confirm applying generator rule `{}` in {} ({affected_summary})?",
+                    rule_key.canonical(),
+                    page_or_scene
+                ),
+                options: vec!["Confirm generator rule".into(), "Cancel".into()],
+                affected_keys: vec![rule_key.clone()],
+                base_revision: project.revision.clone(),
+                context_hash: ctx.context_hash.clone(),
+            }),
+            TargetScope::ProjectWide { confirmed: false } => {
+                Some(crate::protocol::ClarificationQuestion {
+                    question_id: format!("clarify-{job_id}"),
+                    prompt: format!(
+                        "Confirm project-wide changes triggered from {}?",
+                        page_or_scene
+                    ),
+                    options: vec!["Confirm project-wide edit".into(), "Cancel".into()],
+                    affected_keys: Vec::new(),
+                    base_revision: project.revision.clone(),
+                    context_hash: ctx.context_hash.clone(),
+                })
+            }
+            _ => None,
+        };
+
+        if let Some(q) = clarify_question {
+            record.pending_scope = Some(scope.clone());
             record.state = JobState::NeedsClarification(q);
             self.persist_job(&project.roots.root, &record)?;
             self.jobs.insert(job_id.clone(), record.clone());
@@ -213,9 +247,21 @@ impl AgentOrchestrator {
             return Err(AgentError::StaleClarification);
         }
 
-        let confirmed_scope = TargetScope::ExplicitCollection {
-            keys: answer.confirmed_keys.clone(),
-            confirmed: true,
+        let confirmed_scope = match record.pending_scope.take() {
+            Some(TargetScope::GeneratorRule {
+                rule_key,
+                affected_summary,
+                ..
+            }) => TargetScope::GeneratorRule {
+                rule_key,
+                affected_summary,
+                confirmed: true,
+            },
+            Some(TargetScope::ProjectWide { .. }) => TargetScope::ProjectWide { confirmed: true },
+            _ => TargetScope::ExplicitCollection {
+                keys: answer.confirmed_keys.clone(),
+                confirmed: true,
+            },
         };
         let cancel = self.cancel_tokens.get(job_id).cloned().unwrap_or_default();
         let prompt = format!(
