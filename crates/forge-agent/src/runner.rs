@@ -501,6 +501,21 @@ impl AgentOrchestrator {
         job_id: &str,
         fault: Option<PublishFault>,
     ) -> Result<ProjectRevision, AgentError> {
+        self.accept_job_with_applier(project, job_id, |proj, changeset| {
+            let rev = proj.apply_changeset(&changeset, fault)?;
+            Ok((true, rev))
+        })
+    }
+
+    pub fn accept_job_with_applier<F, R>(
+        &mut self,
+        project: &mut ForgeProject,
+        job_id: &str,
+        applier: F,
+    ) -> Result<R, AgentError>
+    where
+        F: FnOnce(&mut ForgeProject, Changeset) -> Result<(bool, R), AgentError>,
+    {
         let mut record = self
             .jobs
             .get(job_id)
@@ -534,22 +549,22 @@ impl AgentOrchestrator {
             });
         }
 
-        let res = project.apply_changeset(&cand.changeset, fault);
         cand.preview.close();
-
-        match res {
-            Ok(rev) => {
-                record.state = JobState::Applied;
+        match applier(project, cand.changeset) {
+            Ok((applied, out)) => {
+                if applied {
+                    record.state = JobState::Applied;
+                }
                 self.persist_job(&project.roots.root, &record)?;
                 self.jobs.insert(job_id.to_string(), record);
-                Ok(rev)
+                Ok(out)
             }
             Err(e) => {
                 let msg = self.redact(&e.to_string());
                 record.state = JobState::Failed(msg);
                 self.persist_job(&project.roots.root, &record)?;
                 self.jobs.insert(job_id.to_string(), record);
-                Err(AgentError::Project(e))
+                Err(e)
             }
         }
     }

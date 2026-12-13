@@ -229,7 +229,7 @@ impl ForgeAppSession {
         Ok(())
     }
 
-    fn build_inspector(&self, selection: &Selection) -> InspectorState {
+    pub fn build_inspector(&self, selection: &Selection) -> InspectorState {
         let mut hierarchy = Vec::new();
         let mut source_location = None;
         let mut properties = Vec::new();
@@ -438,44 +438,39 @@ impl ForgeAppSession {
         let Some(mut cand) = self.candidate.take() else {
             return Err(ForgeAppError::NoPendingCandidate);
         };
+        cand.session.close();
+        let (_, outcome) = self.apply_changeset_with_live_edit(cand.changeset, fault)?;
+        Ok(outcome)
+    }
+
+    pub(crate) fn apply_changeset_with_live_edit(
+        &mut self,
+        changeset: Changeset,
+        fault: Option<PublishFault>,
+    ) -> Result<(bool, LiveAcceptOutcome), ForgeAppError> {
         if self.live_edit.is_none() {
             self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
         }
-        let cand_files = self.project.preview_files_for_changeset(&cand.changeset)?;
+        let cand_files = self.project.preview_files_for_changeset(&changeset)?;
         let live_edit = self.live_edit.as_mut().expect("live_edit active");
-        let prep_res =
-            live_edit.begin_candidate_preview(&cand_files, &self.project.asset_files, false);
-        if let Err(err) = prep_res {
-            cand.session.close();
-            return Err(ForgeAppError::Live(err));
-        }
-
-        let outcome = match live_edit.accept_preview_at_frame_boundary(
-            &mut self.project,
-            &cand.changeset,
-            fault,
-        ) {
-            Ok(out) => out,
-            Err(err) => {
-                cand.session.close();
-                return Err(ForgeAppError::Live(err));
-            }
-        };
-        cand.session.close();
+        live_edit.begin_candidate_preview(&cand_files, &self.project.asset_files, false)?;
+        let outcome =
+            live_edit.accept_preview_at_frame_boundary(&mut self.project, &changeset, fault)?;
 
         match &outcome {
             LiveAcceptOutcome::Swapped { .. } => {
                 self.pending_reset = None;
                 self.restart_live_session()?;
+                Ok((true, outcome))
             }
             LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
                 self.pending_reset = Some(PendingReset {
-                    changeset: cand.changeset,
+                    changeset,
                     reset_scope: reset_scope.clone(),
                 });
+                Ok((false, outcome))
             }
         }
-        Ok(outcome)
     }
 
     pub fn confirm_incompatible_reset(
@@ -518,6 +513,20 @@ impl ForgeAppSession {
             .as_mut()
             .expect("live_edit active")
             .undo_preserving_live_state(&mut self.project)?;
+        self.restart_live_session()?;
+        Ok(obs)
+    }
+
+    pub fn redo_live(&mut self) -> Result<LiveObservation, ForgeAppError> {
+        self.reject_preview();
+        if self.live_edit.is_none() {
+            self.enable_live_editing(PreservationAllowlist::default_app_and_game(), false)?;
+        }
+        let obs = self
+            .live_edit
+            .as_mut()
+            .expect("live_edit active")
+            .redo_preserving_live_state(&mut self.project)?;
         self.restart_live_session()?;
         Ok(obs)
     }

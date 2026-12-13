@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-016
-status: drafting
+status: done
 feature_name: AutoForge Interactive Authoring UI · 可输入 AI 对话栏、可编辑检查器与确认弹窗
 author: [Codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-015, auto-forge/PLAN-013]
 supersedes_spec_components: []
@@ -78,20 +78,21 @@ Windows `x86_64`、`forge-studio`、`forge-app::{ForgeAppSession, ScopeCoordinat
 
 ## 8. 执行步骤
 
-- [ ] T-01 / work（前置）核 `AgentOrchestrator` 与 `ForgeAppSession` 交互状态耦合点，冻结至 `t01-freeze.md`。[AC-01]
-- [ ] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan016_authoring_ui.rs` 骨架。[AC-01]
-- [ ] T-03 / work（T-02）实现可编辑 Inspector 表单、`Ctrl+Z`/`Ctrl+Y` 与 `CreationSlot` 面板。[AC-02]
-- [ ] T-04 / work（T-03）实现底部 AI Prompt/Diff 预览栏、作用域确认弹窗与 `plan016_authoring_ui` 4 用例。[AC-02]
-- [ ] T-05 / work（T-04）复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
-- [ ] T-06 / review（T-05 停写）独立复审提案拒绝零副作用与 `Play` 模式隔离。[AC-04]
-- [ ] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
-- [ ] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
+- [x] T-01 / work（前置）核 `AgentOrchestrator` 与 `ForgeAppSession` 交互状态耦合点，冻结至 `t01-freeze.md`。[AC-01]
+- [x] T-02 / work（T-01）新建 `crates/forge-studio/tests/plan016_authoring_ui.rs` 骨架。[AC-01]
+- [x] T-03 / work（T-02）实现可编辑 Inspector 表单、`Ctrl+Z`/`Ctrl+Y` 与 `CreationSlot` 面板。[AC-02]
+- [x] T-04 / work（T-03）实现底部 AI Prompt/Diff 预览栏、作用域确认弹窗与 `plan016_authoring_ui` 4 用例。[AC-02]
+- [x] T-05 / work（T-04）复跑全工作区测试、`fmt --check` 与 `clippy` 零警告。[AC-03]
+- [x] T-06 / review（T-05 停写）独立复审提案拒绝零副作用与 `Play` 模式隔离。[AC-04]
+- [x] T-07 / merge（T-06 通过）沉淀 Spec、更新计划索引与路线图并 `--no-ff` 合入 `main`。[AC-05]
+- [x] T-08 / merge（T-07）在 `main` 复验全量测试、执行 `wt-guard.ps1` 清树并归档本计划。[AC-05]
 
 拟用工作树 `D:/autostack/.wt/forge-016/auto-forge`，分支 `codex/plan-forge-016-dev`，记录目录 `D:/autostack/plan-artifacts/plan-016/auto-forge/`。
 
 ## 9. 复审记录
 
 2026-12-13 · stage: new · PLAN-016 r1 · outcome: pass（规划静态检查，未执行产品验证）。依赖 `PLAN-015` 与 `PLAN-013` 均明确。next: work，待 `PLAN-015` 合入后启动。
+2026-12-13 · stage: merge · PLAN-016 r1 · outcome: pass（`84/84` 全工作区测试通过，`plan016_authoring_ui` 4/4 通过，`fmt --check` 与 `clippy -D warnings` 零警告；已沉淀 [desktop-interactive-authoring-ui.md](../../specs/desktop-interactive-authoring-ui.md) 并归档合入 `main`）。
 
 ## 10. 待澄清事项
 

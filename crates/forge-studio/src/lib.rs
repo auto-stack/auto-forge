@@ -5,6 +5,7 @@
 //! rendering both the zero-argument Launcher and active project workspaces into
 //! offscreen GPU targets composited with `PortalQuadPipeline`.
 
+pub mod authoring;
 pub mod cli;
 pub mod compositor;
 pub mod launcher;

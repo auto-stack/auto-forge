@@ -1,15 +1,31 @@
 //! Studio runtime state, Iced SurfaceUIs, and single-receiver interaction routing.
 
+use crate::authoring::{
+    build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
+};
 use crate::script::{ActionTrace, StudioScriptAction};
+use crate::settings::{resolve_studio_home, LauncherSettings};
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
-use forge_app::{DispatchAction, ForgeAppError, ForgeAppSession, InteractionMode};
+use forge_agent::{
+    AgentOrchestrator, AgentPort, CancelToken, JobState, ProviderConfig, RealHttpProvider,
+    SecretString, TargetScope,
+};
+use forge_app::{
+    DispatchAction, ForgeAppError, ForgeAppSession, InteractionMode, ProgressiveCoordinator,
+    ProjectMemoryStore, ScopeCoordinator, SlotAnswer, SlotAnswerOutcome, SlotTriggerOutcome,
+};
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
-use iced::widget::{button, column, container, row, text};
+use forge_runtime::live::{LiveAcceptOutcome, PreservationAllowlist};
+use forge_runtime::ComponentFieldValue;
+use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
+use iced_wgpu::core::keyboard;
+use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
 use iced_wgpu::core::widget::Id;
-use iced_wgpu::core::{mouse, Event, Point};
+use iced_wgpu::core::{mouse, Event, Point, SmolStr};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Human-readable mode label shared across reports and UI badges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +66,14 @@ impl ProductSurfaceUi {
     pub fn sync_from_session(&mut self, session: &mut ForgeAppSession) {
         self.project_title = session.project.revision.project_id.clone();
         self.revision_label = format!("r{}", session.project.revision.seq);
-        if let Ok(obs) = session.live.observe() {
+        if let Some(obs) = session.live_edit.as_mut().and_then(|le| le.observe().ok()) {
+            self.texts = obs.texts;
+            self.states = obs
+                .states
+                .into_iter()
+                .map(|(k, v)| (k, format_component_field_value(&v)))
+                .collect();
+        } else if let Ok(obs) = session.live.observe() {
             self.texts = obs.texts;
             self.states = obs.states;
         }
@@ -71,6 +94,16 @@ impl ProductSurfaceUi {
                     SourceEntryKind::Handler { msg } => Some(msg.clone()),
                     _ => None,
                 });
+    }
+}
+
+fn format_component_field_value(val: &ComponentFieldValue) -> String {
+    match val {
+        ComponentFieldValue::Int(i) => i.to_string(),
+        ComponentFieldValue::Bool(b) => b.to_string(),
+        ComponentFieldValue::Str(s) => s.clone(),
+        ComponentFieldValue::F32(f) => f.to_string(),
+        ComponentFieldValue::F64(f) => f.to_string(),
     }
 }
 
@@ -199,6 +232,22 @@ pub enum StudioOverlayMsg {
     ConfirmReset,
     CancelReset,
     ReturnHome,
+    Undo,
+    Redo,
+    InspectorDraftChanged(usize, String),
+    ApplyInspectorField(usize),
+    AiPromptChanged(String),
+    AskAi,
+    CancelAi,
+    AcceptAiProposal,
+    RejectAiProposal,
+    ConfirmScope,
+    FallbackSingleScope,
+    CancelScope,
+    TriggerSlot(usize),
+    UseSlotRecommendation(usize),
+    DeferSlot(usize),
+    AcceptSlotProposal(usize),
 }
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
@@ -207,10 +256,12 @@ pub struct StudioOverlayUi {
     pub mode: InteractionMode,
     pub selected_summary: String,
     pub inspector_properties: Vec<(String, String)>,
+    pub authoring: AuthoringUiState,
     pub export_status: String,
     pub needs_reset_confirm: bool,
     pub return_home_requested: bool,
     pub pending_msg: Option<StudioOverlayMsg>,
+    pub pending_msgs: Vec<StudioOverlayMsg>,
 }
 
 impl Default for StudioOverlayUi {
@@ -219,10 +270,12 @@ impl Default for StudioOverlayUi {
             mode: InteractionMode::Create,
             selected_summary: "No selection".to_string(),
             inspector_properties: Vec::new(),
+            authoring: AuthoringUiState::default(),
             export_status: String::new(),
             needs_reset_confirm: false,
             return_home_requested: false,
             pending_msg: None,
+            pending_msgs: Vec::new(),
         }
     }
 }
@@ -302,6 +355,10 @@ impl SurfaceUi for StudioOverlayUi {
                     button(text("Pick")).on_press(StudioOverlayMsg::SetMode(InteractionMode::Edit)),
                 )
                 .id(Id::from("mode-pick")),
+                container(button(text("Undo")).on_press(StudioOverlayMsg::Undo))
+                    .id(Id::from("action-undo")),
+                container(button(text("Redo")).on_press(StudioOverlayMsg::Redo))
+                    .id(Id::from("action-redo")),
                 container(button(text("Accept")).on_press(StudioOverlayMsg::AcceptPreview))
                     .id(Id::from("accept-preview")),
                 container(button(text("Export AC")).on_press(StudioOverlayMsg::ExportAc))
@@ -309,7 +366,7 @@ impl SurfaceUi for StudioOverlayUi {
                 container(button(text("Export A2R")).on_press(StudioOverlayMsg::ExportA2r))
                     .id(Id::from("export-a2r")),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Alignment::Center),
         )
         .id(Id::from("studio-toolbar"))
@@ -325,25 +382,116 @@ impl SurfaceUi for StudioOverlayUi {
 
         let mut inspector_col = column![
             text(format!("Mode: {}", StudioModeLabel::as_str(self.mode))).size(14),
-            text(format!("Selected: {}", self.selected_summary)).size(13),
+            text(format!("Selected: {}", self.selected_summary)).size(12),
         ]
         .spacing(6);
 
-        for (k, v) in self.inspector_properties.iter().take(4) {
-            inspector_col = inspector_col.push(text(format!("{k} = {v}")).size(12));
+        if self.authoring.fields.is_empty() {
+            for (k, v) in self.inspector_properties.iter().take(4) {
+                inspector_col = inspector_col.push(text(format!("{k} = {v}")).size(12));
+            }
+        } else {
+            for (idx, field) in self.authoring.fields.iter().take(6).enumerate() {
+                if field.editable {
+                    inspector_col = inspector_col.push(
+                        row![
+                            text(&field.label).size(12).width(Length::Fixed(78.0)),
+                            container(
+                                text_input(&field.value_text, &field.draft)
+                                    .on_input(move |v| {
+                                        StudioOverlayMsg::InspectorDraftChanged(idx, v)
+                                    })
+                                    .size(12),
+                            )
+                            .id(Id::from(format!("inspector-input-{idx}")))
+                            .width(Length::Fill),
+                            container(
+                                button(text("Apply").size(12))
+                                    .on_press(StudioOverlayMsg::ApplyInspectorField(idx)),
+                            )
+                            .id(Id::from(format!("inspector-apply-{idx}"))),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    );
+                } else {
+                    inspector_col = inspector_col
+                        .push(text(format!("{} = {}", field.label, field.value_text)).size(12));
+                }
+            }
         }
 
         if self.needs_reset_confirm {
             inspector_col = inspector_col.push(
                 row![
                     container(
-                        button(text("Confirm Reset")).on_press(StudioOverlayMsg::ConfirmReset)
+                        button(text("Confirm Reset").size(12))
+                            .on_press(StudioOverlayMsg::ConfirmReset),
                     )
                     .id(Id::from("confirm-reset")),
-                    container(button(text("Cancel")).on_press(StudioOverlayMsg::CancelReset))
-                        .id(Id::from("cancel-reset")),
+                    container(
+                        button(text("Cancel").size(12)).on_press(StudioOverlayMsg::CancelReset),
+                    )
+                    .id(Id::from("cancel-reset")),
                 ]
                 .spacing(6),
+            );
+        }
+
+        if !self.authoring.slots.is_empty() {
+            inspector_col = inspector_col.push(text("Creation Slots").size(13));
+            for (idx, slot) in self.authoring.slots.iter().take(3).enumerate() {
+                let state_lbl = if slot.bound { "Bound" } else { "Unbound" };
+                let mut slot_box = column![text(format!(
+                    "{} ({state_lbl}) - {}",
+                    slot.slot.action, slot.status
+                ))
+                .size(11)]
+                .spacing(4);
+                let mut slot_btns = row![container(
+                    button(text(if slot.bound { "Inspect" } else { "Trigger" }).size(11))
+                        .on_press(StudioOverlayMsg::TriggerSlot(idx)),
+                )
+                .id(Id::from(format!("slot-trigger-{idx}")))]
+                .spacing(4);
+                if slot.question.is_some() {
+                    slot_btns = slot_btns
+                        .push(
+                            container(
+                                button(text("Recommend").size(11))
+                                    .on_press(StudioOverlayMsg::UseSlotRecommendation(idx)),
+                            )
+                            .id(Id::from(format!("slot-recommend-{idx}"))),
+                        )
+                        .push(
+                            container(
+                                button(text("Defer").size(11))
+                                    .on_press(StudioOverlayMsg::DeferSlot(idx)),
+                            )
+                            .id(Id::from(format!("slot-defer-{idx}"))),
+                        );
+                }
+                if slot.pending_job_id.is_some() {
+                    slot_btns = slot_btns.push(
+                        container(
+                            button(text("Accept Slot").size(11))
+                                .on_press(StudioOverlayMsg::AcceptSlotProposal(idx)),
+                        )
+                        .id(Id::from(format!("slot-accept-{idx}"))),
+                    );
+                }
+                slot_box = slot_box.push(slot_btns);
+                inspector_col = inspector_col.push(slot_box);
+            }
+        }
+
+        if !self.authoring.preferences.is_empty() {
+            inspector_col = inspector_col.push(
+                text(format!(
+                    "Memory Prefs: {}",
+                    self.authoring.preferences.len()
+                ))
+                .size(11),
             );
         }
 
@@ -351,13 +499,13 @@ impl SurfaceUi for StudioOverlayUi {
             inspector_col = inspector_col.push(text(&self.export_status).size(12));
         }
 
-        let drawer = container(inspector_col)
+        let drawer = container(scrollable(inspector_col))
             .id(Id::from("studio-inspector"))
             .padding(10)
             .width(Length::Fixed(310.0))
             .style(|_| iced::widget::container::Style {
                 background: Some(iced::Background::Color(Color::from_rgba(
-                    0.09, 0.11, 0.17, 0.88,
+                    0.09, 0.11, 0.17, 0.90,
                 ))),
                 text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
                 border: Border {
@@ -368,11 +516,152 @@ impl SurfaceUi for StudioOverlayUi {
                 ..Default::default()
             });
 
+        let workspace_left: SurfaceElement<'_, Self::Message> =
+            if let Some(modal) = &self.authoring.scope_modal {
+                container(
+                    container(
+                        column![
+                            text("Scope Confirmation Required").size(15),
+                            text(&modal.preview.description).size(12),
+                            text(format!(
+                                "Files: {}",
+                                modal.preview.affected_files.join(", ")
+                            ))
+                            .size(11),
+                            text(
+                                modal
+                                    .preview
+                                    .rule_summary
+                                    .as_deref()
+                                    .unwrap_or("Review impacted targets before running AI."),
+                            )
+                            .size(11),
+                            row![
+                                container(
+                                    button(text("Confirm Scope").size(12))
+                                        .on_press(StudioOverlayMsg::ConfirmScope),
+                                )
+                                .id(Id::from("scope-confirm-btn")),
+                                container(
+                                    button(text("Fallback Single").size(12))
+                                        .on_press(StudioOverlayMsg::FallbackSingleScope),
+                                )
+                                .id(Id::from("scope-fallback-single-btn")),
+                                container(
+                                    button(text("Cancel").size(12))
+                                        .on_press(StudioOverlayMsg::CancelScope),
+                                )
+                                .id(Id::from("scope-cancel-btn")),
+                            ]
+                            .spacing(6),
+                        ]
+                        .spacing(8),
+                    )
+                    .padding(14)
+                    .width(Length::Fixed(420.0))
+                    .style(|_| iced::widget::container::Style {
+                        background: Some(iced::Background::Color(Color::from_rgba(
+                            0.10, 0.12, 0.18, 0.97,
+                        ))),
+                        text_color: Some(Color::WHITE),
+                        border: Border {
+                            color: Color::from_rgb(0.95, 0.72, 0.22),
+                            width: 2.0,
+                            radius: 8.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .id(Id::from("studio-scope-modal"))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .into()
+            } else {
+                container(text("")).width(Length::Fill).into()
+            };
+
+        let mut ai_col = column![row![
+            container(
+                text_input(
+                    "Ask AI to refine this app/game...",
+                    &self.authoring.ai_prompt
+                )
+                .on_input(StudioOverlayMsg::AiPromptChanged)
+                .size(13),
+            )
+            .id(Id::from("ai-prompt-input"))
+            .width(Length::Fill),
+            container(button(text("Ask AI").size(13)).on_press(StudioOverlayMsg::AskAi))
+                .id(Id::from("ai-ask-btn")),
+            container(button(text("Cancel").size(13)).on_press(StudioOverlayMsg::CancelAi))
+                .id(Id::from("ai-cancel-btn")),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),]
+        .spacing(6);
+
+        if let Some(prop) = &self.authoring.pending_proposal {
+            ai_col = ai_col.push(
+                text(format!(
+                    "Proposal [{}]: {} (Files: {})",
+                    prop.job_id,
+                    prop.explanation,
+                    prop.affected_files.join(", ")
+                ))
+                .size(12),
+            );
+            for diff in prop.diffs.iter().take(2) {
+                for line in diff.lines.iter().take(4) {
+                    ai_col = ai_col.push(
+                        text(format!("  {} {} {}", diff.rel_path, line.prefix, line.text)).size(11),
+                    );
+                }
+            }
+            ai_col = ai_col.push(
+                row![
+                    container(
+                        button(text("Accept AI").size(12))
+                            .on_press(StudioOverlayMsg::AcceptAiProposal),
+                    )
+                    .id(Id::from("ai-accept-btn")),
+                    container(
+                        button(text("Reject AI").size(12))
+                            .on_press(StudioOverlayMsg::RejectAiProposal),
+                    )
+                    .id(Id::from("ai-reject-btn")),
+                ]
+                .spacing(8),
+            );
+        }
+
+        if !self.authoring.ai_status.is_empty() {
+            ai_col = ai_col.push(text(&self.authoring.ai_status).size(11));
+        }
+
+        let ai_bar = container(ai_col)
+            .id(Id::from("studio-ai-bar"))
+            .padding(8)
+            .width(Length::Fill)
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(
+                    0.07, 0.09, 0.14, 0.94,
+                ))),
+                text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
+                border: Border {
+                    color: Color::from_rgb(0.28, 0.40, 0.68),
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+
         column![
             top_bar,
-            row![container(text("")).width(Length::Fill), drawer]
+            row![workspace_left, drawer]
                 .padding(10)
-                .width(Length::Fill),
+                .width(Length::Fill)
+                .height(Length::Fill),
+            ai_bar,
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -380,7 +669,20 @@ impl SurfaceUi for StudioOverlayUi {
     }
 
     fn update(&mut self, message: Self::Message) {
-        self.pending_msg = Some(message);
+        match &message {
+            StudioOverlayMsg::InspectorDraftChanged(idx, val) => {
+                if let Some(f) = self.authoring.fields.get_mut(*idx) {
+                    f.draft = val.clone();
+                }
+            }
+            StudioOverlayMsg::AiPromptChanged(val) => {
+                self.authoring.ai_prompt = val.clone();
+            }
+            _ => {
+                self.pending_msg = Some(message.clone());
+                self.pending_msgs.push(message);
+            }
+        }
     }
 
     fn background(&self) -> Color {
@@ -401,6 +703,14 @@ pub struct StudioRuntime {
     pub session: ForgeAppSession,
     pub product_ui: ProductSurfaceUi,
     pub overlay_ui: StudioOverlayUi,
+    pub orchestrator: AgentOrchestrator,
+    pub progressive: ProgressiveCoordinator,
+    pub memory_store: Option<ProjectMemoryStore>,
+    pub settings: LauncherSettings,
+    pub provider_override: Option<Arc<dyn AgentPort>>,
+    pub last_selected_key: Option<SourceKey>,
+    pub product_keys_received: Vec<String>,
+    pub authoring: AuthoringUiState,
     pub product_events_dispatched: usize,
     pub selected_node: Option<String>,
     pub width: u32,
@@ -409,22 +719,63 @@ pub struct StudioRuntime {
 
 impl StudioRuntime {
     pub fn open(project_root: &Path, width: u32, height: u32) -> Result<Self, ForgeAppError> {
+        let home = resolve_studio_home(None);
+        Self::open_with_options(
+            project_root,
+            width,
+            height,
+            LauncherSettings::default_for_home(&home),
+            None,
+        )
+    }
+
+    pub fn open_with_options(
+        project_root: &Path,
+        width: u32,
+        height: u32,
+        settings: LauncherSettings,
+        provider_override: Option<Arc<dyn AgentPort>>,
+    ) -> Result<Self, ForgeAppError> {
         let mut session = ForgeAppSession::open(project_root)?;
         session.viewport.width = width as f32;
         session.viewport.height = height as f32;
-        let mut product_ui = ProductSurfaceUi::default();
-        product_ui.sync_from_session(&mut session);
-        let mut overlay_ui = StudioOverlayUi::default();
-        overlay_ui.sync_from_session(&session);
-        Ok(Self {
+
+        let mut allowlist = PreservationAllowlist::default_app_and_game();
+        allowlist
+            .allowed_fields
+            .extend(["count".to_string(), "score".to_string()]);
+        let _ = session.enable_live_editing(allowlist, false);
+
+        let memory_path = project_root.join(forge_app::progressive::MEMORY_REL_PATH);
+        let memory_store = if memory_path.exists() {
+            ProjectMemoryStore::open(&session.project).ok()
+        } else {
+            None
+        };
+
+        let mut rt = Self {
             session,
-            product_ui,
-            overlay_ui,
+            product_ui: ProductSurfaceUi::default(),
+            overlay_ui: StudioOverlayUi::default(),
+            orchestrator: AgentOrchestrator::default(),
+            progressive: ProgressiveCoordinator::new(),
+            memory_store,
+            settings,
+            provider_override,
+            last_selected_key: None,
+            product_keys_received: Vec::new(),
+            authoring: AuthoringUiState::default(),
             product_events_dispatched: 0,
             selected_node: None,
             width,
             height,
-        })
+        };
+        rt.sync_surfaces();
+        Ok(rt)
+    }
+
+    pub fn set_provider_override(&mut self, provider: Arc<dyn AgentPort>) {
+        self.provider_override = Some(provider);
     }
 
     /// True whenever Studio creation controls should be composited over the product.
@@ -436,6 +787,9 @@ impl StudioRuntime {
         self.product_ui.interaction_count = self.product_events_dispatched;
         self.product_ui.sync_from_session(&mut self.session);
         self.overlay_ui.sync_from_session(&self.session);
+        self.authoring
+            .sync_from_session(&self.session, self.memory_store.as_ref());
+        self.overlay_ui.authoring = self.authoring.clone();
         self.selected_node = self
             .session
             .selection
@@ -443,18 +797,44 @@ impl StudioRuntime {
             .and_then(|s| s.source_key.as_ref().map(SourceKey::canonical));
     }
 
+    fn pull_overlay_drafts(&mut self) {
+        self.authoring.ai_prompt = self.overlay_ui.authoring.ai_prompt.clone();
+        for (dst, src) in self
+            .authoring
+            .fields
+            .iter_mut()
+            .zip(self.overlay_ui.authoring.fields.iter())
+        {
+            if dst.key == src.key {
+                dst.draft = src.draft.clone();
+            }
+        }
+    }
+
     /// Drain widget messages emitted by `IcedSurface` passes while enforcing a
     /// strict single receiver per frame.
     pub fn apply_surface_messages(&mut self) -> Result<(), ForgeAppError> {
-        if let Some(msg) = self.overlay_ui.pending_msg.take() {
+        self.pull_overlay_drafts();
+        let mut msgs = std::mem::take(&mut self.overlay_ui.pending_msgs);
+        if msgs.is_empty() {
+            if let Some(single) = self.overlay_ui.pending_msg.take() {
+                msgs.push(single);
+            }
+        } else {
+            self.overlay_ui.pending_msg = None;
+        }
+
+        if !msgs.is_empty() {
             self.product_ui.pending_clicked.take();
-            self.handle_overlay_msg(msg)?;
+            for msg in msgs {
+                self.handle_overlay_msg(msg)?;
+            }
         } else if let Some(evt) = self.product_ui.pending_clicked.take() {
             if matches!(
                 self.session.dispatcher.mode,
                 InteractionMode::Create | InteractionMode::Play
-            ) {
-                self.session.live.dispatch_event(&evt, &[])?;
+            ) && dispatch_product_both(&mut self.session, &evt)
+            {
                 self.product_events_dispatched += 1;
             }
         }
@@ -463,13 +843,15 @@ impl StudioRuntime {
     }
 
     pub fn handle_overlay_msg(&mut self, msg: StudioOverlayMsg) -> Result<(), ForgeAppError> {
+        self.pull_overlay_drafts();
         match msg {
             StudioOverlayMsg::SetMode(mode) => {
                 self.session.set_mode(mode);
             }
             StudioOverlayMsg::AcceptPreview => {
                 if self.session.candidate.is_some() {
-                    let _ = self.session.accept_preview(None)?;
+                    let _ = self.session.accept_preview_live(None)?;
+                    self.restore_selection_after_edit();
                 }
             }
             StudioOverlayMsg::ExportAc => {
@@ -481,6 +863,7 @@ impl StudioRuntime {
             StudioOverlayMsg::ConfirmReset => {
                 if self.session.pending_reset.is_some() {
                     let _ = self.session.confirm_incompatible_reset(None, true)?;
+                    self.restore_selection_after_edit();
                 }
             }
             StudioOverlayMsg::CancelReset => {
@@ -489,9 +872,604 @@ impl StudioRuntime {
             StudioOverlayMsg::ReturnHome => {
                 self.overlay_ui.return_home_requested = true;
             }
+            StudioOverlayMsg::Undo => {
+                let _ = self.perform_undo()?;
+            }
+            StudioOverlayMsg::Redo => {
+                let _ = self.perform_redo()?;
+            }
+            StudioOverlayMsg::InspectorDraftChanged(idx, val) => {
+                if let Some(f) = self.authoring.fields.get_mut(idx) {
+                    f.draft = val;
+                }
+            }
+            StudioOverlayMsg::ApplyInspectorField(idx) => {
+                self.apply_inspector_field(idx)?;
+            }
+            StudioOverlayMsg::AiPromptChanged(val) => {
+                self.authoring.ai_prompt = val;
+            }
+            StudioOverlayMsg::AskAi => {
+                self.ask_ai_from_bar();
+            }
+            StudioOverlayMsg::CancelAi => {
+                self.cancel_ai();
+            }
+            StudioOverlayMsg::AcceptAiProposal => {
+                self.accept_ai_proposal()?;
+            }
+            StudioOverlayMsg::RejectAiProposal => {
+                self.reject_ai_proposal();
+            }
+            StudioOverlayMsg::ConfirmScope => {
+                self.confirm_scope_modal();
+            }
+            StudioOverlayMsg::FallbackSingleScope => {
+                self.fallback_single_scope_modal();
+            }
+            StudioOverlayMsg::CancelScope => {
+                self.authoring.scope_modal = None;
+                self.authoring.ai_status = "Scope cancelled; no changes applied.".into();
+            }
+            StudioOverlayMsg::TriggerSlot(idx) => {
+                self.trigger_slot_action(idx, None);
+            }
+            StudioOverlayMsg::UseSlotRecommendation(idx) => {
+                self.trigger_slot_action(idx, Some(SlotAnswer::UseRecommendation));
+            }
+            StudioOverlayMsg::DeferSlot(idx) => {
+                self.trigger_slot_action(idx, Some(SlotAnswer::DeferLater));
+            }
+            StudioOverlayMsg::AcceptSlotProposal(idx) => {
+                self.accept_slot_proposal_action(idx);
+            }
         }
         self.sync_surfaces();
         Ok(())
+    }
+
+    fn resolve_provider(&self) -> Result<Arc<dyn AgentPort>, String> {
+        if let Some(p) = &self.provider_override {
+            return Ok(Arc::clone(p));
+        }
+        let env_name = self.settings.api_key_env.trim();
+        let env_val = if env_name.is_empty() {
+            None
+        } else {
+            std::env::var(env_name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        };
+        if let (Some(api_key), false, false) = (
+            env_val,
+            self.settings.base_url.trim().is_empty(),
+            self.settings.model.trim().is_empty(),
+        ) {
+            return Ok(Arc::new(RealHttpProvider::new(ProviderConfig {
+                base_url: self.settings.base_url.trim().to_string(),
+                model: self.settings.model.trim().to_string(),
+                api_key: SecretString::new(api_key),
+                timeout_secs: 60,
+            })));
+        }
+        RealHttpProvider::from_env_or_arkcli()
+            .map(|p| Arc::new(p) as Arc<dyn AgentPort>)
+            .map_err(|e| format!("AI provider not configured ({e}); set key in Launcher Settings or pass --replay-provider"))
+    }
+
+    fn restore_selection_after_edit(&mut self) {
+        if let Some(key) = self.last_selected_key.clone() {
+            if self.session.project.source_index.get(&key).is_some() {
+                let decl = if key.decl.is_empty() {
+                    "App".to_string()
+                } else {
+                    key.decl.clone()
+                };
+                let sel = forge_runtime::Selection {
+                    project_id: self.session.project.revision.project_id.clone(),
+                    revision_seq: self.session.project.revision.seq,
+                    session_id: self.session.live.session_id,
+                    frame_seq: 0,
+                    instance_path: vec![decl],
+                    source_key: Some(key),
+                    is_readonly: false,
+                    readonly_reason: None,
+                };
+                self.session.inspector = Some(self.session.build_inspector(&sel));
+                self.session.selection = Some(sel);
+            }
+        }
+        self.authoring.force_refresh_inspector_drafts(&self.session);
+    }
+
+    pub fn perform_undo(&mut self) -> Result<bool, ForgeAppError> {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let ok = if self.session.live_edit.is_some() {
+            match self.session.undo_live() {
+                Ok(_) => true,
+                Err(ForgeAppError::Project(_)) => false,
+                Err(e) => return Err(e),
+            }
+        } else {
+            match self.session.undo() {
+                Ok(_) => true,
+                Err(ForgeAppError::Project(_)) => false,
+                Err(e) => return Err(e),
+            }
+        };
+        if ok {
+            self.restore_selection_after_edit();
+        }
+        Ok(ok)
+    }
+
+    pub fn perform_redo(&mut self) -> Result<bool, ForgeAppError> {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let ok = if self.session.live_edit.is_some() {
+            match self.session.redo_live() {
+                Ok(_) => true,
+                Err(ForgeAppError::Project(_)) => false,
+                Err(e) => return Err(e),
+            }
+        } else {
+            match self.session.redo() {
+                Ok(_) => true,
+                Err(ForgeAppError::Project(_)) => false,
+                Err(e) => return Err(e),
+            }
+        };
+        if ok {
+            self.restore_selection_after_edit();
+        }
+        Ok(ok)
+    }
+
+    fn apply_inspector_field(&mut self, idx: usize) -> Result<(), ForgeAppError> {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let Some(field) = self.authoring.fields.get(idx).cloned() else {
+            return Ok(());
+        };
+        if !field.editable {
+            self.authoring.ai_status = "Selected field is read-only.".into();
+            return Ok(());
+        }
+        let trimmed = field.draft.trim().to_string();
+        let kind = if trimmed.parse::<i64>().is_ok() || trimmed.parse::<f64>().is_ok() {
+            EditKind::SetLiteralNumber(trimmed)
+        } else {
+            EditKind::SetLiteralString(field.draft.clone())
+        };
+        self.last_selected_key = Some(field.key.clone());
+        let token = format!("inspector-{}-r{}", idx, self.session.project.revision.seq);
+        self.session.prepare_and_preview(EditIntent {
+            base_revision: self.session.project.revision.clone(),
+            target: field.key,
+            kind,
+            commit_token: token,
+        })?;
+        match self.session.accept_preview_live(None)? {
+            LiveAcceptOutcome::Swapped { .. } => {
+                self.restore_selection_after_edit();
+                self.authoring.ai_status = format!("Applied `{}` cleanly.", field.label);
+            }
+            LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
+                self.authoring.ai_status = format!(
+                    "Incompatible schema reset confirmation required ({})",
+                    reset_scope.join(", ")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn ask_ai_from_bar(&mut self) {
+        let prompt = self.authoring.ai_prompt.trim().to_string();
+        if prompt.is_empty() {
+            self.authoring.ai_status = "Enter a prompt before asking AI.".into();
+            return;
+        }
+        let scope = if let Some(sel_key) = self
+            .session
+            .selection
+            .as_ref()
+            .and_then(|s| s.source_key.clone())
+        {
+            TargetScope::SingleInstance { key: sel_key }
+        } else {
+            TargetScope::ProjectWide { confirmed: true }
+        };
+        self.submit_ai_request(scope, prompt);
+    }
+
+    pub fn request_scoped_ai(
+        &mut self,
+        prompt: String,
+        scope_kind: &str,
+        targets: Vec<String>,
+        rule_summary: Option<String>,
+    ) {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            self.authoring.ai_status = "AI authoring is disabled in Play mode.".into();
+            return;
+        }
+        let single_fallback_key = self
+            .session
+            .selection
+            .as_ref()
+            .and_then(|s| s.source_key.clone())
+            .or_else(|| {
+                self.session
+                    .project
+                    .source_index
+                    .entries
+                    .first()
+                    .map(|e| e.key.clone())
+            });
+
+        match scope_kind {
+            "collection" => {
+                let resolved_keys: Vec<SourceKey> = targets
+                    .iter()
+                    .filter_map(|t| {
+                        self.session
+                            .project
+                            .source_index
+                            .entries
+                            .iter()
+                            .find(|e| e.key.canonical() == *t || e.key.decl == *t)
+                            .map(|e| e.key.clone())
+                    })
+                    .collect();
+                match ScopeCoordinator::preview_collection(
+                    &self.session.project,
+                    resolved_keys,
+                    false,
+                ) {
+                    Ok(preview) => {
+                        self.authoring.scope_modal = Some(PendingScopeModal {
+                            prompt,
+                            preview,
+                            single_fallback_key,
+                        });
+                        self.authoring.ai_status =
+                            "Review multi-target collection scope before running AI.".into();
+                    }
+                    Err(e) => {
+                        self.authoring.ai_status = format!("Scope error: {e}");
+                    }
+                }
+            }
+            "generator" => {
+                let rule_key = targets
+                    .first()
+                    .and_then(|t| {
+                        self.session
+                            .project
+                            .source_index
+                            .entries
+                            .iter()
+                            .find(|e| e.key.canonical() == *t || e.key.decl == *t)
+                            .map(|e| e.key.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        SourceKey::new(
+                            &self.session.project.revision.project_id,
+                            "app",
+                            targets
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "GeneratorRule".into()),
+                            vec![],
+                            vec![],
+                        )
+                    });
+                let summary =
+                    rule_summary.unwrap_or_else(|| "Updates generated template instances".into());
+                match ScopeCoordinator::preview_generator_rule(
+                    &self.session.project,
+                    rule_key,
+                    summary,
+                    false,
+                ) {
+                    Ok(preview) => {
+                        self.authoring.scope_modal = Some(PendingScopeModal {
+                            prompt,
+                            preview,
+                            single_fallback_key,
+                        });
+                        self.authoring.ai_status =
+                            "Review generator-rule scope before running AI.".into();
+                    }
+                    Err(e) => {
+                        self.authoring.ai_status = format!("Scope error: {e}");
+                    }
+                }
+            }
+            _ => {
+                if let Some(k) = single_fallback_key {
+                    self.submit_ai_request(TargetScope::SingleInstance { key: k }, prompt);
+                } else {
+                    self.submit_ai_request(TargetScope::ProjectWide { confirmed: true }, prompt);
+                }
+            }
+        }
+    }
+
+    fn confirm_scope_modal(&mut self) {
+        let Some(modal) = self.authoring.scope_modal.take() else {
+            return;
+        };
+        let confirmed_scope = match modal.preview.target_scope {
+            TargetScope::ExplicitCollection { keys, .. } => TargetScope::ExplicitCollection {
+                keys,
+                confirmed: true,
+            },
+            TargetScope::GeneratorRule {
+                rule_key,
+                affected_summary,
+                ..
+            } => TargetScope::GeneratorRule {
+                rule_key,
+                affected_summary,
+                confirmed: true,
+            },
+            TargetScope::ProjectWide { .. } => TargetScope::ProjectWide { confirmed: true },
+            other => other,
+        };
+        self.submit_ai_request(confirmed_scope, modal.prompt);
+    }
+
+    fn fallback_single_scope_modal(&mut self) {
+        let Some(modal) = self.authoring.scope_modal.take() else {
+            return;
+        };
+        if let Some(k) = modal.single_fallback_key {
+            self.submit_ai_request(TargetScope::SingleInstance { key: k }, modal.prompt);
+        } else {
+            self.authoring.ai_status = "No single-instance target available for fallback.".into();
+        }
+    }
+
+    fn submit_ai_request(&mut self, scope: TargetScope, prompt: String) {
+        let provider = match self.resolve_provider() {
+            Ok(p) => p,
+            Err(msg) => {
+                self.authoring.ai_status = msg;
+                return;
+            }
+        };
+        let prefs = self
+            .memory_store
+            .as_ref()
+            .map(|m| m.valid_preferences_for_context(&self.session.project))
+            .unwrap_or_default();
+        match self.session.submit_agent_prompt(
+            &mut self.orchestrator,
+            provider.as_ref(),
+            "studio",
+            scope,
+            &prompt,
+            prefs,
+        ) {
+            Ok(sub) => {
+                self.authoring.active_job_id = Some(sub.job_id.clone());
+                match sub.state {
+                    JobState::PreviewReady => {
+                        if let Some(cand) = self.orchestrator.active_candidates.get(&sub.job_id) {
+                            let diffs =
+                                build_proposal_diffs(&self.session.project, &cand.proposal.edits);
+                            let affected_files: Vec<String> = cand
+                                .proposal
+                                .edits
+                                .iter()
+                                .map(|e| e.rel_path.clone())
+                                .collect();
+                            self.authoring.pending_proposal = Some(PendingAiProposal {
+                                job_id: sub.job_id.clone(),
+                                prompt,
+                                explanation: cand.proposal.explanation.clone(),
+                                affected_files,
+                                diffs,
+                            });
+                            self.authoring.ai_status = format!(
+                                "Preview ready (`{}`): inspect diff and Accept or Reject.",
+                                sub.job_id
+                            );
+                        }
+                    }
+                    JobState::NeedsClarification(q) => {
+                        self.authoring.ai_status = format!("Clarification needed: {}", q.prompt);
+                    }
+                    other => {
+                        self.authoring.ai_status = format!("Job `{}` state: {other:?}", sub.job_id);
+                    }
+                }
+            }
+            Err(e) => {
+                self.authoring.ai_status = format!("AI preview failed: {e}");
+            }
+        }
+    }
+
+    fn accept_ai_proposal(&mut self) -> Result<(), ForgeAppError> {
+        let Some(prop) = self.authoring.pending_proposal.take() else {
+            return Ok(());
+        };
+        let outcome =
+            self.session
+                .accept_agent_job_live(&mut self.orchestrator, &prop.job_id, None)?;
+        self.authoring.active_job_id = None;
+        match outcome {
+            LiveAcceptOutcome::Swapped { .. } => {
+                self.restore_selection_after_edit();
+                self.authoring.ai_status = format!("Accepted proposal `{}` cleanly.", prop.job_id);
+            }
+            LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
+                self.authoring.ai_status = format!(
+                    "Proposal `{}` requires reset confirmation ({})",
+                    prop.job_id,
+                    reset_scope.join(", ")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn reject_ai_proposal(&mut self) {
+        if let Some(prop) = self.authoring.pending_proposal.take() {
+            let _ = self
+                .orchestrator
+                .reject_job(&self.session.project.roots.root, &prop.job_id);
+            self.authoring.active_job_id = None;
+            self.authoring.ai_status =
+                format!("Rejected proposal `{}`; project unchanged.", prop.job_id);
+        }
+    }
+
+    fn cancel_ai(&mut self) {
+        if let Some(prop) = self.authoring.pending_proposal.take() {
+            let _ = self
+                .orchestrator
+                .cancel_job(&self.session.project.roots.root, &prop.job_id);
+        } else if let Some(jid) = self.authoring.active_job_id.take() {
+            let _ = self
+                .orchestrator
+                .cancel_job(&self.session.project.roots.root, &jid);
+        }
+        self.authoring.active_job_id = None;
+        self.authoring.scope_modal = None;
+        self.authoring.ai_status = "Cancelled AI draft.".into();
+    }
+
+    fn ensure_memory_store(&mut self) -> Option<&ProjectMemoryStore> {
+        if self.memory_store.is_none() {
+            if let Ok(store) = ProjectMemoryStore::open(&self.session.project) {
+                self.memory_store = Some(store);
+            }
+        }
+        self.memory_store.as_ref()
+    }
+
+    fn trigger_slot_action(&mut self, idx: usize, answer: Option<SlotAnswer>) {
+        let Some(card) = self.authoring.slots.get(idx).cloned() else {
+            return;
+        };
+        let provider = match self.resolve_provider() {
+            Ok(p) => p,
+            Err(msg) => {
+                if let Some(c) = self.authoring.slots.get_mut(idx) {
+                    c.status = msg;
+                }
+                return;
+            }
+        };
+        self.ensure_memory_store();
+        let Some(mem) = self.memory_store.as_ref() else {
+            return;
+        };
+        let cancel = CancelToken::new();
+
+        if let Some(ans) = answer {
+            let Some(q) = card.question.clone() else {
+                return;
+            };
+            match self.progressive.answer_question(
+                &mut self.session,
+                &q.question_id,
+                ans,
+                mem,
+                provider.as_ref(),
+                &cancel,
+            ) {
+                Ok(SlotAnswerOutcome::PreviewReady { job_id, .. }) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.question = None;
+                        c.pending_job_id = Some(job_id.clone());
+                        c.status = format!("Preview ready ({job_id})");
+                    }
+                }
+                Ok(SlotAnswerOutcome::DeferredOrCancelled) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.question = None;
+                        c.status = "Deferred later".into();
+                    }
+                }
+                Err(e) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.status = format!("Slot error: {e}");
+                    }
+                }
+            }
+        } else {
+            match self.progressive.trigger_slot(
+                &mut self.session,
+                card.slot,
+                true,
+                false,
+                None,
+                mem,
+                provider.as_ref(),
+                &cancel,
+            ) {
+                Ok(SlotTriggerOutcome::NeedsQuestion(q)) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.status = q.prompt.clone();
+                        c.question = Some(*q);
+                    }
+                }
+                Ok(SlotTriggerOutcome::PreviewReady { job_id, .. }) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.pending_job_id = Some(job_id.clone());
+                        c.status = format!("Preview ready ({job_id})");
+                    }
+                }
+                Ok(SlotTriggerOutcome::IgnoredBusinessRun) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.status = "Ignored (bound or non-Create mode)".into();
+                    }
+                }
+                Err(e) => {
+                    if let Some(c) = self.authoring.slots.get_mut(idx) {
+                        c.status = format!("Slot error: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn accept_slot_proposal_action(&mut self, idx: usize) {
+        let Some(job_id) = self
+            .authoring
+            .slots
+            .get(idx)
+            .and_then(|c| c.pending_job_id.clone())
+        else {
+            return;
+        };
+        match self
+            .progressive
+            .accept_slot_proposal(&mut self.session, &job_id, None)
+        {
+            Ok(rev) => {
+                if let Some(c) = self.authoring.slots.get_mut(idx) {
+                    c.pending_job_id = None;
+                    c.bound = true;
+                    c.status = format!("Applied r{}", rev.seq);
+                }
+                self.restore_selection_after_edit();
+            }
+            Err(e) => {
+                if let Some(c) = self.authoring.slots.get_mut(idx) {
+                    c.status = format!("Accept slot failed: {e}");
+                }
+            }
+        }
     }
 
     /// Execute one deterministic script step through the real compositor surface bounds.
@@ -571,19 +1549,27 @@ impl StudioRuntime {
                     match self.session.dispatcher.mode {
                         InteractionMode::Create | InteractionMode::Play => {
                             let triggered = if let Some(lbl) = label {
-                                matches!(
+                                let ok = matches!(
                                     self.session.click_element_by_label(lbl, false),
                                     Ok(DispatchAction::ProductAction { .. })
-                                )
+                                );
+                                if ok {
+                                    if let Some(le) = self.session.live_edit.as_mut() {
+                                        if let Some(ev) = self.product_ui.primary_event.clone() {
+                                            let _ = le.dispatch_live(&ev, &[]);
+                                        }
+                                    }
+                                }
+                                ok
                             } else if let Some(ev) = event_name {
-                                self.session.live.dispatch_event(ev, &[]).is_ok()
+                                dispatch_product_both(&mut self.session, ev)
                             } else {
                                 let evt = self
                                     .product_ui
                                     .primary_event
                                     .clone()
                                     .unwrap_or_else(|| "Interact".to_string());
-                                self.session.live.dispatch_event(&evt, &[]).is_ok()
+                                dispatch_product_both(&mut self.session, &evt)
                             };
                             if triggered {
                                 self.product_events_dispatched += 1;
@@ -630,11 +1616,17 @@ impl StudioRuntime {
                                     is_readonly: false,
                                     readonly_reason: None,
                                 };
+                                self.session.inspector = Some(self.session.build_inspector(&sel));
                                 self.session.selection = Some(sel);
                                 receiver = "studio_overlay".to_string();
                             } else {
                                 error = Some("no selectable target at pointer".to_string());
                             }
+                            self.last_selected_key = self
+                                .session
+                                .selection
+                                .as_ref()
+                                .and_then(|s| s.source_key.clone());
                         }
                     }
                 }
@@ -673,7 +1665,8 @@ impl StudioRuntime {
                     }) {
                         Ok(_) => {
                             if *accept {
-                                let _ = self.session.accept_preview(None)?;
+                                let _ = self.session.accept_preview_live(None)?;
+                                self.restore_selection_after_edit();
                             }
                             receiver = "studio_overlay".to_string();
                         }
@@ -717,7 +1710,8 @@ impl StudioRuntime {
                         }) {
                             Ok(_) => {
                                 if *accept {
-                                    let _ = self.session.accept_preview(None)?;
+                                    let _ = self.session.accept_preview_live(None)?;
+                                    self.restore_selection_after_edit();
                                 }
                                 receiver = "studio_overlay".to_string();
                             }
@@ -737,11 +1731,120 @@ impl StudioRuntime {
                     receiver = "host_command".to_string();
                 } else {
                     self.session.reject_preview();
+                    self.authoring.scope_modal = None;
                     receiver = "host_command".to_string();
                 }
             }
+            StudioScriptAction::SendKey { key, ctrl } => {
+                kind_name = if *ctrl {
+                    format!("send_key:Ctrl+{key}")
+                } else {
+                    format!("send_key:{key}")
+                };
+                if self.session.dispatcher.mode == InteractionMode::Play {
+                    if key.eq_ignore_ascii_case("Escape") && !*ctrl {
+                        self.session.set_mode(InteractionMode::Create);
+                        receiver = "host_command".to_string();
+                    } else {
+                        self.product_keys_received.push(if *ctrl {
+                            format!("Ctrl+{key}")
+                        } else {
+                            key.clone()
+                        });
+                        let dispatched = dispatch_product_both(&mut self.session, key)
+                            || self
+                                .product_ui
+                                .primary_event
+                                .clone()
+                                .map(|ev| dispatch_product_both(&mut self.session, &ev))
+                                .unwrap_or(false);
+                        let _ = dispatched;
+                        self.product_events_dispatched += 1;
+                        receiver = "product".to_string();
+                    }
+                } else if *ctrl && key.eq_ignore_ascii_case("z") {
+                    if self.perform_undo()? {
+                        receiver = "studio_overlay".to_string();
+                    } else {
+                        error = Some("nothing to undo".to_string());
+                    }
+                } else if *ctrl && key.eq_ignore_ascii_case("y") {
+                    if self.perform_redo()? {
+                        receiver = "studio_overlay".to_string();
+                    } else {
+                        error = Some("nothing to redo".to_string());
+                    }
+                } else if key.eq_ignore_ascii_case("Escape") {
+                    self.session.reject_preview();
+                    self.authoring.scope_modal = None;
+                    receiver = "host_command".to_string();
+                } else {
+                    receiver = "studio_overlay".to_string();
+                }
+            }
+            StudioScriptAction::RequestScopedAi {
+                prompt,
+                scope_kind,
+                targets,
+                rule_summary,
+            } => {
+                kind_name = format!("request_scoped_ai:{scope_kind}");
+                if !self.overlay_drawn() {
+                    error = Some("overlay is hidden in Play mode".to_string());
+                } else {
+                    self.request_scoped_ai(
+                        prompt.clone(),
+                        scope_kind,
+                        targets.clone(),
+                        rule_summary.clone(),
+                    );
+                    receiver = "studio_overlay".to_string();
+                }
+            }
+            StudioScriptAction::TypeInput { id, text } => {
+                kind_name = format!("type_input:{id}");
+                if !self.overlay_drawn() {
+                    error = Some("overlay is hidden in Play mode".to_string());
+                } else if let Some(bounds) =
+                    overlay_surface.widget_bounds(&self.overlay_ui, Id::from(id.clone()))
+                {
+                    let center = Point::new(
+                        bounds.x + bounds.width * 0.5,
+                        bounds.y + bounds.height * 0.5,
+                    );
+                    let mut evs = vec![
+                        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    ];
+                    evs.extend(select_all_and_backspace_events_studio());
+                    evs.extend(synthetic_char_key_events_studio(text));
+                    overlay_surface.frame(
+                        &mut self.overlay_ui,
+                        &evs,
+                        overlay_surface.local_cursor(center),
+                    );
+                    self.apply_surface_messages()?;
+                    receiver = "studio_overlay".to_string();
+                } else if id == "ai-prompt-input" {
+                    self.authoring.ai_prompt = text.clone();
+                    self.overlay_ui.authoring.ai_prompt = text.clone();
+                    receiver = "studio_overlay".to_string();
+                } else if let Some(idx) = id
+                    .strip_prefix("inspector-input-")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(f) = self.authoring.fields.get_mut(idx) {
+                        f.draft = text.clone();
+                    }
+                    if let Some(f) = self.overlay_ui.authoring.fields.get_mut(idx) {
+                        f.draft = text.clone();
+                    }
+                    receiver = "studio_overlay".to_string();
+                } else {
+                    error = Some(format!("unknown workspace input `{id}`"));
+                }
+            }
             StudioScriptAction::CapturePng { .. }
-            | StudioScriptAction::TypeInput { .. }
             | StudioScriptAction::ClickLauncherButton { .. }
             | StudioScriptAction::ReturnHome => {
                 kind_name = "host_shell_action".to_string();
@@ -767,13 +1870,105 @@ impl StudioRuntime {
     }
 }
 
+fn dispatch_product_both(session: &mut ForgeAppSession, evt: &str) -> bool {
+    let ok = session.live.dispatch_event(evt, &[]).is_ok();
+    if let Some(le) = session.live_edit.as_mut() {
+        let _ = le.dispatch_live(evt, &[]);
+    }
+    ok
+}
+
+fn synthetic_char_key_events_studio(text: &str) -> Vec<Event> {
+    let mut events = Vec::new();
+    for ch in text.chars() {
+        let s = SmolStr::new(ch.to_string());
+        let key = keyboard::Key::Character(s.clone());
+        events.push(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: Some(s),
+            repeat: false,
+        }));
+    }
+    events
+}
+
+fn select_all_and_backspace_events_studio() -> Vec<Event> {
+    vec![
+        Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::CTRL)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character(SmolStr::new("a")),
+            modified_key: keyboard::Key::Character(SmolStr::new("a")),
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::CTRL,
+            text: None,
+            repeat: false,
+        }),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::default(),
+        )),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Backspace),
+            modified_key: keyboard::Key::Named(Named::Backspace),
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        }),
+    ]
+}
+
 fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
+    if let Some(idx) = id
+        .strip_prefix("inspector-apply-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::ApplyInspectorField(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("slot-trigger-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::TriggerSlot(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("slot-recommend-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::UseSlotRecommendation(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("slot-defer-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::DeferSlot(idx));
+    }
+    if let Some(idx) = id
+        .strip_prefix("slot-accept-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::AcceptSlotProposal(idx));
+    }
     match id {
         "mode-create" => Some(StudioOverlayMsg::SetMode(InteractionMode::Create)),
         "mode-edit" => Some(StudioOverlayMsg::SetMode(InteractionMode::Edit)),
         "mode-play" => Some(StudioOverlayMsg::SetMode(InteractionMode::Play)),
         "mode-pick" => Some(StudioOverlayMsg::SetMode(InteractionMode::Edit)),
+        "action-undo" => Some(StudioOverlayMsg::Undo),
+        "action-redo" => Some(StudioOverlayMsg::Redo),
         "accept-preview" => Some(StudioOverlayMsg::AcceptPreview),
+        "ai-ask-btn" => Some(StudioOverlayMsg::AskAi),
+        "ai-cancel-btn" => Some(StudioOverlayMsg::CancelAi),
+        "ai-accept-btn" => Some(StudioOverlayMsg::AcceptAiProposal),
+        "ai-reject-btn" => Some(StudioOverlayMsg::RejectAiProposal),
+        "scope-confirm-btn" => Some(StudioOverlayMsg::ConfirmScope),
+        "scope-fallback-single-btn" => Some(StudioOverlayMsg::FallbackSingleScope),
+        "scope-cancel-btn" => Some(StudioOverlayMsg::CancelScope),
         "export-ac" => Some(StudioOverlayMsg::ExportAc),
         "export-a2r" => Some(StudioOverlayMsg::ExportA2r),
         "confirm-reset" => Some(StudioOverlayMsg::ConfirmReset),

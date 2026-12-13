@@ -64,6 +64,21 @@ pub enum StudioScriptAction {
     },
     /// Host command / `Escape` key used to exit `Play` mode back into `Create`.
     HostEscape,
+    /// Send a host or product keystroke (`Escape`, `ArrowUp`, `w`, `Space`, `z` with `ctrl: true`, etc.).
+    SendKey {
+        key: String,
+        #[serde(default)]
+        ctrl: bool,
+    },
+    /// Request an AI proposal with an explicit three-tier scope (`single`, `collection`, `generator`).
+    RequestScopedAi {
+        prompt: String,
+        scope_kind: String,
+        #[serde(default)]
+        targets: Vec<String>,
+        #[serde(default)]
+        rule_summary: Option<String>,
+    },
     /// Type text into a Launcher/Studio text input by widget id (or active field fallback).
     TypeInput { id: String, text: String },
     /// Click an interactive Launcher button by widget id

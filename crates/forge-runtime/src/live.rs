@@ -517,6 +517,23 @@ impl LiveEditSession {
         &mut self,
         project: &mut ForgeProject,
     ) -> Result<LiveObservation, LiveError> {
+        self.apply_history_preserving_live_state(project, true)
+    }
+
+    /// Re-applies the last undone source edit via `ForgeProject::redo` while preserving compatible
+    /// live user state.
+    pub fn redo_preserving_live_state(
+        &mut self,
+        project: &mut ForgeProject,
+    ) -> Result<LiveObservation, LiveError> {
+        self.apply_history_preserving_live_state(project, false)
+    }
+
+    fn apply_history_preserving_live_state(
+        &mut self,
+        project: &mut ForgeProject,
+        is_undo: bool,
+    ) -> Result<LiveObservation, LiveError> {
         if self.closed {
             return Err(LiveError::SessionClosed);
         }
@@ -525,9 +542,13 @@ impl LiveEditSession {
             .read_states()
             .map_err(|e| LiveError::Runtime(RuntimeError::Execution(e)))?;
 
-        let undo_out = project.undo()?;
+        let history_out = if is_undo {
+            project.undo()?
+        } else {
+            project.redo()?
+        };
         let (entry_rel_path, source) = find_entry_at(&project.source_files)?;
-        let reverted_program = ComponentEventSessionProgram::compile(
+        let target_program = ComponentEventSessionProgram::compile(
             &source,
             &entry_rel_path,
             LegacyWidgetAlias::Accept,
@@ -536,7 +557,7 @@ impl LiveEditSession {
 
         let compat = classify_live_compatibility(
             self.program.fields(),
-            reverted_program.fields(),
+            target_program.fields(),
             &self.allowlist,
         );
 
@@ -548,20 +569,20 @@ impl LiveEditSession {
                         self.allowlist.contains(n) && preserved_fields.iter().any(|p| p == n)
                     })
                     .collect();
-                reverted_program
+                target_program
                     .open_session(&initials)
                     .map_err(|e| LiveError::Runtime(RuntimeError::Execution(e)))?
             }
-            CompatibilityDecision::Incompatible { .. } => reverted_program
+            CompatibilityDecision::Incompatible { .. } => target_program
                 .open_session(&[])
                 .map_err(|e| LiveError::Runtime(RuntimeError::Execution(e)))?,
         };
 
         self.session.close();
         self.session = new_session;
-        self.program = reverted_program;
+        self.program = target_program;
         self.entry_rel_path = entry_rel_path;
-        self.revision_seq = undo_out.revision.seq;
+        self.revision_seq = history_out.revision.seq;
         self.frame_seq += 1;
         self.observe()
     }
