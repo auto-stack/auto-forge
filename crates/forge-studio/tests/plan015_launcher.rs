@@ -137,6 +137,9 @@ fn v_launcher_create_app_2d_3d() {
         StudioScriptAction::ClickLauncherButton {
             id: "launcher-create".into(),
         },
+        StudioScriptAction::ClickLauncherButton {
+            id: "launcher-trial-accept".into(),
+        },
         StudioScriptAction::ReturnHome,
         // 2. Create Game2D prototype
         StudioScriptAction::ClickLauncherButton {
@@ -153,6 +156,9 @@ fn v_launcher_create_app_2d_3d() {
         StudioScriptAction::ClickLauncherButton {
             id: "launcher-create".into(),
         },
+        StudioScriptAction::ClickLauncherButton {
+            id: "launcher-trial-accept".into(),
+        },
         StudioScriptAction::ReturnHome,
         // 3. Create Game3D prototype
         StudioScriptAction::ClickLauncherButton {
@@ -168,6 +174,9 @@ fn v_launcher_create_app_2d_3d() {
         },
         StudioScriptAction::ClickLauncherButton {
             id: "launcher-create".into(),
+        },
+        StudioScriptAction::ClickLauncherButton {
+            id: "launcher-trial-accept".into(),
         },
     ];
     fs::write(&script_path, serde_json::to_vec_pretty(&actions).unwrap()).unwrap();
@@ -331,6 +340,9 @@ fn v_launcher_settings_isolation() {
         },
         StudioScriptAction::ClickLauncherButton {
             id: "launcher-create".into(),
+        },
+        StudioScriptAction::ClickLauncherButton {
+            id: "launcher-trial-accept".into(),
         },
     ];
     fs::write(&script_path, serde_json::to_vec_pretty(&actions).unwrap()).unwrap();

@@ -54,3 +54,7 @@ path = "tests/plan019_export_ui.rs"
 [[test]]
 name = "plan020_window_routing"
 path = "tests/plan020_window_routing.rs"
+
+[[test]]
+name = "plan021_async_launcher"
+path = "tests/plan021_async_launcher.rs"

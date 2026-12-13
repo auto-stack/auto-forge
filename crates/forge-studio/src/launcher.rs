@@ -15,24 +15,50 @@ use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Alignment, Border, Color, Length};
 use iced_wgpu::core::widget::Id;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+static NEXT_LAUNCHER_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LauncherTrialSummary {
+    pub request_id: String,
+    pub kind: PrototypeKind,
+    pub title: String,
+    pub theme: String,
+    pub prompt: String,
+    pub interactions: usize,
+    pub observation_summary: String,
+}
 
 #[derive(Clone, Debug)]
 pub enum LauncherMsg {
     SelectKind(PrototypeKind),
     ProjectNameChanged(String),
     PromptChanged(String),
+    OpenPathChanged(String),
+    OpenProjectPath,
     ToggleSettings,
     BaseUrlChanged(String),
     ModelChanged(String),
     ApiKeyEnvChanged(String),
     SaveSettings,
     CreatePrototype,
+    TrialInteract,
+    TrialAccept,
+    TrialDiscard,
+    CancelTrial,
     OpenRecent(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LauncherCommand {
     CreatePrototype,
+    OpenExistingProject(PathBuf),
+    TrialInteract,
+    TrialAccept,
+    TrialDiscard,
+    CancelTrial,
     SaveSettings,
     OpenRecent(usize),
 }
@@ -43,11 +69,15 @@ pub struct LauncherSurfaceUi {
     pub selected_kind: PrototypeKind,
     pub project_name: String,
     pub prompt_draft: String,
+    pub open_project_path: String,
     pub show_settings: bool,
     pub base_url: String,
     pub model: String,
     pub api_key_env: String,
     pub status_message: String,
+    pub trial_in_flight: bool,
+    pub trial_stage: String,
+    pub trial: Option<LauncherTrialSummary>,
     pub recent_entries: Vec<RecentProjectEntry>,
     pub pending_cmd: Option<LauncherCommand>,
 }
@@ -58,12 +88,16 @@ impl LauncherSurfaceUi {
             selected_kind: PrototypeKind::App,
             project_name: "my_project".to_string(),
             prompt_draft: String::new(),
+            open_project_path: String::new(),
             show_settings: false,
             base_url: settings.base_url.clone(),
             model: settings.model.clone(),
             api_key_env: settings.api_key_env.clone(),
             status_message: "Choose App / 2D Game / 3D Game and describe your prototype."
                 .to_string(),
+            trial_in_flight: false,
+            trial_stage: String::new(),
+            trial: None,
             recent_entries: recents.to_vec(),
             pending_cmd: None,
         }
@@ -169,16 +203,78 @@ impl SurfaceUi for LauncherSurfaceUi {
             container(button(text("Create Prototype")).on_press(LauncherMsg::CreatePrototype))
                 .id(Id::from("launcher-create"));
 
+        let mut action_row = row![create_btn].spacing(10);
+        if self.trial_in_flight {
+            action_row = action_row.push(
+                container(button(text("Cancel Generation")).on_press(LauncherMsg::CancelTrial))
+                    .id(Id::from("launcher-trial-cancel")),
+            );
+        }
+
         let mut left_col = column![
             kind_row,
             text("Project Folder Name").size(13),
             name_input,
             text("Prompt").size(13),
             prompt_input,
-            row![create_btn].spacing(10),
+            action_row,
         ]
         .spacing(10)
         .width(Length::FillPortion(3));
+
+        if self.trial_in_flight && !self.trial_stage.is_empty() {
+            left_col = left_col.push(text(format!("Staging Trial: {}", self.trial_stage)).size(12));
+        }
+
+        if let Some(trial) = &self.trial {
+            let trial_card = container(
+                column![
+                    text(format!(
+                        "Prototype Trial: {} [{} · theme={}]",
+                        trial.title,
+                        trial.kind.as_str(),
+                        trial.theme
+                    ))
+                    .size(14),
+                    text(format!("Prompt: {}", trial.prompt)).size(12),
+                    text(format!(
+                        "Live Preview ({} interactions): {}",
+                        trial.interactions, trial.observation_summary
+                    ))
+                    .size(12),
+                    row![
+                        container(
+                            button(text("Try Interaction")).on_press(LauncherMsg::TrialInteract)
+                        )
+                        .id(Id::from("launcher-trial-interact")),
+                        container(
+                            button(text("Accept & Create Project"))
+                                .on_press(LauncherMsg::TrialAccept)
+                        )
+                        .id(Id::from("launcher-trial-accept")),
+                        container(
+                            button(text("Discard / Retry Prompt"))
+                                .on_press(LauncherMsg::TrialDiscard)
+                        )
+                        .id(Id::from("launcher-trial-discard")),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(6),
+            )
+            .id(Id::from("launcher-trial-card"))
+            .padding(12)
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(Color::from_rgb(0.13, 0.19, 0.27))),
+                border: Border {
+                    color: Color::from_rgb(0.32, 0.72, 0.56),
+                    width: 1.5,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            });
+            left_col = left_col.push(trial_card);
+        }
 
         if self.show_settings {
             let settings_panel = container(
@@ -223,7 +319,27 @@ impl SurfaceUi for LauncherSurfaceUi {
             left_col = left_col.push(settings_panel);
         }
 
-        let mut recents_col = column![text("Recent Projects").size(16)].spacing(8);
+        let mut recents_col = column![
+            text("Open Existing Project").size(15),
+            row![
+                container(
+                    text_input(
+                        "Path to existing project folder...",
+                        &self.open_project_path
+                    )
+                    .on_input(LauncherMsg::OpenPathChanged)
+                    .padding(6),
+                )
+                .id(Id::from("launcher-open-path"))
+                .width(Length::Fill),
+                container(button(text("Open Project")).on_press(LauncherMsg::OpenProjectPath))
+                    .id(Id::from("launcher-open-btn")),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text("Recent Projects").size(16),
+        ]
+        .spacing(8);
         if self.recent_entries.is_empty() {
             recents_col = recents_col.push(text("No recent projects yet.").size(13));
         } else {
@@ -288,6 +404,12 @@ impl SurfaceUi for LauncherSurfaceUi {
             LauncherMsg::SelectKind(kind) => self.selected_kind = kind,
             LauncherMsg::ProjectNameChanged(v) => self.project_name = v,
             LauncherMsg::PromptChanged(v) => self.prompt_draft = v,
+            LauncherMsg::OpenPathChanged(v) => self.open_project_path = v,
+            LauncherMsg::OpenProjectPath => {
+                self.pending_cmd = Some(LauncherCommand::OpenExistingProject(PathBuf::from(
+                    self.open_project_path.trim(),
+                )));
+            }
             LauncherMsg::ToggleSettings => self.show_settings = !self.show_settings,
             LauncherMsg::BaseUrlChanged(v) => self.base_url = v,
             LauncherMsg::ModelChanged(v) => self.model = v,
@@ -297,6 +419,18 @@ impl SurfaceUi for LauncherSurfaceUi {
             }
             LauncherMsg::CreatePrototype => {
                 self.pending_cmd = Some(LauncherCommand::CreatePrototype);
+            }
+            LauncherMsg::TrialInteract => {
+                self.pending_cmd = Some(LauncherCommand::TrialInteract);
+            }
+            LauncherMsg::TrialAccept => {
+                self.pending_cmd = Some(LauncherCommand::TrialAccept);
+            }
+            LauncherMsg::TrialDiscard => {
+                self.pending_cmd = Some(LauncherCommand::TrialDiscard);
+            }
+            LauncherMsg::CancelTrial => {
+                self.pending_cmd = Some(LauncherCommand::CancelTrial);
             }
             LauncherMsg::OpenRecent(idx) => {
                 self.pending_cmd = Some(LauncherCommand::OpenRecent(idx));
@@ -428,12 +562,20 @@ fn unique_project_target(workspace_root: &Path, slug: &str) -> PathBuf {
     ))
 }
 
-/// Create a prototype from the Launcher UI via [`PrototypeCoordinator`] and open its [`ForgeAppSession`].
-pub fn create_prototype_from_launcher(
+pub struct PreparedLauncherPrototype {
+    pub req: CreationRequest,
+    pub slug: String,
+    pub prompt: String,
+    pub theme: String,
+    pub provider: Arc<dyn AgentPort>,
+}
+
+/// Build the isolated `CreationRequest` and `AgentPort` for a Launcher prototype draft without writing to disk.
+pub fn prepare_launcher_prototype(
     ui: &LauncherSurfaceUi,
     settings: &LauncherSettings,
-    recents: &mut RecentProjectsStore,
-) -> Result<ForgeAppSession, PrototypeError> {
+    provider_override: Option<Arc<dyn AgentPort>>,
+) -> Result<PreparedLauncherPrototype, PrototypeError> {
     let prompt = if ui.prompt_draft.trim().is_empty() {
         format!("Build a clean {} prototype", ui.selected_kind.as_str())
     } else {
@@ -443,8 +585,9 @@ pub fn create_prototype_from_launcher(
     std::fs::create_dir_all(&settings.workspace_root).map_err(PrototypeError::Io)?;
     let slug = ui.sanitized_project_slug();
     let target_root = unique_project_target(&settings.workspace_root, &slug);
+    let seq = NEXT_LAUNCHER_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     let request_id = format!(
-        "launch-{}-{}",
+        "launch-{}-{}-{seq}",
         ui.selected_kind.as_str(),
         target_root
             .file_name()
@@ -453,33 +596,55 @@ pub fn create_prototype_from_launcher(
     );
 
     let req = CreationRequest {
-        request_id: request_id.clone(),
+        request_id,
         kind: ui.selected_kind,
         prompt_draft: prompt.clone(),
-        target_root: target_root.clone(),
+        target_root,
         authorized_workspace_root: settings.workspace_root.clone(),
         template_id: TemplateRegistry::default_id_for(ui.selected_kind).to_string(),
     };
 
-    let mut coordinator = PrototypeCoordinator::default();
-    let cancel = CancelToken::new();
-
-    if settings.prefer_remote_provider {
+    let starter = StarterTemplateAgent::from_prompt(ui.selected_kind, &slug, &prompt);
+    let theme = starter.theme.clone();
+    let provider: Arc<dyn AgentPort> = if let Some(p) = provider_override {
+        p
+    } else if settings.prefer_remote_provider {
         if let Ok(key) = std::env::var(&settings.api_key_env) {
             if !key.trim().is_empty() {
-                let provider = RealHttpProvider::new(ProviderConfig {
+                Arc::new(RealHttpProvider::new(ProviderConfig {
                     base_url: settings.base_url.clone(),
                     model: settings.model.clone(),
                     api_key: SecretString::new(key),
                     timeout_secs: 60,
-                });
-                let _ = coordinator.submit_prototype(&req, &provider, &cancel)?;
-                return coordinator.accept_prototype(&request_id, None, recents);
+                }))
+            } else {
+                Arc::new(starter)
             }
+        } else {
+            Arc::new(starter)
         }
-    }
+    } else {
+        Arc::new(starter)
+    };
 
-    let starter = StarterTemplateAgent::from_prompt(ui.selected_kind, &slug, &prompt);
-    let _ = coordinator.submit_prototype(&req, &starter, &cancel)?;
-    coordinator.accept_prototype(&request_id, None, recents)
+    Ok(PreparedLauncherPrototype {
+        req,
+        slug,
+        prompt,
+        theme,
+        provider,
+    })
+}
+
+/// Create a prototype from the Launcher UI via [`PrototypeCoordinator`] and open its [`ForgeAppSession`].
+pub fn create_prototype_from_launcher(
+    ui: &LauncherSurfaceUi,
+    settings: &LauncherSettings,
+    recents: &mut RecentProjectsStore,
+) -> Result<ForgeAppSession, PrototypeError> {
+    let prep = prepare_launcher_prototype(ui, settings, None)?;
+    let mut coordinator = PrototypeCoordinator::default();
+    let cancel = CancelToken::new();
+    let _ = coordinator.submit_prototype(&prep.req, prep.provider.as_ref(), &cancel)?;
+    coordinator.accept_prototype(&prep.req.request_id, None, recents)
 }

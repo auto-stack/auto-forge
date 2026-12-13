@@ -4,7 +4,7 @@ use forge_app::ForgeAppSession;
 use forge_outputs::gate::validate_pre_export_gate;
 use forge_outputs::{
     build_standalone_bundle, scan_unbound_creation_slot, OutputBackend, OutputRequest,
-    StandaloneBundleRequest,
+    StandaloneBundleManifest, StandaloneBundleRequest,
 };
 use forge_project::{export_source_package, verify_source_package, SUPPORTED_SDK_VERSION};
 use std::collections::BTreeMap;
@@ -33,6 +33,12 @@ impl StageDirGuard {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    fn into_path(self) -> PathBuf {
+        let p = self.0.clone();
+        std::mem::forget(self);
+        p
+    }
 }
 
 impl Drop for StageDirGuard {
@@ -54,6 +60,8 @@ pub struct ExportModalState {
     pub last_built_exe: Option<PathBuf>,
     pub last_bundle_dir: Option<PathBuf>,
     pub status: String,
+    pub in_flight: bool,
+    pub job_stage: String,
 }
 
 impl Default for ExportModalState {
@@ -70,6 +78,8 @@ impl Default for ExportModalState {
             last_built_exe: None,
             last_bundle_dir: None,
             status: String::new(),
+            in_flight: false,
+            job_stage: String::new(),
         }
     }
 }
@@ -109,7 +119,11 @@ impl ExportModalState {
         self.gate_diagnostics = evaluate_live_gate_diagnostics(session);
     }
 
-    pub fn build_bundle(&mut self, session: &ForgeAppSession) -> Result<PathBuf, String> {
+    /// Run pre-export gate checks and stage the verified source package cleanly before background build.
+    pub fn prepare_bundle_request(
+        &mut self,
+        session: &ForgeAppSession,
+    ) -> Result<(StandaloneBundleRequest, PathBuf), String> {
         self.gate_diagnostics = evaluate_live_gate_diagnostics(session);
         if !self.gate_diagnostics.is_empty() {
             let reason = self.gate_diagnostics.join("; ");
@@ -233,22 +247,41 @@ impl ExportModalState {
             },
             product_name: name.clone(),
             player_exe_path: player_exe,
-            bundle_root: bundle_root.clone(),
+            bundle_root,
         };
+        Ok((req, stage_tmp.into_path()))
+    }
 
-        let bundle_manifest = build_standalone_bundle(&req).map_err(|e| {
-            let msg = e.to_string();
-            self.last_error = Some(msg.clone());
-            self.status = format!("Bundle build failed: {msg}");
-            msg
-        })?;
+    pub fn apply_bundle_result(
+        &mut self,
+        bundle_root: PathBuf,
+        result: Result<StandaloneBundleManifest, String>,
+    ) -> Result<PathBuf, String> {
+        self.in_flight = false;
+        self.job_stage.clear();
+        match result {
+            Ok(bundle_manifest) => {
+                let exe_path = bundle_root.join(&bundle_manifest.exe_file);
+                self.last_error = None;
+                self.last_bundle_dir = Some(bundle_root);
+                self.last_built_exe = Some(exe_path.clone());
+                self.status = format!("Built executable: {}", exe_path.display());
+                Ok(exe_path)
+            }
+            Err(msg) => {
+                self.last_error = Some(msg.clone());
+                self.status = format!("Bundle build failed: {msg}");
+                Err(msg)
+            }
+        }
+    }
 
-        let exe_path = bundle_root.join(&bundle_manifest.exe_file);
-        self.last_error = None;
-        self.last_bundle_dir = Some(bundle_root);
-        self.last_built_exe = Some(exe_path.clone());
-        self.status = format!("Built executable: {}", exe_path.display());
-        Ok(exe_path)
+    pub fn build_bundle(&mut self, session: &ForgeAppSession) -> Result<PathBuf, String> {
+        let (req, stage_dir) = self.prepare_bundle_request(session)?;
+        let bundle_root = req.bundle_root.clone();
+        let res = build_standalone_bundle(&req).map_err(|e| e.to_string());
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        self.apply_bundle_result(bundle_root, res)
     }
 }
 
