@@ -297,6 +297,9 @@ impl StudioShell {
         }
         self.clear_pending_trial();
         compositor.clear_view3d();
+        self.launcher_ui.show_projects = false;
+        self.launcher_ui.show_settings = false;
+        self.launcher_ui.status_message.clear();
         self.launcher_ui
             .sync_from_stores(&self.settings, self.recents.entries());
     }
@@ -465,6 +468,9 @@ impl StudioShell {
             revision_seq: rt.session.project.revision.seq,
         });
         self.runtime = Some(rt);
+        self.launcher_ui.show_projects = false;
+        self.launcher_ui.show_settings = false;
+        self.launcher_ui.status_message.clear();
         self.launcher_ui
             .sync_from_stores(&self.settings, self.recents.entries());
         Ok(())
@@ -1369,6 +1375,12 @@ fn execute_launcher_script_step(
                     "kind-game3d" => shell
                         .launcher_ui
                         .update(LauncherMsg::SelectKind(PrototypeKind::Game3D)),
+                    "launcher-projects-toggle" => {
+                        shell.launcher_ui.update(LauncherMsg::ToggleProjects)
+                    }
+                    "launcher-projects-close" | "launcher-settings-close" => {
+                        shell.launcher_ui.update(LauncherMsg::CloseModals)
+                    }
                     "launcher-settings-toggle" => {
                         shell.launcher_ui.update(LauncherMsg::ToggleSettings)
                     }
@@ -1411,6 +1423,14 @@ fn execute_launcher_script_step(
             if shell.is_launcher() && shell.launcher_ui.status_message.contains("failed") {
                 error = Some(shell.launcher_ui.status_message.clone());
             }
+        }
+        StudioScriptAction::HostEscape => {
+            kind_name = "host_escape".to_string();
+            shell.launcher_ui.update(LauncherMsg::CloseModals);
+        }
+        StudioScriptAction::SendKey { key, .. } if key.eq_ignore_ascii_case("Escape") => {
+            kind_name = "key_escape".to_string();
+            shell.launcher_ui.update(LauncherMsg::CloseModals);
         }
         StudioScriptAction::CapturePng { .. } => {
             kind_name = "capture_png".to_string();
@@ -2046,6 +2066,8 @@ impl ApplicationHandler for WindowedStudioApp {
                                 rt.dismiss_active_modals();
                                 rt.sync_surfaces();
                             }
+                        } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                            shell.launcher_ui.update(LauncherMsg::CloseModals);
                         }
                     }
                 }

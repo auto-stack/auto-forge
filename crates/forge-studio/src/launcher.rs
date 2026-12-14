@@ -12,7 +12,7 @@ use forge_app::{
     RecentProjectEntry, RecentProjectsStore, TemplateRegistry,
 };
 use forge_project::FileEditKind;
-use iced::widget::{button, column, container, row, text, text_input, themer};
+use iced::widget::{button, column, container, row, scrollable, text, text_input, themer};
 use iced::{Alignment, Color, Length};
 use iced_wgpu::core::widget::Id;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,9 @@ pub enum LauncherMsg {
     OpenPathChanged(String),
     BrowseOpenPath,
     OpenProjectPath,
+    ToggleProjects,
     ToggleSettings,
+    CloseModals,
     BaseUrlChanged(String),
     ModelChanged(String),
     ApiKeyEnvChanged(String),
@@ -76,6 +78,7 @@ pub struct LauncherSurfaceUi {
     pub project_name: String,
     pub prompt_draft: String,
     pub open_project_path: String,
+    pub show_projects: bool,
     pub show_settings: bool,
     pub base_url: String,
     pub model: String,
@@ -94,17 +97,17 @@ impl LauncherSurfaceUi {
     pub fn new(settings: &LauncherSettings, recents: &[RecentProjectEntry]) -> Self {
         Self {
             selected_kind: PrototypeKind::App,
-            project_name: "my_project".to_string(),
+            project_name: String::new(),
             prompt_draft: String::new(),
             open_project_path: String::new(),
+            show_projects: false,
             show_settings: false,
             base_url: settings.base_url.clone(),
             model: settings.model.clone(),
             api_key_env: settings.api_key_env.clone(),
             theme_family: settings.theme_family.clone(),
             theme_mode: settings.theme_mode.clone(),
-            status_message: "Choose App / 2D Game / 3D Game and describe your prototype."
-                .to_string(),
+            status_message: String::new(),
             trial_in_flight: false,
             trial_stage: String::new(),
             trial: None,
@@ -140,6 +143,17 @@ impl LauncherSurfaceUi {
             })
             .collect();
         if slug.is_empty() {
+            let prompt_slug: String = self
+                .prompt_draft
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .take(4)
+                .map(|w| w.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join("_");
+            slug = prompt_slug.chars().take(32).collect();
+        }
+        if slug.is_empty() {
             slug = match self.selected_kind {
                 PrototypeKind::App => "app_starter".to_string(),
                 PrototypeKind::Game2D => "game2d_starter".to_string(),
@@ -155,204 +169,158 @@ impl SurfaceUi for LauncherSurfaceUi {
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
         let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
-        let t_kind = tokens.clone();
-        let kind_badge = |kind: PrototypeKind, label: &'static str| {
-            let active = self.selected_kind == kind;
-            let txt = if active {
-                format!("{label} *")
-            } else {
-                label.to_string()
-            };
-            let tk = t_kind.clone();
-            button(text(txt).size(13))
-                .on_press(LauncherMsg::SelectKind(kind))
-                .style(move |_, status| tk.button_tab_style(active, status))
+        let t_proj_btn = tokens.clone();
+        let t_set_btn = tokens.clone();
+
+        let projects_label = if self.recent_entries.is_empty() {
+            "Projects".to_string()
+        } else {
+            format!("Projects ({})", self.recent_entries.len())
         };
 
-        let t_hdr_btn = tokens.clone();
-        let header = row![
-            text("AutoForge V2 Studio Launcher")
-                .size(26)
-                .color(tokens.foreground),
-            container(
-                text(format!(
-                    "AutoUI · {} ({})",
-                    tokens.family.as_str(),
-                    tokens.mode.as_str()
-                ))
-                .size(11)
-            )
-            .padding([4, 8])
-            .style({
-                let t = tokens.clone();
-                move |_| t.surface_badge()
-            }),
-            container(text("")).width(Length::Fill),
-            container(
-                button(
-                    text(if self.show_settings {
-                        "Hide Settings"
-                    } else {
-                        "Settings & Theme"
-                    })
-                    .size(13),
-                )
-                .on_press(LauncherMsg::ToggleSettings)
-                .style(move |_, status| t_hdr_btn.button_secondary_style(status))
-            )
-            .id(Id::from("launcher-settings-toggle")),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-
-        let kind_row = row![
-            text("Project Kind:")
-                .size(14)
-                .color(tokens.muted_foreground),
-            container(kind_badge(PrototypeKind::App, "App")).id(Id::from("kind-app")),
-            container(kind_badge(PrototypeKind::Game2D, "2D Game")).id(Id::from("kind-game2d")),
-            container(kind_badge(PrototypeKind::Game3D, "3D Game")).id(Id::from("kind-game3d")),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-        let t_in1 = tokens.clone();
-        let name_input = container(
-            text_input(
-                "Project folder name (e.g. lantern_island)",
-                &self.project_name,
-            )
-            .on_input(LauncherMsg::ProjectNameChanged)
-            .style(move |_, status| t_in1.text_input_style(status))
-            .padding(8),
-        )
-        .id(Id::from("launcher-project-name"))
-        .width(Length::Fill);
-
-        let t_in2 = tokens.clone();
-        let prompt_input = container(
-            text_input(
-                "Describe what to build (e.g. ocean notes app or sunlit 3D beacon)...",
-                &self.prompt_draft,
-            )
-            .on_input(LauncherMsg::PromptChanged)
-            .style(move |_, status| t_in2.text_input_style(status))
-            .padding(8),
-        )
-        .id(Id::from("launcher-prompt"))
-        .width(Length::Fill);
-
-        let t_create = tokens.clone();
-        let create_btn = container(
-            button(text("Create Prototype").size(14))
-                .on_press(LauncherMsg::CreatePrototype)
-                .style(move |_, status| t_create.button_primary_style(status)),
-        )
-        .id(Id::from("launcher-create"));
-
-        let mut action_row = row![create_btn].spacing(10);
-        if self.trial_in_flight {
-            let t_cancel = tokens.clone();
-            action_row = action_row.push(
+        let header = container(
+            row![
+                text("AutoForge").size(18).color(tokens.foreground),
+                container(text("")).width(Length::Fill),
                 container(
-                    button(text("Cancel Generation").size(13))
-                        .on_press(LauncherMsg::CancelTrial)
-                        .style(move |_, status| t_cancel.button_destructive_style(status)),
+                    button(text(projects_label).size(12))
+                        .padding([6, 12])
+                        .on_press(LauncherMsg::ToggleProjects)
+                        .style(move |_, status| t_proj_btn
+                            .button_tab_style(self.show_projects, status))
                 )
-                .id(Id::from("launcher-trial-cancel")),
-            );
-        }
+                .id(Id::from("launcher-projects-toggle")),
+                container(
+                    button(text("Settings").size(12))
+                        .padding([6, 12])
+                        .on_press(LauncherMsg::ToggleSettings)
+                        .style(
+                            move |_, status| t_set_btn.button_tab_style(self.show_settings, status)
+                        )
+                )
+                .id(Id::from("launcher-settings-toggle")),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([16, 24])
+        .width(Length::Fill);
 
-        let mut left_col = column![
-            kind_row,
-            text("Project Folder Name")
-                .size(13)
-                .color(tokens.muted_foreground),
-            name_input,
-            text("Prompt").size(13).color(tokens.muted_foreground),
-            prompt_input,
-            action_row,
-        ]
-        .spacing(10)
-        .width(Length::FillPortion(3));
-
-        if self.trial_in_flight && !self.trial_stage.is_empty() {
-            left_col = left_col.push(
-                text(format!("Staging Trial: {}", self.trial_stage))
-                    .size(12)
-                    .color(tokens.info),
-            );
-        }
-
-        if let Some(trial) = &self.trial {
-            let t_tri1 = tokens.clone();
-            let t_tri2 = tokens.clone();
-            let t_tri3 = tokens.clone();
-            let t_card = tokens.clone();
-            let trial_card = container(
-                column![
-                    text(format!(
-                        "Prototype Trial: {} [{} · theme={}]",
-                        trial.title,
-                        trial.kind.as_str(),
-                        trial.theme
-                    ))
-                    .size(14),
-                    text(format!("Prompt: {}", trial.prompt))
+        let body: SurfaceElement<'_, Self::Message> = if self.show_projects {
+            let t_close = tokens.clone();
+            let t_open_in = tokens.clone();
+            let t_browse = tokens.clone();
+            let t_open = tokens.clone();
+            let mut recents_col = column![].spacing(6);
+            if self.recent_entries.is_empty() {
+                recents_col = recents_col.push(
+                    text("No recent projects yet.")
                         .size(12)
                         .color(tokens.muted_foreground),
-                    text(format!(
-                        "Live Preview ({} interactions): {}",
-                        trial.interactions, trial.observation_summary
-                    ))
-                    .size(12),
+                );
+            } else {
+                for (idx, entry) in self.recent_entries.iter().take(6).enumerate() {
+                    let label = format!(
+                        "{} [{}] r{} — {}",
+                        entry.title,
+                        entry.kind.as_str(),
+                        entry.revision_seq,
+                        entry.root.display()
+                    );
+                    let t_rec = tokens.clone();
+                    recents_col = recents_col.push(
+                        container(
+                            button(text(label).size(12))
+                                .padding([8, 12])
+                                .width(Length::Fill)
+                                .on_press(LauncherMsg::OpenRecent(idx))
+                                .style(move |_, status| t_rec.button_secondary_style(status)),
+                        )
+                        .id(Id::from(format!("recent-{idx}")))
+                        .width(Length::Fill),
+                    );
+                }
+            }
+            let t_modal = tokens.clone();
+            let modal = container(
+                column![
+                    row![
+                        text("Open & Recent Projects").size(16),
+                        container(text("")).width(Length::Fill),
+                        container(
+                            button(text("Close").size(12))
+                                .padding([5, 10])
+                                .on_press(LauncherMsg::CloseModals)
+                                .style(move |_, status| t_close.button_secondary_style(status)),
+                        )
+                        .id(Id::from("launcher-projects-close")),
+                    ]
+                    .align_y(Alignment::Center),
+                    text("Open Existing Project Folder")
+                        .size(12)
+                        .color(tokens.muted_foreground),
                     row![
                         container(
-                            button(text("Try Interaction").size(12))
-                                .on_press(LauncherMsg::TrialInteract)
-                                .style(move |_, status| t_tri1.button_secondary_style(status))
+                            text_input(
+                                "Path to existing project folder...",
+                                &self.open_project_path
+                            )
+                            .on_input(LauncherMsg::OpenPathChanged)
+                            .on_submit(LauncherMsg::OpenProjectPath)
+                            .style(move |_, status| t_open_in.text_input_style(status))
+                            .padding(8),
                         )
-                        .id(Id::from("launcher-trial-interact")),
+                        .id(Id::from("launcher-open-path"))
+                        .width(Length::Fill),
                         container(
-                            button(text("Accept & Create Project").size(12))
-                                .on_press(LauncherMsg::TrialAccept)
-                                .style(move |_, status| t_tri2.button_primary_style(status))
+                            button(text("Browse...").size(12))
+                                .padding([8, 12])
+                                .on_press(LauncherMsg::BrowseOpenPath)
+                                .style(move |_, status| t_browse.button_secondary_style(status)),
                         )
-                        .id(Id::from("launcher-trial-accept")),
+                        .id(Id::from("launcher-browse-btn")),
                         container(
-                            button(text("Discard / Retry Prompt").size(12))
-                                .on_press(LauncherMsg::TrialDiscard)
-                                .style(move |_, status| t_tri3.button_destructive_style(status))
+                            button(text("Open").size(12))
+                                .padding([8, 14])
+                                .on_press(LauncherMsg::OpenProjectPath)
+                                .style(move |_, status| t_open.button_primary_style(status)),
                         )
-                        .id(Id::from("launcher-trial-discard")),
+                        .id(Id::from("launcher-open-btn")),
                     ]
-                    .spacing(8),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text("Recent Projects")
+                        .size(12)
+                        .color(tokens.muted_foreground),
+                    container(scrollable(recents_col))
+                        .id(Id::from("launcher-recents"))
+                        .max_height(260.0)
+                        .width(Length::Fill),
                 ]
-                .spacing(6),
+                .spacing(12),
             )
-            .id(Id::from("launcher-trial-card"))
-            .padding(12)
-            .style(move |_| t_card.surface_muted_banner(t_card.success));
-            left_col = left_col.push(trial_card);
-        }
+            .id(Id::from("launcher-projects-modal"))
+            .padding(20)
+            .width(Length::Fixed(640.0))
+            .style(move |_| t_modal.surface_popover());
 
-        if self.show_settings {
+            container(modal)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center)
+                .into()
+        } else if self.show_settings {
             let active_family = ThemeFamily::from_name(&self.theme_family);
             let active_mode = ThemeMode::from_name(&self.theme_mode);
             let fam_btn = |fam_id: &'static str, label: &'static str| {
                 let is_act = active_family == ThemeFamily::from_name(fam_id);
                 let tf = tokens.clone();
                 container(
-                    button(
-                        text(if is_act {
-                            format!("{label} *")
-                        } else {
-                            label.to_string()
-                        })
-                        .size(11),
-                    )
-                    .on_press(LauncherMsg::SelectThemeFamily(fam_id.to_string()))
-                    .style(move |_, status| tf.button_tab_style(is_act, status)),
+                    button(text(label).size(12))
+                        .padding([5, 10])
+                        .on_press(LauncherMsg::SelectThemeFamily(fam_id.to_string()))
+                        .style(move |_, status| tf.button_tab_style(is_act, status)),
                 )
                 .id(Id::from(format!(
                     "launcher-theme-family-{}",
@@ -363,44 +331,77 @@ impl SurfaceUi for LauncherSurfaceUi {
                 let is_act = active_mode == ThemeMode::from_name(m_id);
                 let tm = tokens.clone();
                 container(
-                    button(
-                        text(if is_act {
-                            format!("{label} *")
-                        } else {
-                            label.to_string()
-                        })
-                        .size(11),
-                    )
-                    .on_press(LauncherMsg::SelectThemeMode(m_id.to_string()))
-                    .style(move |_, status| tm.button_tab_style(is_act, status)),
+                    button(text(label).size(12))
+                        .padding([5, 10])
+                        .on_press(LauncherMsg::SelectThemeMode(m_id.to_string()))
+                        .style(move |_, status| tm.button_tab_style(is_act, status)),
                 )
                 .id(Id::from(format!("launcher-theme-mode-{m_id}")))
             };
+            let t_close = tokens.clone();
+            let t_name = tokens.clone();
             let t_s1 = tokens.clone();
             let t_s2 = tokens.clone();
             let t_s3 = tokens.clone();
             let t_save = tokens.clone();
             let t_panel = tokens.clone();
-            let settings_panel = container(
+            let modal = container(
                 column![
-                    text("AutoUI Studio Theme & Settings").size(14),
                     row![
-                        text("Theme:").size(11).color(tokens.muted_foreground),
+                        text("Settings").size(16),
+                        container(text("")).width(Length::Fill),
+                        container(
+                            button(text("Close").size(12))
+                                .padding([5, 10])
+                                .on_press(LauncherMsg::CloseModals)
+                                .style(move |_, status| t_close.button_secondary_style(status)),
+                        )
+                        .id(Id::from("launcher-settings-close")),
+                    ]
+                    .align_y(Alignment::Center),
+                    text("Appearance").size(13).color(tokens.muted_foreground),
+                    row![
+                        text("Theme")
+                            .size(12)
+                            .color(tokens.muted_foreground)
+                            .width(96),
                         fam_btn("stella", "Stella"),
                         fam_btn("Auto", "Auto"),
                         fam_btn("Solarized", "Solarized"),
                         fam_btn("scaffold", "Scaffold"),
                         fam_btn("zinc", "Zinc"),
                     ]
-                    .spacing(5)
+                    .spacing(6)
                     .align_y(Alignment::Center),
                     row![
-                        text("Mode:").size(11).color(tokens.muted_foreground),
+                        text("Mode")
+                            .size(12)
+                            .color(tokens.muted_foreground)
+                            .width(96),
                         mode_btn("dark", "Dark"),
                         mode_btn("light", "Light"),
                         mode_btn("system", "System"),
                     ]
-                    .spacing(5)
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    text("Project & Model Provider")
+                        .size(13)
+                        .color(tokens.muted_foreground),
+                    row![
+                        text("Folder Name")
+                            .size(12)
+                            .color(tokens.muted_foreground)
+                            .width(96),
+                        container(
+                            text_input("Auto-generated from prompt if empty", &self.project_name)
+                                .on_input(LauncherMsg::ProjectNameChanged)
+                                .style(move |_, status| t_name.text_input_style(status))
+                                .padding(6),
+                        )
+                        .id(Id::from("launcher-project-name"))
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
                     .align_y(Alignment::Center),
                     row![
                         text("Base URL")
@@ -411,7 +412,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                             text_input("https://...", &self.base_url)
                                 .on_input(LauncherMsg::BaseUrlChanged)
                                 .style(move |_, status| t_s1.text_input_style(status))
-                                .padding(4),
+                                .padding(6),
                         )
                         .id(Id::from("settings-base-url"))
                         .width(Length::Fill),
@@ -427,7 +428,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                             text_input("model id", &self.model)
                                 .on_input(LauncherMsg::ModelChanged)
                                 .style(move |_, status| t_s2.text_input_style(status))
-                                .padding(4),
+                                .padding(6),
                         )
                         .id(Id::from("settings-model"))
                         .width(Length::Fill),
@@ -443,7 +444,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                             text_input("AUTOFORGE_API_KEY", &self.api_key_env)
                                 .on_input(LauncherMsg::ApiKeyEnvChanged)
                                 .style(move |_, status| t_s3.text_input_style(status))
-                                .padding(4),
+                                .padding(6),
                         )
                         .id(Id::from("settings-api-key-env"))
                         .width(Length::Fill),
@@ -453,6 +454,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                     row![
                         container(
                             button(text("Save Settings").size(12))
+                                .padding([7, 14])
                                 .on_press(LauncherMsg::SaveSettings)
                                 .style(move |_, status| t_save.button_primary_style(status)),
                         )
@@ -464,99 +466,196 @@ impl SurfaceUi for LauncherSurfaceUi {
                     .spacing(10)
                     .align_y(Alignment::Center),
                 ]
-                .spacing(5),
+                .spacing(10),
             )
-            .padding(10)
-            .style(move |_| t_panel.surface_card());
-            left_col = left_col.push(settings_panel);
-        }
+            .id(Id::from("launcher-settings-modal"))
+            .padding(20)
+            .width(Length::Fixed(620.0))
+            .style(move |_| t_panel.surface_popover());
 
-        let t_open_in = tokens.clone();
-        let t_browse = tokens.clone();
-        let t_open = tokens.clone();
-        let mut recents_col = column![
-            text("Open Existing Project").size(15),
-            row![
+            container(modal)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center)
+                .into()
+        } else {
+            let t_kind = tokens.clone();
+            let kind_btn = |kind: PrototypeKind, label: &'static str, id_name: &'static str| {
+                let active = self.selected_kind == kind;
+                let tk = t_kind.clone();
                 container(
-                    text_input(
-                        "Path to existing project folder...",
-                        &self.open_project_path
-                    )
-                    .on_input(LauncherMsg::OpenPathChanged)
-                    .style(move |_, status| t_open_in.text_input_style(status))
-                    .padding(6),
+                    button(text(label).size(14))
+                        .padding([9, 20])
+                        .on_press(LauncherMsg::SelectKind(kind))
+                        .style(move |_, status| tk.button_tab_style(active, status)),
                 )
-                .id(Id::from("launcher-open-path"))
+                .id(Id::from(id_name))
+            };
+
+            let kind_row = row![
+                kind_btn(PrototypeKind::App, "App", "kind-app"),
+                kind_btn(PrototypeKind::Game2D, "2D Game", "kind-game2d"),
+                kind_btn(PrototypeKind::Game3D, "3D Game", "kind-game3d"),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+
+            let t_prompt = tokens.clone();
+            let t_create = tokens.clone();
+            let mut prompt_row = row![
+                container(
+                    text_input("Describe what you want to build...", &self.prompt_draft)
+                        .on_input(LauncherMsg::PromptChanged)
+                        .on_submit(LauncherMsg::CreatePrototype)
+                        .style(move |_, status| t_prompt.text_input_style(status))
+                        .padding(10)
+                        .size(14),
+                )
+                .id(Id::from("launcher-prompt"))
                 .width(Length::Fill),
                 container(
-                    button(text("Browse...").size(12))
-                        .on_press(LauncherMsg::BrowseOpenPath)
-                        .style(move |_, status| t_browse.button_secondary_style(status)),
+                    button(text("Create").size(14))
+                        .padding([10, 22])
+                        .on_press(LauncherMsg::CreatePrototype)
+                        .style(move |_, status| t_create.button_primary_style(status)),
                 )
-                .id(Id::from("launcher-browse-btn")),
-                container(
-                    button(text("Open Project").size(12))
-                        .on_press(LauncherMsg::OpenProjectPath)
-                        .style(move |_, status| t_open.button_primary_style(status)),
-                )
-                .id(Id::from("launcher-open-btn")),
+                .id(Id::from("launcher-create")),
             ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            text("Recent Projects").size(16),
-        ]
-        .spacing(8);
-        if self.recent_entries.is_empty() {
-            recents_col = recents_col.push(
-                text("No recent projects yet.")
-                    .size(13)
-                    .color(tokens.muted_foreground),
-            );
-        } else {
-            for (idx, entry) in self.recent_entries.iter().take(6).enumerate() {
-                let label = format!(
-                    "{} [{}] r{} — {}",
-                    entry.title,
-                    entry.kind.as_str(),
-                    entry.revision_seq,
-                    entry.root.display()
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+            if self.trial_in_flight {
+                let t_cancel = tokens.clone();
+                prompt_row = prompt_row.push(
+                    container(
+                        button(text("Cancel").size(13))
+                            .padding([10, 14])
+                            .on_press(LauncherMsg::CancelTrial)
+                            .style(move |_, status| t_cancel.button_destructive_style(status)),
+                    )
+                    .id(Id::from("launcher-trial-cancel")),
                 );
-                let t_rec = tokens.clone();
-                let btn = container(
-                    button(text(label).size(12))
-                        .on_press(LauncherMsg::OpenRecent(idx))
-                        .style(move |_, status| t_rec.button_secondary_style(status)),
-                )
-                .id(Id::from(format!("recent-{idx}")))
-                .width(Length::Fill);
-                recents_col = recents_col.push(btn);
             }
-        }
 
-        let t_rec_box = tokens.clone();
-        let recents_box = container(recents_col)
-            .id(Id::from("launcher-recents"))
-            .padding(12)
-            .width(Length::FillPortion(2))
-            .style(move |_| t_rec_box.surface_card());
+            let t_card = tokens.clone();
+            let prompt_card = container(prompt_row)
+                .padding(10)
+                .width(Length::Fill)
+                .style(move |_| t_card.surface_card());
 
-        let t_status = tokens.clone();
-        let status_bar = container(text(&self.status_message).size(13))
-            .padding(8)
-            .width(Length::Fill)
-            .style(move |_| t_status.surface_toolbar());
+            let mut hero = column![
+                text("What would you like to build?")
+                    .size(28)
+                    .color(tokens.foreground),
+                kind_row,
+                prompt_card,
+            ]
+            .spacing(18)
+            .width(Length::Fixed(640.0))
+            .align_x(iced::alignment::Horizontal::Center);
+
+            if self.trial_in_flight && !self.trial_stage.is_empty() {
+                hero = hero.push(
+                    text(format!("Staging: {}", self.trial_stage))
+                        .size(12)
+                        .color(tokens.info),
+                );
+            }
+
+            if let Some(trial) = &self.trial {
+                let t_tri1 = tokens.clone();
+                let t_tri2 = tokens.clone();
+                let t_tri3 = tokens.clone();
+                let t_tri_card = tokens.clone();
+                let trial_card = container(
+                    column![
+                        text(format!(
+                            "Preview Ready: {} [{}]",
+                            trial.title,
+                            trial.kind.as_str()
+                        ))
+                        .size(14),
+                        text(format!(
+                            "Interactions ({}): {}",
+                            trial.interactions, trial.observation_summary
+                        ))
+                        .size(12)
+                        .color(tokens.muted_foreground),
+                        row![
+                            container(
+                                button(text("Try Interaction").size(12))
+                                    .padding([6, 12])
+                                    .on_press(LauncherMsg::TrialInteract)
+                                    .style(move |_, status| t_tri1.button_secondary_style(status))
+                            )
+                            .id(Id::from("launcher-trial-interact")),
+                            container(
+                                button(text("Open in Studio").size(12))
+                                    .padding([6, 14])
+                                    .on_press(LauncherMsg::TrialAccept)
+                                    .style(move |_, status| t_tri2.button_primary_style(status))
+                            )
+                            .id(Id::from("launcher-trial-accept")),
+                            container(
+                                button(text("Discard").size(12))
+                                    .padding([6, 12])
+                                    .on_press(LauncherMsg::TrialDiscard)
+                                    .style(move |_, status| t_tri3.button_destructive_style(status))
+                            )
+                            .id(Id::from("launcher-trial-discard")),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .id(Id::from("launcher-trial-card"))
+                .padding(14)
+                .width(Length::Fill)
+                .style(move |_| t_tri_card.surface_muted_banner(t_tri_card.success));
+                hero = hero.push(trial_card);
+            } else if !self.recent_entries.is_empty() {
+                let mut chips = row![text("Recent:").size(12).color(tokens.muted_foreground)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                for (idx, entry) in self.recent_entries.iter().take(3).enumerate() {
+                    let t_chip = tokens.clone();
+                    chips = chips.push(
+                        container(
+                            button(text(&entry.title).size(12))
+                                .padding([5, 10])
+                                .on_press(LauncherMsg::OpenRecent(idx))
+                                .style(move |_, status| t_chip.button_secondary_style(status)),
+                        )
+                        .id(Id::from(format!("recent-{idx}"))),
+                    );
+                }
+                hero = hero.push(chips);
+            }
+
+            if !self.status_message.is_empty() {
+                let is_err = self.status_message.to_ascii_lowercase().contains("failed");
+                hero = hero.push(text(&self.status_message).size(12).color(if is_err {
+                    tokens.error
+                } else {
+                    tokens.muted_foreground
+                }));
+            }
+
+            container(hero)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center)
+                .into()
+        };
 
         let t_root = tokens.clone();
         let root: SurfaceElement<'_, Self::Message> = container(
-            column![
-                header,
-                row![left_col, recents_box].spacing(20).height(Length::Fill),
-                status_bar,
-            ]
-            .spacing(16)
-            .height(Length::Fill),
+            column![header, body]
+                .width(Length::Fill)
+                .height(Length::Fill),
         )
-        .padding(24)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| iced::widget::container::Style {
@@ -582,7 +681,22 @@ impl SurfaceUi for LauncherSurfaceUi {
                     self.open_project_path.trim(),
                 )));
             }
-            LauncherMsg::ToggleSettings => self.show_settings = !self.show_settings,
+            LauncherMsg::ToggleProjects => {
+                self.show_projects = !self.show_projects;
+                if self.show_projects {
+                    self.show_settings = false;
+                }
+            }
+            LauncherMsg::ToggleSettings => {
+                self.show_settings = !self.show_settings;
+                if self.show_settings {
+                    self.show_projects = false;
+                }
+            }
+            LauncherMsg::CloseModals => {
+                self.show_projects = false;
+                self.show_settings = false;
+            }
             LauncherMsg::BaseUrlChanged(v) => self.base_url = v,
             LauncherMsg::ModelChanged(v) => self.model = v,
             LauncherMsg::ApiKeyEnvChanged(v) => self.api_key_env = v,
@@ -595,6 +709,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                 self.pending_cmd = Some(LauncherCommand::ThemeChanged);
             }
             LauncherMsg::SaveSettings => {
+                self.show_settings = false;
                 self.pending_cmd = Some(LauncherCommand::SaveSettings);
             }
             LauncherMsg::CreatePrototype => {
