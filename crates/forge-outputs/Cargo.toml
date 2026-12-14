@@ -47,3 +47,7 @@ path = "tests/plan019_windowed_player.rs"
 [[test]]
 name = "plan022_player_rich"
 path = "tests/plan022_player_rich.rs"
+
+[[test]]
+name = "plan025_gltf_player"
+path = "tests/plan025_gltf_player.rs"

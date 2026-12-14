@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 pub enum AssetKind {
     Png,
     MeshJson,
+    Glb,
     Ogg,
     Wav,
 }
@@ -67,6 +68,10 @@ impl AssetWorkbench {
                         "mesh JSON must contain a `vertices` or `meshes` array".into(),
                     ));
                 }
+            }
+            AssetKind::Glb => {
+                forge_runtime::gltf_asset::validate_glb_or_gltf_bytes(bytes)
+                    .map_err(ForgeAppError::AssetWorkbench)?;
             }
             AssetKind::Ogg => {
                 if bytes.len() < 16 || !bytes.starts_with(b"OggS") {

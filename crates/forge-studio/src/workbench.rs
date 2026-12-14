@@ -16,6 +16,7 @@ use forge_runtime::live::{AssetCompletionOutcome, AssetGenerationManager, LiveAc
 use forge_runtime::{LanguagePort, ProjectProfileKind, VerifiedKind, VerifiedWidgetElement};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum WorkbenchTab {
@@ -899,4 +900,178 @@ impl WorkbenchUiState {
             }
         }
     }
+
+    pub fn insert_glb_asset(
+        &mut self,
+        session: &mut ForgeAppSession,
+        idx: usize,
+    ) -> Option<String> {
+        self.asset_error = None;
+        if session.dispatcher.mode == InteractionMode::Play {
+            self.asset_error = Some("Cannot insert 3D asset during Play mode.".into());
+            return None;
+        }
+        if session.live.profile != ProjectProfileKind::View3d {
+            self.asset_error = Some("Insert 3D is only available in `view-3d` projects.".into());
+            return None;
+        }
+        let Some(asset_rel) = self.assets.get(idx).map(|a| a.rel_path.clone()) else {
+            self.asset_error = Some("Selected GLB asset index out of range.".into());
+            return None;
+        };
+        let lower = asset_rel.to_ascii_lowercase();
+        if !lower.ends_with(".glb") && !lower.ends_with(".gltf") {
+            self.asset_error = Some(format!(
+                "Asset `{asset_rel}` is not a `.glb`/`.gltf` model."
+            ));
+            return None;
+        }
+        let target_rel = if session.project.source_files.contains_key("src/main.at") {
+            "src/main.at".to_string()
+        } else {
+            match session
+                .project
+                .source_files
+                .keys()
+                .find(|k| !k.starts_with(".forge/") && k.ends_with(".at") && *k != "pac.at")
+                .cloned()
+            {
+                Some(r) => r,
+                None => {
+                    self.asset_error = Some("No editable `.at` source file found.".into());
+                    return None;
+                }
+            }
+        };
+        let orig_src = session.project.source_files.get(&target_rel).cloned()?;
+        let Some(insert_pos) = find_view3d_closing_brace(&orig_src) else {
+            self.asset_error = Some(format!(
+                "Cannot locate `view-3d {{ ... }}` block inside `{target_rel}`."
+            ));
+            return None;
+        };
+
+        let existing =
+            forge_runtime::gltf_asset::declared_primitive3d_names(&session.project.source_files);
+        let raw_stem = Path::new(&asset_rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("glb_model");
+        let mut base_ident: String = raw_stem
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if base_ident.is_empty()
+            || base_ident
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        {
+            base_ident = format!("m_{base_ident}");
+        }
+        let mut inst_name = base_ident.clone();
+        let mut suffix = 2usize;
+        while existing.iter().any(|n| n == &inst_name) {
+            inst_name = format!("{base_ident}_{suffix}");
+            suffix += 1;
+        }
+
+        let snippet = format!(
+            "\n        // @glb {inst_name} {asset_rel}\n        primitive3d {inst_name} {{\n            kind: \"box\"\n            width: 1.0\n            height: 1.0\n            depth: 1.0\n            position: (0.0, 1.0, 0.0)\n            scale: (1.0, 1.0, 1.0)\n            color: (1.0, 1.0, 1.0)\n        }}\n"
+        );
+        let mut new_src = String::with_capacity(orig_src.len() + snippet.len());
+        new_src.push_str(&orig_src[..insert_pos]);
+        if !new_src.ends_with('\n') {
+            new_src.push('\n');
+        }
+        new_src.push_str(&snippet);
+        new_src.push_str(&orig_src[insert_pos..]);
+
+        let mut candidate_files = session.project.source_files.clone();
+        candidate_files.insert(target_rel.clone(), new_src.clone());
+        if let Err(err) = SourceIndex::build(
+            &session.project.revision.project_id,
+            session.project.revision.seq + 1,
+            &candidate_files,
+        ) {
+            self.asset_error = Some(format!("Insert 3D parse validation failed: {err}"));
+            return None;
+        }
+        if let Err(diags) = LanguagePort::verify_project(&candidate_files) {
+            if !diags.is_empty() {
+                self.asset_error = Some(format!(
+                    "Insert 3D verification failed: {}",
+                    diags[0].message
+                ));
+                return None;
+            }
+        }
+
+        let cs = Changeset {
+            base_revision: session.project.revision.clone(),
+            edits: vec![FileEdit {
+                rel_path: target_rel.clone(),
+                kind: FileEditKind::Modify,
+                new_bytes: new_src.into_bytes(),
+                expected_base_sha: Some(sha256_bytes_hex(orig_src.as_bytes())),
+            }],
+            assets: Vec::new(),
+            description: format!("Insert 3D GLB `{inst_name}` from `{asset_rel}`"),
+            commit_token: format!("wb-insert-3d-r{}-{inst_name}", session.project.revision.seq),
+        };
+        match session.project.apply_changeset(&cs, None) {
+            Ok(rev) => {
+                let _ = session.restart_live_session_public();
+                self.editor_dirty = false;
+                self.asset_status =
+                    format!("Inserted `{inst_name}` from `{asset_rel}` (r{})", rev.seq);
+                self.sync_from_project(&session.project);
+                Some(inst_name)
+            }
+            Err(e) => {
+                self.asset_error = Some(e.to_string());
+                None
+            }
+        }
+    }
+}
+
+fn find_view3d_closing_brace(src: &str) -> Option<usize> {
+    let idx = src.find("view-3d")?;
+    let brace_rel = src[idx..].find('{')?;
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, ch) in src[idx + brace_rel..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_string {
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx + brace_rel + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

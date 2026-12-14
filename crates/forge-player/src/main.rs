@@ -8,6 +8,7 @@
 //! - `--verify` (and legacy `--smoke`): fast console verification exit + optional `--report`
 //! - `--smoke-frames <N> --smoke-out <png>`: real offscreen GPU frame render & PNG capture
 
+mod glb_loader;
 mod runtime_ui;
 
 use ace_av::age_gfx::{AgeGfxCall, AgeGfxFault, AgeGfxHost, AgeGfxReturn};
@@ -1003,9 +1004,47 @@ fn scene3d_source_pairs(sources: &BTreeMap<String, String>) -> (Vec<(String, Str
 pub(crate) struct Scene3dBackend {
     pub runtime: SurfaceRuntime,
     pub session: LightingEnvSession,
+    pub(crate) glb_overrides: Vec<glb_loader::GlbOverrideGroup>,
 }
 
 impl Scene3dBackend {
+    pub(crate) fn apply_glb_overrides(&mut self) -> Result<(), PlayerError> {
+        if self.glb_overrides.is_empty() {
+            return Ok(());
+        }
+        let mut frame = self.session.current_frame().clone();
+        frame.batches = glb_loader::replace_glb_batches(&frame.batches, &self.glb_overrides)
+            .map_err(PlayerError::Runtime)?;
+        let surf_id = self.session.surface();
+        let overrides = &self.glb_overrides;
+        self.runtime
+            .with_scene3d_mut(surf_id, |scene3d, gpu| {
+                for group in overrides {
+                    for (idx, sub) in group.submeshes.iter().enumerate() {
+                        if !sub.maps.is_empty() {
+                            scene3d
+                                .store
+                                .get_or_upload_scene_with_uv(gpu, &group.model, idx)
+                                .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                        } else {
+                            scene3d
+                                .store
+                                .get_or_upload_scene(gpu, &group.model, idx)
+                                .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                        }
+                    }
+                }
+                scene3d
+                    .mesh
+                    .set_lighting_env_frame(gpu, Some(frame))
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))
+            })
+            .ok_or_else(|| {
+                PlayerError::Runtime("Scene3d surface missing content for GLB override".into())
+            })??;
+        Ok(())
+    }
+
     fn open(
         bundle_dir: &Path,
         backend: OutputBackend,
@@ -1020,6 +1059,9 @@ impl Scene3dBackend {
                 "cold Scene3d bundle is missing module descriptors".into(),
             ));
         }
+
+        let glb_overrides = glb_loader::load_bundle_glb_overrides(&sources, bundle_dir)
+            .map_err(PlayerError::Runtime)?;
 
         let pixels = [width.max(160) as f32, height.max(120) as f32];
         let eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
@@ -1049,7 +1091,38 @@ impl Scene3dBackend {
         let session = prepared
             .mount(&mut runtime, pixels, eye, vp)
             .map_err(PlayerError::Runtime)?;
-        Ok(Self { runtime, session })
+
+        if !glb_overrides.is_empty() {
+            let surf_id = session.surface();
+            runtime
+                .with_scene3d_mut(surf_id, |scene3d, gpu_dev| {
+                    for group in &glb_overrides {
+                        for (idx, sub) in group.submeshes.iter().enumerate() {
+                            if !sub.maps.is_empty() {
+                                scene3d
+                                    .store
+                                    .get_or_upload_scene_with_uv(gpu_dev, &group.model, idx)
+                                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                            } else {
+                                scene3d
+                                    .store
+                                    .get_or_upload_scene(gpu_dev, &group.model, idx)
+                                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                            }
+                        }
+                    }
+                    Ok::<(), PlayerError>(())
+                })
+                .transpose()?;
+        }
+
+        let mut backend_obj = Self {
+            runtime,
+            session,
+            glb_overrides,
+        };
+        backend_obj.apply_glb_overrides()?;
+        Ok(backend_obj)
     }
 }
 
@@ -1153,8 +1226,10 @@ fn run_verify_bundle(
                     .session
                     .advance(&mut scene.runtime, 0.016)
                     .map_err(PlayerError::Runtime)?;
+                scene.apply_glb_overrides()?;
                 dispatched.push(msg.clone());
             }
+            scene.apply_glb_overrides()?;
             scene
                 .runtime
                 .frame(None, &Default::default())

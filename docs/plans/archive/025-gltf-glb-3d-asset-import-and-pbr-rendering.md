@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-025
-status: drafting
+status: done
 feature_name: AutoForge glTF / GLB 3D Asset Import & PBR Rendering · glTF/GLB 3D模型导入、PBR纹理渲染与独立运行器支持
 author: [Codex]
 created_at: 2026-12-14
 updated_at: 2026-12-14
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-011, auto-forge/PLAN-018, auto-forge/PLAN-024]
 supersedes_spec_components: []
@@ -49,15 +49,16 @@ touched_goals: []
 
 ## 5. 验收标准与执行步骤
 
-- [ ] T-01 / work（前置）核 `gltf 1.4` 在 `--offline` 下无新 `Cargo.lock` 冲突且 `forge-player` 零禁用 crate，冻结至 `t01-freeze.md`。
-- [ ] T-02 / work（T-01）实现 `forge-runtime::gltf_asset` 与 `AssetKind::Glb` 校验导入。
-- [ ] T-03 / work（T-02）打通 `View3dGpuSession`、`Workbench -> Assets` `Insert 3D` 与 `forge-player` `.glb` 渲染。
-- [ ] T-04 / work（T-03）编写并跑通 `plan025_gltf_3d_assets` 与 `plan025_gltf_player`。
-- [ ] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 与回归测试。
-- [ ] T-06 / review（T-05）独立核查损坏 GLB 零落盘与授权 `assets/` 隔离。
-- [ ] T-07 / merge（T-06）沉淀 `gltf-3d-assets.md`、更新台账并 `--no-ff` 合入 `main`。
-- [ ] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
+- [x] T-01 / work（前置）核 `gltf 1.4` 在 `--offline` 下无新 `Cargo.lock` 冲突且 `forge-player` 零禁用 crate，冻结至 `t01-freeze.md`。
+- [x] T-02 / work（T-01）实现 `forge-runtime::gltf_asset` 与 `AssetKind::Glb` 校验导入。
+- [x] T-03 / work（T-02）打通 `View3dGpuSession`、`Workbench -> Assets` `Insert 3D` 与 `forge-player` `.glb` 渲染。
+- [x] T-04 / work（T-03）编写并跑通 `plan025_gltf_3d_assets` 与 `plan025_gltf_player`。
+- [x] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 与回归测试。
+- [x] T-06 / review（T-05）独立核查损坏 GLB 零落盘与授权 `assets/` 隔离。
+- [x] T-07 / merge（T-06）沉淀 `gltf-3d-assets.md`、更新台账并 `--no-ff` 合入 `main`。
+- [x] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
 
 ## 6. 复审记录
 
 2026-12-14 · stage: new · PLAN-025 r1 · outcome: pass（规划静态检查）。
+2026-12-14 · stage: done · PLAN-025 r1 · outcome: pass（`fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 零禁用依赖、`plan025_gltf_3d_assets` `2/2`、`plan025_gltf_player` `1/1`、`forge-runtime`/`forge-app`/`forge-outputs`/`forge-studio` 全量回归通过；沉淀 `docs/specs/gltf-3d-assets.md`）。

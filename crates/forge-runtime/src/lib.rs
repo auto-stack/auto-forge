@@ -2,6 +2,7 @@
 //! PreviewSession, deterministic AV-driven observation/frame oracle, and
 //! viewport-aware Selection & hit-testing.
 
+pub mod gltf_asset;
 pub mod language;
 pub mod live;
 pub mod preview;

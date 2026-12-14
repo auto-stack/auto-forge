@@ -13,6 +13,7 @@ forge-outputs = { path = "../forge-outputs" }
 ace-av = { path = "../../../auto-lang/crates/av" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
 glam = "0.34"
+gltf = "1.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

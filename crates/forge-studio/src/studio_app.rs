@@ -490,6 +490,7 @@ pub enum StudioOverlayMsg {
     ImportAsset,
     UndoLastAsset,
     AuditionAsset(usize),
+    InsertGlbAsset(usize),
     ToggleExportModal,
     CloseExportModal,
     ExportNameChanged(String),
@@ -534,6 +535,7 @@ pub struct StudioOverlayUi {
     pub source_editor: SourceEditorContent,
     pub export_modal: ExportModalState,
     pub export_status: String,
+    pub is_view3d: bool,
     pub needs_reset_confirm: bool,
     pub return_home_requested: bool,
     pub pending_msg: Option<StudioOverlayMsg>,
@@ -551,6 +553,7 @@ impl Default for StudioOverlayUi {
             source_editor: SourceEditorContent::default(),
             export_modal: ExportModalState::default(),
             export_status: String::new(),
+            is_view3d: false,
             needs_reset_confirm: false,
             return_home_requested: false,
             pending_msg: None,
@@ -575,6 +578,7 @@ impl StudioOverlayUi {
 
     pub fn sync_from_session(&mut self, session: &ForgeAppSession) {
         self.mode = session.dispatcher.mode;
+        self.is_view3d = session.live.profile == ProjectProfileKind::View3d;
         self.selected_summary = session
             .selection
             .as_ref()
@@ -1397,6 +1401,16 @@ impl SurfaceUi for StudioOverlayUi {
                                 )
                                 .id(Id::from(format!("asset-play-{idx}"))),
                             )
+                        } else if self.is_view3d
+                            && (lower.ends_with(".glb") || lower.ends_with(".gltf"))
+                        {
+                            label_row.push(
+                                container(
+                                    button(text("Insert 3D").size(10))
+                                        .on_press(StudioOverlayMsg::InsertGlbAsset(idx)),
+                                )
+                                .id(Id::from(format!("asset-insert-3d-{idx}"))),
+                            )
                         } else {
                             label_row
                         };
@@ -1436,6 +1450,10 @@ impl SurfaceUi for StudioOverlayUi {
                                         StudioOverlayMsg::AssetKindChanged(AssetKind::MeshJson)
                                     ),)
                                     .id(Id::from("asset-kind-mesh")),
+                                    container(button(text("GLB").size(11)).on_press(
+                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Glb)
+                                    ),)
+                                    .id(Id::from("asset-kind-glb")),
                                     container(button(text("OGG").size(11)).on_press(
                                         StudioOverlayMsg::AssetKindChanged(AssetKind::Ogg)
                                     ),)
@@ -2452,9 +2470,25 @@ impl StudioRuntime {
             StudioOverlayMsg::BrowseAssetFile => {
                 if let Some(path) = self.file_dialog.pick_open_file(
                     "Select Asset File",
-                    &[("Assets", "*.png;*.json;*.ogg;*.wav"), ("All Files", "*.*")],
+                    &[
+                        ("Assets", "*.png;*.json;*.glb;*.gltf;*.ogg;*.wav"),
+                        ("All Files", "*.*"),
+                    ],
                 ) {
-                    self.workbench.asset_source_path = path.to_string_lossy().into_owned();
+                    let s = path.to_string_lossy().into_owned();
+                    let lower = s.to_ascii_lowercase();
+                    if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+                        self.workbench.asset_kind = AssetKind::Glb;
+                    } else if lower.ends_with(".ogg") {
+                        self.workbench.asset_kind = AssetKind::Ogg;
+                    } else if lower.ends_with(".wav") {
+                        self.workbench.asset_kind = AssetKind::Wav;
+                    } else if lower.ends_with(".json") {
+                        self.workbench.asset_kind = AssetKind::MeshJson;
+                    } else if lower.ends_with(".png") {
+                        self.workbench.asset_kind = AssetKind::Png;
+                    }
+                    self.workbench.asset_source_path = s;
                 }
             }
             StudioOverlayMsg::AssetKindChanged(kind) => {
@@ -2480,6 +2514,21 @@ impl StudioRuntime {
                         self.workbench.asset_error = Some(err.clone());
                         self.workbench.asset_status = format!("Audio playback failed: {err}");
                     }
+                }
+            }
+            StudioOverlayMsg::InsertGlbAsset(idx) => {
+                if let Some(inst_name) = self.workbench.insert_glb_asset(&mut self.session, idx) {
+                    self.workbench
+                        .sync_runtime_panels(&mut self.session, self.memory_store.as_ref());
+                    if let Some(h_idx) = self
+                        .workbench
+                        .hierarchy_nodes
+                        .iter()
+                        .position(|n| n.instance_name == inst_name)
+                    {
+                        self.select_hierarchy_node(h_idx);
+                    }
+                    self.authoring.force_refresh_inspector_drafts(&self.session);
                 }
             }
             StudioOverlayMsg::ToggleExportModal => {
@@ -3939,6 +3988,12 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         return Some(StudioOverlayMsg::AuditionAsset(idx));
     }
     if let Some(idx) = id
+        .strip_prefix("asset-insert-3d-")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(StudioOverlayMsg::InsertGlbAsset(idx));
+    }
+    if let Some(idx) = id
         .strip_prefix("diag-item-")
         .and_then(|s| s.parse::<usize>().ok())
     {
@@ -3992,6 +4047,7 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "rename-apply-btn" => Some(StudioOverlayMsg::ApplyCrossFileRename),
         "asset-kind-png" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Png)),
         "asset-kind-mesh" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::MeshJson)),
+        "asset-kind-glb" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Glb)),
         "asset-kind-ogg" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Ogg)),
         "asset-kind-wav" => Some(StudioOverlayMsg::AssetKindChanged(AssetKind::Wav)),
         "asset-import-btn" => Some(StudioOverlayMsg::ImportAsset),

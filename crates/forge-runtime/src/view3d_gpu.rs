@@ -136,6 +136,7 @@ struct BasePrimitiveVisual {
     transparent: bool,
     blending: BlendMode,
     view_space: bool,
+    material_maps: MaterialMaps,
 }
 
 #[derive(Clone)]
@@ -147,8 +148,14 @@ struct FrozenView3dFrame {
     instances: Vec<FrozenView3dInstance>,
 }
 
+struct UploadedMeshSlot {
+    model: Arc<ModelData>,
+    mesh_index: usize,
+    force_uv: bool,
+}
+
 struct ProjectedGpuScene {
-    models: BTreeMap<(String, String), Arc<ModelData>>,
+    models: BTreeMap<(String, String), UploadedMeshSlot>,
     frame: LightingEnvFrame,
     camera: Camera3d,
     instances: Vec<FrozenView3dInstance>,
@@ -193,10 +200,32 @@ impl View3dGpuSession {
         height: u32,
         tracker: Option<&View3dGpuOwnerTracker>,
     ) -> Result<Self, View3dGpuError> {
+        let empty_assets = BTreeMap::new();
+        Self::open_project_with_assets(
+            files,
+            &empty_assets,
+            source_index,
+            revision_seq,
+            width,
+            height,
+            tracker,
+        )
+    }
+
+    pub fn open_project_with_assets(
+        files: &BTreeMap<String, String>,
+        asset_files: &BTreeMap<String, Vec<u8>>,
+        source_index: Option<&SourceIndex>,
+        revision_seq: u64,
+        width: u32,
+        height: u32,
+        tracker: Option<&View3dGpuOwnerTracker>,
+    ) -> Result<Self, View3dGpuError> {
         let gpu = Arc::new(GpuDevice::new()?);
-        Self::open_project_with_gpu(
+        Self::open_project_with_gpu_and_assets(
             gpu,
             files,
+            asset_files,
             source_index,
             revision_seq,
             width,
@@ -214,13 +243,42 @@ impl View3dGpuSession {
         height: u32,
         tracker: Option<&View3dGpuOwnerTracker>,
     ) -> Result<Self, View3dGpuError> {
+        let empty_assets = BTreeMap::new();
+        Self::open_project_with_gpu_and_assets(
+            gpu,
+            files,
+            &empty_assets,
+            source_index,
+            revision_seq,
+            width,
+            height,
+            tracker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_project_with_gpu_and_assets(
+        gpu: Arc<GpuDevice>,
+        files: &BTreeMap<String, String>,
+        asset_files: &BTreeMap<String, Vec<u8>>,
+        source_index: Option<&SourceIndex>,
+        revision_seq: u64,
+        width: u32,
+        height: u32,
+        tracker: Option<&View3dGpuOwnerTracker>,
+    ) -> Result<Self, View3dGpuError> {
         let w = width.max(64);
         let h = height.max(64);
-        let projected = build_projected_scene(files, source_index, w as f32 / h as f32)?;
+        let projected =
+            build_projected_scene(files, asset_files, source_index, w as f32 / h as f32)?;
 
         let mut store = MeshStore::default();
-        for model in projected.models.values() {
-            store.get_or_upload_scene(&gpu, model, 0)?;
+        for slot in projected.models.values() {
+            if slot.force_uv {
+                store.get_or_upload_scene_with_uv(&gpu, &slot.model, slot.mesh_index)?;
+            } else {
+                store.get_or_upload_scene(&gpu, &slot.model, slot.mesh_index)?;
+            }
         }
         let gizmo_key = upload_gizmo_axis_mesh(&gpu, &mut store)?;
 
@@ -274,15 +332,30 @@ impl View3dGpuSession {
         source_index: Option<&SourceIndex>,
         revision_seq: u64,
     ) -> Result<(), View3dGpuError> {
+        let empty_assets = BTreeMap::new();
+        self.reload_project_with_assets(files, &empty_assets, source_index, revision_seq)
+    }
+
+    pub fn reload_project_with_assets(
+        &mut self,
+        files: &BTreeMap<String, String>,
+        asset_files: &BTreeMap<String, Vec<u8>>,
+        source_index: Option<&SourceIndex>,
+        revision_seq: u64,
+    ) -> Result<(), View3dGpuError> {
         if self.closed {
             return Err(View3dGpuError::Closed);
         }
         let aspect = self.target.width as f32 / self.target.height.max(1) as f32;
-        let projected = build_projected_scene(files, source_index, aspect)?;
+        let projected = build_projected_scene(files, asset_files, source_index, aspect)?;
 
         let mut next_store = MeshStore::default();
-        for model in projected.models.values() {
-            next_store.get_or_upload_scene(&self.gpu, model, 0)?;
+        for slot in projected.models.values() {
+            if slot.force_uv {
+                next_store.get_or_upload_scene_with_uv(&self.gpu, &slot.model, slot.mesh_index)?;
+            } else {
+                next_store.get_or_upload_scene(&self.gpu, &slot.model, slot.mesh_index)?;
+            }
         }
         self.gizmo_key = upload_gizmo_axis_mesh(&self.gpu, &mut next_store)?;
         self.preview_offsets.clear();
@@ -552,7 +625,7 @@ impl View3dGpuSession {
                 InstancedLitBatch::admit(prim.key.clone(), vec![item])
                     .map_err(|e| View3dGpuError::Scene(e.to_string()))
                     .map(|b| {
-                        b.with_material(prim.transparent, prim.blending, MaterialMaps::default())
+                        b.with_material(prim.transparent, prim.blending, prim.material_maps.clone())
                             .with_view_space(prim.view_space)
                     })
             })
@@ -839,6 +912,7 @@ fn format_diags(diags: &[SourceDiagnostic]) -> String {
 
 fn build_projected_scene(
     files: &BTreeMap<String, String>,
+    asset_files: &BTreeMap<String, Vec<u8>>,
     source_index: Option<&SourceIndex>,
     aspect: f32,
 ) -> Result<ProjectedGpuScene, View3dGpuError> {
@@ -853,12 +927,22 @@ fn build_projected_scene(
         return Err(View3dGpuError::NotView3d);
     };
 
-    project_observed_scene(&node_name, &observed, source_index, aspect)
+    let glb_bindings = crate::gltf_asset::parse_glb_bindings(files, asset_files);
+    project_observed_scene(
+        &node_name,
+        &observed,
+        &glb_bindings,
+        asset_files,
+        source_index,
+        aspect,
+    )
 }
 
 fn project_observed_scene(
     node_name: &str,
     observed: &ObservedLightingEnvScene,
+    glb_bindings: &BTreeMap<String, String>,
+    asset_files: &BTreeMap<String, Vec<u8>>,
     source_index: Option<&SourceIndex>,
     aspect: f32,
 ) -> Result<ProjectedGpuScene, View3dGpuError> {
@@ -888,24 +972,14 @@ fn project_observed_scene(
     };
     let vp = camera.view_proj();
 
-    let mut models: BTreeMap<(String, String), Arc<ModelData>> = BTreeMap::new();
+    let mut models: BTreeMap<(String, String), UploadedMeshSlot> = BTreeMap::new();
+    let mut loaded_glb_cache: BTreeMap<String, crate::gltf_asset::LoadedGlbModel> = BTreeMap::new();
     let mut batches: Vec<InstancedLitBatch> = Vec::new();
     let mut instances: Vec<FrozenView3dInstance> = Vec::new();
     let mut base_primitives: Vec<BasePrimitiveVisual> = Vec::new();
 
     if let Some(proc_scene) = &observed.procedural {
         for prim in &proc_scene.primitives {
-            let spec = spec_from_observed(&prim.spec).map_err(View3dGpuError::Scene)?;
-            let model = Arc::new(
-                generate_primitive(&spec).map_err(|e| View3dGpuError::Scene(e.to_string()))?,
-            );
-            let mesh_name = model.meshes[0].name.clone();
-            let mesh_data = model.meshes[0].clone();
-            let key = (model.source_sha256.clone(), mesh_name);
-            models
-                .entry(key.clone())
-                .or_insert_with(|| Arc::clone(&model));
-
             let rot = Quat::from_euler(
                 EulerRot::XYZ,
                 prim.rotation[0],
@@ -917,6 +991,108 @@ fn project_observed_scene(
                 rot,
                 Vec3::from_array(prim.position),
             );
+            let blending = BlendMode::parse(&prim.blending)
+                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+            let source_key =
+                source_index.and_then(|idx| find_instance_source_key(idx, node_name, &prim.name));
+
+            if let Some(glb_rel) = glb_bindings.get(&prim.name) {
+                let bytes = asset_files.get(glb_rel).ok_or_else(|| {
+                    View3dGpuError::Scene(format!(
+                        "missing GLB asset `{glb_rel}` bound to `{}`",
+                        prim.name
+                    ))
+                })?;
+                if !loaded_glb_cache.contains_key(glb_rel) {
+                    let loaded = crate::gltf_asset::load_gltf_or_glb_bytes(bytes)
+                        .map_err(View3dGpuError::Scene)?;
+                    loaded_glb_cache.insert(glb_rel.clone(), loaded);
+                }
+                let loaded = loaded_glb_cache.get(glb_rel).unwrap();
+                let model = Arc::new(loaded.model.clone());
+                for (mesh_index, mesh_data) in model.meshes.iter().enumerate() {
+                    let maps = loaded
+                        .materials
+                        .get(mesh_index)
+                        .cloned()
+                        .unwrap_or_default();
+                    let force_uv = !maps.is_empty();
+                    let key_name = if force_uv {
+                        format!("{}#uv", mesh_data.name)
+                    } else {
+                        mesh_data.name.clone()
+                    };
+                    let key = (model.source_sha256.clone(), key_name);
+                    models.entry(key.clone()).or_insert(UploadedMeshSlot {
+                        model: Arc::clone(&model),
+                        mesh_index,
+                        force_uv,
+                    });
+
+                    let base = mesh_data.material.base_color;
+                    let color = [base[0], base[1], base[2], base[3] * prim.opacity];
+                    let metallic = mesh_data.material.metallic;
+                    let roughness = mesh_data.material.roughness.clamp(0.05, 1.0);
+                    let emissive = mesh_data
+                        .visual
+                        .as_ref()
+                        .map(|v| v.emissive_factor)
+                        .unwrap_or(prim.emissive);
+                    let normal_scale = mesh_data
+                        .visual
+                        .as_ref()
+                        .map(|v| v.normal_scale)
+                        .unwrap_or(prim.normal_scale);
+
+                    let item =
+                        InstancedLitItem::admit(matrix, color, metallic, roughness, emissive)
+                            .and_then(|it| it.with_normal_scale(normal_scale))
+                            .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+                    batches.push(
+                        InstancedLitBatch::admit(key.clone(), vec![item])
+                            .map_err(|e| View3dGpuError::Scene(e.to_string()))?
+                            .with_material(prim.transparent, blending, maps.clone())
+                            .with_view_space(prim.view_space),
+                    );
+                    base_primitives.push(BasePrimitiveVisual {
+                        instance_name: prim.name.clone(),
+                        key,
+                        matrix,
+                        color,
+                        metallic,
+                        roughness,
+                        emissive,
+                        normal_scale,
+                        transparent: prim.transparent,
+                        blending,
+                        view_space: prim.view_space,
+                        material_maps: maps,
+                    });
+                    instances.push(FrozenView3dInstance {
+                        instance_name: prim.name.clone(),
+                        mesh: mesh_data.clone(),
+                        transform: matrix,
+                        world_center: Vec3::from_array(prim.position),
+                        pickable: !prim.view_space,
+                        source_key: source_key.clone(),
+                    });
+                }
+                continue;
+            }
+
+            let spec = spec_from_observed(&prim.spec).map_err(View3dGpuError::Scene)?;
+            let model = Arc::new(
+                generate_primitive(&spec).map_err(|e| View3dGpuError::Scene(e.to_string()))?,
+            );
+            let mesh_name = model.meshes[0].name.clone();
+            let mesh_data = model.meshes[0].clone();
+            let key = (model.source_sha256.clone(), mesh_name);
+            models.entry(key.clone()).or_insert(UploadedMeshSlot {
+                model: Arc::clone(&model),
+                mesh_index: 0,
+                force_uv: false,
+            });
+
             let color = [prim.color[0], prim.color[1], prim.color[2], prim.opacity];
             let item = InstancedLitItem::admit(
                 matrix,
@@ -927,8 +1103,6 @@ fn project_observed_scene(
             )
             .and_then(|it| it.with_normal_scale(prim.normal_scale))
             .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
-            let blending = BlendMode::parse(&prim.blending)
-                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
             batches.push(
                 InstancedLitBatch::admit(key.clone(), vec![item])
                     .map_err(|e| View3dGpuError::Scene(e.to_string()))?
@@ -947,10 +1121,9 @@ fn project_observed_scene(
                 transparent: prim.transparent,
                 blending,
                 view_space: prim.view_space,
+                material_maps: MaterialMaps::default(),
             });
 
-            let source_key =
-                source_index.and_then(|idx| find_instance_source_key(idx, node_name, &prim.name));
             instances.push(FrozenView3dInstance {
                 instance_name: prim.name.clone(),
                 mesh: mesh_data,
