@@ -402,7 +402,12 @@ impl SurfaceUi for ProductSurfaceUi {
         }
 
         let content: Element<'_, Self::Message, iced::Theme, iced_wgpu::Renderer> = container(body)
-            .padding(24)
+            .padding(iced::Padding {
+                top: 56.0,
+                right: 24.0,
+                bottom: 56.0,
+                left: 24.0,
+            })
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -432,6 +437,55 @@ impl SurfaceUi for ProductSurfaceUi {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+pub(crate) fn dark_input_style(
+    _theme: &iced::Theme,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    let focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
+    iced::widget::text_input::Style {
+        background: iced::Background::Color(if focused {
+            Color::from_rgb(0.09, 0.13, 0.21)
+        } else {
+            Color::from_rgb(0.07, 0.10, 0.16)
+        }),
+        border: Border {
+            color: if focused {
+                Color::from_rgb(0.42, 0.64, 0.96)
+            } else {
+                Color::from_rgb(0.28, 0.36, 0.50)
+            },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        icon: Color::from_rgb(0.75, 0.82, 0.94),
+        placeholder: Color::from_rgb(0.54, 0.62, 0.74),
+        value: Color::from_rgb(0.94, 0.97, 1.0),
+        selection: Color::from_rgba(0.32, 0.55, 0.92, 0.45),
+    }
+}
+
+pub(crate) fn dark_editor_style(
+    _theme: &iced::Theme,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::Style {
+    let focused = matches!(status, iced::widget::text_editor::Status::Focused { .. });
+    iced::widget::text_editor::Style {
+        background: iced::Background::Color(Color::from_rgb(0.06, 0.08, 0.13)),
+        border: Border {
+            color: if focused {
+                Color::from_rgb(0.42, 0.64, 0.96)
+            } else {
+                Color::from_rgb(0.26, 0.34, 0.48)
+            },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        placeholder: Color::from_rgb(0.54, 0.62, 0.74),
+        value: Color::from_rgb(0.90, 0.94, 0.99),
+        selection: Color::from_rgba(0.32, 0.55, 0.92, 0.45),
     }
 }
 
@@ -675,7 +729,7 @@ impl SurfaceUi for StudioOverlayUi {
         .width(Length::Fill)
         .style(|_| iced::widget::container::Style {
             background: Some(iced::Background::Color(Color::from_rgba(
-                0.08, 0.10, 0.15, 0.90,
+                0.08, 0.10, 0.16, 0.96,
             ))),
             text_color: Some(Color::WHITE),
             ..Default::default()
@@ -702,6 +756,7 @@ impl SurfaceUi for StudioOverlayUi {
                                     .on_input(move |v| {
                                         StudioOverlayMsg::InspectorDraftChanged(idx, v)
                                     })
+                                    .style(dark_input_style)
                                     .size(12),
                             )
                             .id(Id::from(format!("inspector-input-{idx}")))
@@ -806,7 +861,7 @@ impl SurfaceUi for StudioOverlayUi {
             .width(Length::Fixed(310.0))
             .style(|_| iced::widget::container::Style {
                 background: Some(iced::Background::Color(Color::from_rgba(
-                    0.09, 0.11, 0.17, 0.90,
+                    0.08, 0.10, 0.16, 0.96,
                 ))),
                 text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
                 border: Border {
@@ -885,6 +940,7 @@ impl SurfaceUi for StudioOverlayUi {
                 container(
                     text_input("Product Name", &self.export_modal.product_name)
                         .on_input(StudioOverlayMsg::ExportNameChanged)
+                        .style(dark_input_style)
                         .size(12),
                 )
                 .id(Id::from("export-name-input")),
@@ -920,6 +976,7 @@ impl SurfaceUi for StudioOverlayUi {
                     container(
                         text_input("Output Directory", &self.export_modal.output_dir)
                             .on_input(StudioOverlayMsg::ExportDirChanged)
+                            .style(dark_input_style)
                             .size(12),
                     )
                     .id(Id::from("export-dir-input"))
@@ -1032,6 +1089,7 @@ impl SurfaceUi for StudioOverlayUi {
                     &self.authoring.ai_prompt
                 )
                 .on_input(StudioOverlayMsg::AiPromptChanged)
+                .style(dark_input_style)
                 .size(13),
             )
             .id(Id::from("ai-prompt-input"))
@@ -1222,23 +1280,35 @@ impl SurfaceUi for StudioOverlayUi {
                             .size(12),
                         )
                         .push(
-                            row![
-                                container(scrollable(gutter_col).height(Length::Fixed(180.0)))
-                                    .id(Id::from("source-line-gutter"))
-                                    .padding([4, 2]),
-                                container(
-                                    text_editor(&self.source_editor.0)
-                                        .highlight_with::<AtSyntaxHighlighter>(
-                                            (),
-                                            at_highlight_format
-                                        )
-                                        .on_action(StudioOverlayMsg::SourceEditorAction)
-                                        .height(Length::Fixed(180.0)),
-                                )
-                                .id(Id::from("source-editor-input"))
-                                .width(Length::Fill),
-                            ]
-                            .spacing(4),
+                            container(
+                                row![
+                                    container(scrollable(gutter_col).height(Length::Fixed(180.0)))
+                                        .id(Id::from("source-line-gutter"))
+                                        .padding([4, 2]),
+                                    container(
+                                        text_editor(&self.source_editor.0)
+                                            .highlight_with::<AtSyntaxHighlighter>(
+                                                (),
+                                                at_highlight_format
+                                            )
+                                            .on_action(StudioOverlayMsg::SourceEditorAction)
+                                            .style(dark_editor_style)
+                                            .height(Length::Fixed(180.0)),
+                                    )
+                                    .id(Id::from("source-editor-input"))
+                                    .width(Length::Fill),
+                                ]
+                                .spacing(4),
+                            )
+                            .padding(2)
+                            .style(|_| {
+                                iced::widget::container::Style {
+                                    background: Some(iced::Background::Color(Color::from_rgb(
+                                        0.05, 0.07, 0.12,
+                                    ))),
+                                    ..Default::default()
+                                }
+                            }),
                         )
                         .push(
                             row![
@@ -1276,6 +1346,7 @@ impl SurfaceUi for StudioOverlayUi {
                             container(
                                 text_input("Module (e.g. target)", &self.workbench.rename_module)
                                     .on_input(StudioOverlayMsg::RenameModuleChanged)
+                                    .style(dark_input_style)
                                     .size(11),
                             )
                             .id(Id::from("rename-module-input")),
@@ -1284,6 +1355,7 @@ impl SurfaceUi for StudioOverlayUi {
                             container(
                                 text_input("Old symbol", &self.workbench.rename_old)
                                     .on_input(StudioOverlayMsg::RenameOldChanged)
+                                    .style(dark_input_style)
                                     .size(11),
                             )
                             .id(Id::from("rename-old-input")),
@@ -1292,6 +1364,7 @@ impl SurfaceUi for StudioOverlayUi {
                             container(
                                 text_input("New symbol", &self.workbench.rename_new)
                                     .on_input(StudioOverlayMsg::RenameNewChanged)
+                                    .style(dark_input_style)
                                     .size(11),
                             )
                             .id(Id::from("rename-new-input")),
@@ -1427,6 +1500,7 @@ impl SurfaceUi for StudioOverlayUi {
                                             &self.workbench.asset_source_path
                                         )
                                         .on_input(StudioOverlayMsg::AssetSourceChanged)
+                                        .style(dark_input_style)
                                         .size(11),
                                     )
                                     .id(Id::from("asset-source-input"))
@@ -1469,6 +1543,7 @@ impl SurfaceUi for StudioOverlayUi {
                                 container(
                                     text_input("assets/...", &self.workbench.asset_rel_path)
                                         .on_input(StudioOverlayMsg::AssetRelPathChanged)
+                                        .style(dark_input_style)
                                         .size(11),
                                 )
                                 .id(Id::from("asset-relpath-input")),
@@ -1477,6 +1552,7 @@ impl SurfaceUi for StudioOverlayUi {
                                 container(
                                     text_input("License", &self.workbench.asset_license)
                                         .on_input(StudioOverlayMsg::AssetLicenseChanged)
+                                        .style(dark_input_style)
                                         .size(11),
                                 )
                                 .id(Id::from("asset-license-input")),
@@ -1514,6 +1590,7 @@ impl SurfaceUi for StudioOverlayUi {
                                         &self.workbench.memory_new_draft
                                     )
                                     .on_input(StudioOverlayMsg::MemoryNewDraftChanged)
+                                    .style(dark_input_style)
                                     .size(11),
                                 )
                                 .id(Id::from("memory-new-input"))
@@ -1542,6 +1619,7 @@ impl SurfaceUi for StudioOverlayUi {
                                             .on_input(move |v| {
                                                 StudioOverlayMsg::MemoryEntryDraftChanged(idx, v)
                                             })
+                                            .style(dark_input_style)
                                             .size(11),
                                     )
                                     .id(Id::from(format!("memory-edit-input-{idx}"))),
@@ -1579,7 +1657,7 @@ impl SurfaceUi for StudioOverlayUi {
                     .width(Length::Fixed(280.0))
                     .style(|_| iced::widget::container::Style {
                         background: Some(iced::Background::Color(Color::from_rgba(
-                            0.09, 0.11, 0.17, 0.92,
+                            0.08, 0.10, 0.16, 0.96,
                         ))),
                         text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
                         border: Border {
@@ -1947,6 +2025,15 @@ impl StudioRuntime {
             .as_ref()
             .and_then(|s| s.source_key.clone());
         self.selected_instance_name().map(str::to_string)
+    }
+
+    pub fn dismiss_active_modals(&mut self) {
+        self.session.reject_preview();
+        self.session.pending_reset = None;
+        self.authoring.scope_modal = None;
+        self.export_modal.open = false;
+        self.workbench.rename_preview = None;
+        self.sync_surfaces();
     }
 
     pub(crate) fn pick_2d_canvas_at(&mut self, logical_pt: [f32; 2]) -> Option<String> {
@@ -3064,7 +3151,8 @@ impl StudioRuntime {
                             self.authoring.ai_status = "Cancelled AI draft.".into();
                         }
                         Err(e) => {
-                            self.authoring.ai_status = format!("AI preview failed: {e}");
+                            self.authoring.ai_status =
+                                format!("AI preview failed (prompt kept for retry): {e}");
                         }
                     }
                 }
@@ -3680,9 +3768,7 @@ impl StudioRuntime {
                     self.session.set_mode(InteractionMode::Create);
                     receiver = "host_command".to_string();
                 } else {
-                    self.session.reject_preview();
-                    self.authoring.scope_modal = None;
-                    self.export_modal.open = false;
+                    self.dismiss_active_modals();
                     receiver = "host_command".to_string();
                 }
             }
@@ -3717,9 +3803,11 @@ impl StudioRuntime {
                     } else {
                         error = Some("nothing to redo".to_string());
                     }
+                } else if *ctrl && key.eq_ignore_ascii_case("s") {
+                    self.handle_overlay_msg(StudioOverlayMsg::SourceEditorSave)?;
+                    receiver = "studio_overlay".to_string();
                 } else if key.eq_ignore_ascii_case("Escape") {
-                    self.session.reject_preview();
-                    self.authoring.scope_modal = None;
+                    self.dismiss_active_modals();
                     receiver = "host_command".to_string();
                 } else {
                     receiver = "studio_overlay".to_string();

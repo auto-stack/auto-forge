@@ -185,6 +185,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                 &self.project_name,
             )
             .on_input(LauncherMsg::ProjectNameChanged)
+            .style(crate::studio_app::dark_input_style)
             .padding(8),
         )
         .id(Id::from("launcher-project-name"))
@@ -196,6 +197,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                 &self.prompt_draft,
             )
             .on_input(LauncherMsg::PromptChanged)
+            .style(crate::studio_app::dark_input_style)
             .padding(8),
         )
         .id(Id::from("launcher-prompt"))
@@ -286,6 +288,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                     container(
                         text_input("https://...", &self.base_url)
                             .on_input(LauncherMsg::BaseUrlChanged)
+                            .style(crate::studio_app::dark_input_style)
                             .padding(6),
                     )
                     .id(Id::from("settings-base-url")),
@@ -293,6 +296,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                     container(
                         text_input("model id", &self.model)
                             .on_input(LauncherMsg::ModelChanged)
+                            .style(crate::studio_app::dark_input_style)
                             .padding(6),
                     )
                     .id(Id::from("settings-model")),
@@ -300,6 +304,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                     container(
                         text_input("AUTOFORGE_API_KEY", &self.api_key_env)
                             .on_input(LauncherMsg::ApiKeyEnvChanged)
+                            .style(crate::studio_app::dark_input_style)
                             .padding(6),
                     )
                     .id(Id::from("settings-api-key-env")),
@@ -330,6 +335,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                         &self.open_project_path
                     )
                     .on_input(LauncherMsg::OpenPathChanged)
+                    .style(crate::studio_app::dark_input_style)
                     .padding(6),
                 )
                 .id(Id::from("launcher-open-path"))

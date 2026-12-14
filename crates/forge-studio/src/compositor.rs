@@ -2005,8 +2005,16 @@ impl ApplicationHandler for WindowedStudioApp {
                                     } else if ch.eq_ignore_ascii_case("y") {
                                         let _ = rt.perform_redo();
                                         rt.sync_surfaces();
+                                    } else if ch.eq_ignore_ascii_case("s") {
+                                        let _ = rt.handle_overlay_msg(
+                                            crate::studio_app::StudioOverlayMsg::SourceEditorSave,
+                                        );
+                                        rt.sync_surfaces();
                                     }
                                 }
+                            } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                                rt.dismiss_active_modals();
+                                rt.sync_surfaces();
                             }
                         }
                     }

@@ -515,7 +515,7 @@ impl View3dGpuSession {
             .map(|i| i.world_center)?;
         let delta = self.preview_offsets.get(sel).copied().unwrap_or(Vec3::ZERO);
         let center = base_center + delta;
-        let len = (self.camera.eye.distance(center) * 0.16).clamp(0.8, 3.0);
+        let len = (self.camera.eye.distance(center) * 0.28).clamp(1.35, 3.8);
         Some((center, len))
     }
 
@@ -608,15 +608,14 @@ impl View3dGpuSession {
                     .copied()
                     .unwrap_or(Vec3::ZERO);
                 let matrix = Mat4::from_translation(delta) * prim.matrix;
-                let color = if is_selected {
-                    [1.0, 0.90, 0.22, 1.0]
+                let (color, emissive) = if is_selected {
+                    if prim.material_maps.is_empty() {
+                        ([1.0, 0.90, 0.22, 1.0], [1.0, 0.72, 0.15])
+                    } else {
+                        ([1.0, 0.96, 0.74, 1.0], [0.22, 0.16, 0.04])
+                    }
                 } else {
-                    prim.color
-                };
-                let emissive = if is_selected {
-                    [1.0, 0.72, 0.15]
-                } else {
-                    prim.emissive
+                    (prim.color, prim.emissive)
                 };
                 let item =
                     InstancedLitItem::admit(matrix, color, prim.metallic, prim.roughness, emissive)
@@ -641,7 +640,7 @@ impl View3dGpuSession {
                 {
                     let delta = self.preview_offsets.get(sel).copied().unwrap_or(Vec3::ZERO);
                     let center = base_center + delta;
-                    let len = (self.camera.eye.distance(center) * 0.16).clamp(0.8, 3.0);
+                    let len = (self.camera.eye.distance(center) * 0.28).clamp(1.35, 3.8);
                     let specs = [
                         (
                             Vec3::X,
@@ -1261,8 +1260,8 @@ fn upload_gizmo_axis_mesh(
 ) -> Result<(String, String), View3dGpuError> {
     let spec = PrimitiveSpec {
         kind: PrimitiveKind::Cylinder {
-            radius_top: 0.045,
-            radius_bottom: 0.045,
+            radius_top: 0.065,
+            radius_bottom: 0.065,
             height: 1.0,
             radial_segments: 12,
         },
