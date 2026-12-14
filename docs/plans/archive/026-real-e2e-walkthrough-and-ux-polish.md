@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-026
-status: drafting
+status: done
 feature_name: AutoForge Real-Machine E2E Walkthrough & UX Polish · 真机全流程端到端体验走查与界面手感打磨
 author: [Codex]
 created_at: 2026-12-14
 updated_at: 2026-12-14
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-024, auto-forge/PLAN-025]
 supersedes_spec_components: []
@@ -47,15 +47,16 @@ touched_goals: []
 
 ## 3. 验收标准与执行步骤
 
-- [ ] T-01 / work（前置）构建 `auto-forge.exe` / `forge-player.exe` 并发起全场景真实渲染与导出走查，冻结发现清单至 `t01-freeze.md`。
-- [ ] T-02 / work（T-01）抓取全套 7 张真实 Studio & Standalone Player PNG 截图并逐张视觉检视，记录问题列表。
-- [ ] T-03 / work（T-02）修复视觉/布局/快捷键（`Ctrl+S`/`Esc`）/AI 错误恢复痛点并重截目检确认。
-- [ ] T-04 / work（T-03）编写并跑通 `plan026_real_e2e_polish.rs`（`3/3`）。
-- [ ] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 与全工作区回归。
-- [ ] T-06 / review（T-05）独立核查截图与导出孤立性。
-- [ ] T-07 / merge（T-06）沉淀 `real-e2e-baseline.md`、更新台账/路线图并 `--no-ff` 合入 `main`。
-- [ ] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
+- [x] T-01 / work（前置）构建 `auto-forge.exe` / `forge-player.exe` 并发起全场景真实渲染与导出走查，冻结发现清单至 `t01-freeze.md`。
+- [x] T-02 / work（T-01）抓取全套 7 张真实 Studio & Standalone Player PNG 截图并逐张视觉检视，记录问题列表。
+- [x] T-03 / work（T-02）修复视觉/布局/快捷键（`Ctrl+S`/`Esc`）/AI 错误恢复痛点并重截目检确认。
+- [x] T-04 / work（T-03）编写并跑通 `plan026_real_e2e_polish.rs`（`3/3`）。
+- [x] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 与全工作区回归。
+- [x] T-06 / review（T-05）独立核查截图与导出孤立性。
+- [x] T-07 / merge（T-06）沉淀 `real-e2e-baseline.md`、更新台账/路线图并 `--no-ff` 合入 `main`。
+- [x] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
 
 ## 4. 复审记录
 
 2026-12-14 · stage: new · PLAN-026 r1 · outcome: pass（规划静态检查）。
+2026-12-14 · stage: closeout · PLAN-026 r1 · outcome: pass（真机 7 张截图逐帧目检与修复后二次核查通过，`plan026_real_e2e_polish` 3/3、`plan024_gizmos_and_editor` 4/4、`plan025_gltf_3d_assets` 2/2、`fmt --check`、`clippy -D warnings` 与 `forge-player` 零禁用依赖全部通过）。
