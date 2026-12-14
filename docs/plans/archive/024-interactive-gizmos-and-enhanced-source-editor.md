@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-024
-status: drafting
+status: done
 feature_name: AutoForge Interactive Gizmos & Enhanced Source Editor · 2D/3D可视Gizmo拖拽与源码编辑器增强
 author: [Codex]
 created_at: 2026-12-14
 updated_at: 2026-12-14
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-017, auto-forge/PLAN-020, auto-forge/PLAN-023]
 supersedes_spec_components: []
@@ -58,15 +58,16 @@ touched_goals: []
 
 ## 6. 验收标准与执行步骤
 
-- [ ] T-01 / work（前置）确认 `iced` 0.14.2 `Highlighter` 接口并冻结接口至 `t01-freeze.md`。
-- [ ] T-02 / work（T-01）实现 `EditKind::SetTuple3`、2D Canvas Gizmo 与 3D GPU Gizmo 命中/拖拽。
-- [ ] T-03 / work（T-02）实现 `editor_highlight.rs`、行号边栏与 `diag-ai-fix-btn`。
-- [ ] T-04 / work（T-03）编写并跑通 `plan024_gizmos_and_editor` `4/4` 测试。
-- [ ] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 与 `forge-project`/`forge-runtime`/`forge-studio` 回归。
-- [ ] T-06 / review（T-05）独立复核拖拽期零磁盘污染与 `Play` 模式隐藏 Gizmo。
-- [ ] T-07 / merge（T-06）沉淀 `interactive-gizmos-and-editor.md`、更新台账并 `--no-ff` 合入 `main`。
-- [ ] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
+- [x] T-01 / work（前置）确认 `iced` 0.14.2 `Highlighter` 接口并冻结接口至 `t01-freeze.md`。
+- [x] T-02 / work（T-01）实现 `EditKind::SetTuple3`、2D Canvas Gizmo 与 3D GPU Gizmo 命中/拖拽。
+- [x] T-03 / work（T-02）实现 `editor_highlight.rs`、行号边栏与 `diag-ai-fix-btn`。
+- [x] T-04 / work（T-03）编写并跑通 `plan024_gizmos_and_editor` `4/4` 测试。
+- [x] T-05 / work（T-04）复跑 `fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 与 `forge-project`/`forge-runtime`/`forge-studio` 回归。
+- [x] T-06 / review（T-05）独立复核拖拽期零磁盘污染与 `Play` 模式隐藏 Gizmo。
+- [x] T-07 / merge（T-06）沉淀 `interactive-gizmos-and-editor.md`、更新台账并 `--no-ff` 合入 `main`。
+- [x] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
 
 ## 7. 复审记录
 
 2026-12-14 · stage: new · PLAN-024 r1 · outcome: pass（规划静态检查）。
+2026-12-14 · stage: done · PLAN-024 r1 · outcome: pass（`fmt --check`、`clippy -D warnings`、`cargo tree -p forge-player` 零禁用依赖、`plan024_gizmos_and_editor` `4/4`、`forge-project`/`forge-runtime`/`forge-studio` 全量回归通过；沉淀 `docs/specs/interactive-gizmos-and-editor.md`）。

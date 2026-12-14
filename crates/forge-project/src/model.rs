@@ -100,6 +100,7 @@ pub enum EditKind {
     SetLiteralNumber(String),
     SetLiteralBool(bool),
     SetTuple2(String, String),
+    SetTuple3(String, String, String),
     ReplaceNodeElement(String),
     InsertHandlerFragment {
         msg_variant: String,

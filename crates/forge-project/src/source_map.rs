@@ -907,6 +907,23 @@ pub fn plan_changeset_from_intent(
                 &format!("({}, {})", a.trim(), b.trim()),
             )?
         }
+        EditKind::SetTuple3(a, b, c) => {
+            let val_span =
+                entry
+                    .value_span
+                    .as_ref()
+                    .ok_or_else(|| ProjectError::UnsupportedEdit {
+                        key: intent.target.canonical(),
+                        op: "SetTuple3".into(),
+                        reason: "target has no editable 3-tuple span".into(),
+                    })?;
+            replace_span(
+                orig,
+                val_span.start,
+                val_span.end,
+                &format!("({}, {}, {})", a.trim(), b.trim(), c.trim()),
+            )?
+        }
         EditKind::ReplaceNodeElement(fragment) => {
             replace_span(orig, entry.span.start, entry.span.end, fragment)?
         }

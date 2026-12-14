@@ -9,6 +9,7 @@ pub mod authoring;
 pub mod canvas2d;
 pub mod cli;
 pub mod compositor;
+pub mod editor_highlight;
 pub mod export_modal;
 pub mod file_dialog;
 pub mod jobs;

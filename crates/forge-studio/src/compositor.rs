@@ -1,6 +1,7 @@
 //! GPU compositor owning `GpuDevice`, `IcedSurface`s, `PortalQuadPipeline`, `FullScreenBlit`,
 //! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
+use crate::canvas2d::{apply_gizmo_2d_drag, Gizmo2dDrag};
 use crate::cli::StudioCliArgs;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
@@ -26,7 +27,9 @@ use forge_app::{
     PrototypeKind, RecentProjectEntry, RecentProjectsStore,
 };
 use forge_project::FileEditKind;
-use forge_runtime::view3d_gpu::{View3dGpuError, View3dGpuPickOutcome, View3dGpuSession};
+use forge_runtime::view3d_gpu::{
+    GizmoAxis3d, View3dGpuError, View3dGpuPickOutcome, View3dGpuSession,
+};
 use forge_runtime::{Observation, ProjectProfileKind, Selection};
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::widget::Id;
@@ -752,6 +755,7 @@ impl StudioCompositor {
             } else {
                 runtime.selected_instance_name()
             };
+            v3d.set_gizmo_enabled(runtime.session.dispatcher.mode == InteractionMode::Edit)?;
             if v3d.highlighted_instance() != target_hl {
                 v3d.set_highlighted_instance(target_hl)?;
             }
@@ -849,6 +853,39 @@ impl StudioCompositor {
             sel
         };
         Ok(WindowClickOutcome::PickedUi { selected })
+    }
+
+    /// Programmatic single-axis 3D Gizmo drag helper committing `EditKind::SetTuple3`.
+    pub fn drag_3d_gizmo_axis(
+        &mut self,
+        runtime: &mut StudioRuntime,
+        axis: GizmoAxis3d,
+        start_pt: [f32; 2],
+        end_pt: [f32; 2],
+    ) -> Result<[f32; 3], StudioError> {
+        self.sync_view3d(runtime)?;
+        let Some(v3d) = self.view3d.as_mut() else {
+            return Err(StudioError::View3d(View3dGpuError::NotView3d));
+        };
+        let sel = runtime
+            .selected_instance_name()
+            .ok_or_else(|| {
+                StudioError::View3d(View3dGpuError::Scene("no selected 3D node".into()))
+            })?
+            .to_string();
+        v3d.render_gpu_frame()?;
+        let delta = v3d
+            .project_gizmo_drag_3d(axis, start_pt, end_pt)
+            .ok_or_else(|| {
+                StudioError::View3d(View3dGpuError::Scene("gizmo projection failed".into()))
+            })?;
+        let orig_center = v3d.frozen_instance_center(&sel).unwrap_or([0.0, 0.0, 0.0]);
+        let next = runtime.commit_3d_gizmo_position(&sel, orig_center, delta.to_array())?;
+        self.sync_view3d(runtime)?;
+        if let Some(v3d2) = self.view3d.as_mut() {
+            v3d2.render_gpu_frame()?;
+        }
+        Ok(next)
     }
 
     /// Execute one workspace script action across both `StudioCompositor` (`view3d` / resize)
@@ -1518,6 +1555,8 @@ pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
         last_cursor: [0.0, 0.0],
         right_dragging: false,
         middle_dragging: false,
+        active_gizmo_2d: None,
+        active_gizmo_3d: None,
         modifiers: keyboard::Modifiers::default(),
         active_left_target: None,
         pending_product_events: Vec::new(),
@@ -1590,6 +1629,15 @@ pub fn winit_key_to_iced(
     }
 }
 
+#[derive(Clone, Debug)]
+struct ActiveGizmo3d {
+    instance_name: String,
+    axis: GizmoAxis3d,
+    orig_center: [f32; 3],
+    start_pt: [f32; 2],
+    last_delta: [f32; 3],
+}
+
 struct WindowedStudioApp {
     width: u32,
     height: u32,
@@ -1602,6 +1650,8 @@ struct WindowedStudioApp {
     last_cursor: [f32; 2],
     right_dragging: bool,
     middle_dragging: bool,
+    active_gizmo_2d: Option<Gizmo2dDrag>,
+    active_gizmo_3d: Option<ActiveGizmo3d>,
     modifiers: keyboard::Modifiers,
     active_left_target: Option<ActivePointerTarget>,
     pending_product_events: Vec<Event>,
@@ -1680,6 +1730,36 @@ impl ApplicationHandler for WindowedStudioApp {
                 let dy = next[1] - self.last_cursor[1];
                 self.cursor = next;
                 self.last_cursor = next;
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.scale_factor() as f32)
+                    .unwrap_or(1.0);
+                let logical_pt = [next[0] / scale, next[1] / scale];
+                if let (Some(g2d), Some(shell)) =
+                    (self.active_gizmo_2d.as_mut(), self.shell.as_mut())
+                {
+                    if let Some(rt) = shell.runtime.as_mut() {
+                        let new_pos = apply_gizmo_2d_drag(g2d, &rt.session.viewport, logical_pt);
+                        g2d.current_pos = new_pos;
+                        rt.product_ui.gizmo_preview_pos =
+                            Some((g2d.instance_name.clone(), new_pos));
+                    }
+                    return;
+                }
+                if let (Some(g3d), Some(comp)) =
+                    (self.active_gizmo_3d.as_mut(), self.compositor.as_mut())
+                {
+                    if let Some(v3d) = comp.view3d.as_mut() {
+                        if let Some(delta) =
+                            v3d.project_gizmo_drag_3d(g3d.axis, g3d.start_pt, logical_pt)
+                        {
+                            g3d.last_delta = delta.to_array();
+                            let _ = v3d.set_instance_preview_offset(&g3d.instance_name, delta);
+                        }
+                    }
+                    return;
+                }
                 if let Some(comp) = self.compositor.as_mut() {
                     if let Some(v3d) = comp.view3d.as_mut() {
                         if self.right_dragging {
@@ -1693,6 +1773,8 @@ impl ApplicationHandler for WindowedStudioApp {
             WindowEvent::Focused(false) => {
                 self.right_dragging = false;
                 self.middle_dragging = false;
+                self.active_gizmo_2d = None;
+                self.active_gizmo_3d = None;
                 self.active_left_target = None;
             }
             WindowEvent::MouseInput { state, button, .. } => match button {
@@ -1704,6 +1786,49 @@ impl ApplicationHandler for WindowedStudioApp {
                             .map(|w| w.scale_factor() as f32)
                             .unwrap_or(1.0);
                         let logical_pt = [self.cursor[0] / scale, self.cursor[1] / scale];
+                        let mut started_gizmo = false;
+                        if let (Some(comp), Some(shell)) =
+                            (self.compositor.as_mut(), self.shell.as_mut())
+                        {
+                            if let Some(rt) = shell.runtime.as_mut() {
+                                if rt.session.dispatcher.mode == InteractionMode::Edit
+                                    && !comp.point_hits_overlay(rt, logical_pt)
+                                {
+                                    if let Some(v3d) = comp.view3d.as_mut() {
+                                        if let Some(axis) = v3d.hit_test_gizmo_3d(logical_pt) {
+                                            if let Some(inst) =
+                                                v3d.highlighted_instance().map(str::to_string)
+                                            {
+                                                let orig_center = v3d
+                                                    .frozen_instance_center(&inst)
+                                                    .unwrap_or([0.0, 0.0, 0.0]);
+                                                self.active_gizmo_3d = Some(ActiveGizmo3d {
+                                                    instance_name: inst,
+                                                    axis,
+                                                    orig_center,
+                                                    start_pt: logical_pt,
+                                                    last_delta: [0.0, 0.0, 0.0],
+                                                });
+                                                self.active_left_target =
+                                                    Some(ActivePointerTarget::ViewportPick);
+                                                started_gizmo = true;
+                                            }
+                                        }
+                                    }
+                                    if !started_gizmo {
+                                        if let Some(drag) = rt.begin_2d_gizmo_drag(logical_pt) {
+                                            self.active_gizmo_2d = Some(drag);
+                                            self.active_left_target =
+                                                Some(ActivePointerTarget::ViewportPick);
+                                            started_gizmo = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if started_gizmo {
+                            return;
+                        }
                         let target = if let (Some(comp), Some(shell)) =
                             (self.compositor.as_mut(), self.shell.as_mut())
                         {
@@ -1745,6 +1870,37 @@ impl ApplicationHandler for WindowedStudioApp {
                         }
                     }
                     ElementState::Released => {
+                        if let Some(g2d) = self.active_gizmo_2d.take() {
+                            self.active_left_target = None;
+                            if let Some(shell) = self.shell.as_mut() {
+                                if let Some(rt) = shell.runtime.as_mut() {
+                                    let _ = rt.commit_2d_gizmo_position(
+                                        &g2d.instance_name,
+                                        g2d.current_pos,
+                                    );
+                                }
+                            }
+                            return;
+                        }
+                        if let Some(g3d) = self.active_gizmo_3d.take() {
+                            self.active_left_target = None;
+                            if let (Some(comp), Some(shell)) =
+                                (self.compositor.as_mut(), self.shell.as_mut())
+                            {
+                                if let Some(v3d) = comp.view3d.as_mut() {
+                                    let _ = v3d.clear_preview_offsets();
+                                }
+                                if let Some(rt) = shell.runtime.as_mut() {
+                                    let _ = rt.commit_3d_gizmo_position(
+                                        &g3d.instance_name,
+                                        g3d.orig_center,
+                                        g3d.last_delta,
+                                    );
+                                    let _ = comp.sync_view3d(rt);
+                                }
+                            }
+                            return;
+                        }
                         let ev = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
                         match self.active_left_target.take() {
                             Some(ActivePointerTarget::ProductSurface) => {

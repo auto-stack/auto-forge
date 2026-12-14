@@ -66,3 +66,7 @@ path = "tests/plan022_rich_rendering.rs"
 [[test]]
 name = "plan023_creator_panels"
 path = "tests/plan023_creator_panels.rs"
+
+[[test]]
+name = "plan024_gizmos_and_editor"
+path = "tests/plan024_gizmos_and_editor.rs"

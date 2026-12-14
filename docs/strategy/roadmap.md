@@ -75,7 +75,7 @@
 >
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
-> | **PLAN-024** · Interactive 2D/3D Gizmos & Enhanced Editor | `PLAN-020`、`PLAN-023` | 2D/3D 画布 X/Y/Z 轴可视 Gizmo 直接拖拽提交 `SetTuple2`/`SetTuple3` + Undo、Auto 语法高亮、行号/报错边栏与一键 Ask AI 修诊断 |
+> | **PLAN-024** · Interactive 2D/3D Gizmos & Enhanced Editor | `PLAN-020`、`PLAN-023` | **已完成并合入 `main`**（`plan024_gizmos_and_editor` `4/4` 全绿，2D/3D 画布 X/Y/Z 轴可视 Gizmo 直接拖拽提交 `SetTuple2`/`SetTuple3` + Undo、Auto `.at` 语法高亮、行号/报错边栏与一键 Ask AI 修诊断，见 [024](../plans/archive/024-interactive-gizmos-and-enhanced-source-editor.md)） |
 > | **PLAN-025** · glTF/GLB 3D Asset Import & PBR Rendering | `PLAN-018`、`PLAN-024` | `.glb`/`.gltf` 校验导入、`Insert 3D`、`View3dGpuSession` PBR 纹理渲染拾取与 `forge-player.exe` 独立冷运行 |
 > | **PLAN-026** · Real-Machine E2E & UX Polish | `PLAN-024`、`PLAN-025` | 真实二进制 App/2D/3D 端到端实测走查、全截图视觉评审、布局/对比度/快捷键(`Ctrl+S`)/AI 异常恢复打磨 |
 >

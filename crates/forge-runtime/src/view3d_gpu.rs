@@ -87,6 +87,32 @@ pub struct View3dRenderCapture {
     pub instance_count: usize,
 }
 
+/// Axis handle for 3D transform gizmos in `Edit` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GizmoAxis3d {
+    X,
+    Y,
+    Z,
+}
+
+impl GizmoAxis3d {
+    pub fn unit_dir(self) -> Vec3 {
+        match self {
+            GizmoAxis3d::X => Vec3::X,
+            GizmoAxis3d::Y => Vec3::Y,
+            GizmoAxis3d::Z => Vec3::Z,
+        }
+    }
+
+    pub fn axis_index(self) -> usize {
+        match self {
+            GizmoAxis3d::X => 0,
+            GizmoAxis3d::Y => 1,
+            GizmoAxis3d::Z => 2,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct FrozenView3dInstance {
     pub instance_name: String,
@@ -142,6 +168,9 @@ pub struct View3dGpuSession {
     orbit_distance: f32,
     base_primitives: Vec<BasePrimitiveVisual>,
     highlighted_instance: Option<String>,
+    gizmo_key: (String, String),
+    gizmo_enabled: bool,
+    preview_offsets: BTreeMap<String, Vec3>,
     revision_seq: u64,
     instances: Vec<FrozenView3dInstance>,
     frozen: FrozenView3dFrame,
@@ -193,6 +222,7 @@ impl View3dGpuSession {
         for model in projected.models.values() {
             store.get_or_upload_scene(&gpu, model, 0)?;
         }
+        let gizmo_key = upload_gizmo_axis_mesh(&gpu, &mut store)?;
 
         let mut pipeline = MeshPipeline::new_scene(&gpu, OffscreenTarget::FORMAT)?;
         pipeline
@@ -225,6 +255,9 @@ impl View3dGpuSession {
             orbit_distance,
             base_primitives: projected.base_primitives,
             highlighted_instance: None,
+            gizmo_key,
+            gizmo_enabled: true,
+            preview_offsets: BTreeMap::new(),
             revision_seq,
             instances: projected.instances,
             frozen,
@@ -251,6 +284,8 @@ impl View3dGpuSession {
         for model in projected.models.values() {
             next_store.get_or_upload_scene(&self.gpu, model, 0)?;
         }
+        self.gizmo_key = upload_gizmo_axis_mesh(&self.gpu, &mut next_store)?;
+        self.preview_offsets.clear();
         self.pipeline
             .set_lighting_env_frame(&self.gpu, Some(projected.frame.clone()))
             .map_err(|e| View3dGpuError::Renderer(RendererError::ReportIo(e.to_string())))?;
@@ -355,7 +390,137 @@ impl View3dGpuSession {
             return Err(View3dGpuError::Closed);
         }
         self.highlighted_instance = name.map(str::to_string);
-        let batches = self
+        self.rebuild_batches()
+    }
+
+    pub fn set_gizmo_enabled(&mut self, enabled: bool) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        if self.gizmo_enabled != enabled {
+            self.gizmo_enabled = enabled;
+            self.rebuild_batches()?;
+        }
+        Ok(())
+    }
+
+    pub fn set_instance_preview_offset(
+        &mut self,
+        instance_name: &str,
+        delta: Vec3,
+    ) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        if delta.length_squared() < 1e-8 {
+            self.preview_offsets.remove(instance_name);
+        } else {
+            self.preview_offsets
+                .insert(instance_name.to_string(), delta);
+        }
+        self.rebuild_batches()
+    }
+
+    pub fn clear_preview_offsets(&mut self) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        if !self.preview_offsets.is_empty() {
+            self.preview_offsets.clear();
+            self.rebuild_batches()?;
+        }
+        Ok(())
+    }
+
+    fn gizmo_anchor_and_len(&self) -> Option<(Vec3, f32)> {
+        let sel = self.highlighted_instance.as_deref()?;
+        let base_center = self
+            .frozen
+            .instances
+            .iter()
+            .find(|i| i.instance_name == sel)
+            .map(|i| i.world_center)?;
+        let delta = self.preview_offsets.get(sel).copied().unwrap_or(Vec3::ZERO);
+        let center = base_center + delta;
+        let len = (self.camera.eye.distance(center) * 0.16).clamp(0.8, 3.0);
+        Some((center, len))
+    }
+
+    pub fn gizmo_axis_screen_point(&self, axis: GizmoAxis3d) -> Option<[f32; 2]> {
+        if !self.gizmo_enabled {
+            return None;
+        }
+        let (center, len) = self.gizmo_anchor_and_len()?;
+        let tip = center + axis.unit_dir() * (len * 0.65);
+        let clip = self.frozen.camera.view_proj() * tip.extend(1.0);
+        if clip.w.abs() < 1e-6 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        if ndc.z < -1.0 || ndc.z > 1.0 {
+            return None;
+        }
+        let x = (ndc.x * 0.5 + 0.5) * self.frozen.width as f32;
+        let y = (0.5 - ndc.y * 0.5) * self.frozen.height as f32;
+        Some([x, y])
+    }
+
+    pub fn hit_test_gizmo_3d(&self, logical_pt: [f32; 2]) -> Option<GizmoAxis3d> {
+        if !self.gizmo_enabled || self.closed {
+            return None;
+        }
+        let (center, len) = self.gizmo_anchor_and_len()?;
+        let vp =
+            Viewport3d::surface_size([self.frozen.width as f32, self.frozen.height as f32], 1.0);
+        let ray = ScreenRay::from_logical_pointer(
+            &self.frozen.camera,
+            vp,
+            Vec2::new(logical_pt[0], logical_pt[1]),
+        )
+        .ok()??;
+        let mut best: Option<(GizmoAxis3d, f32)> = None;
+        for axis in [GizmoAxis3d::X, GizmoAxis3d::Y, GizmoAxis3d::Z] {
+            let dir = axis.unit_dir();
+            let (dist, s) =
+                ray_segment_closest(ray.origin(), ray.direction(), center, dir, 0.05 * len, len);
+            let _ = s;
+            let threshold = (0.16 * len).max(0.14);
+            if dist <= threshold && best.is_none_or(|(_, b_dist)| dist < b_dist) {
+                best = Some((axis, dist));
+            }
+        }
+        best.map(|(a, _)| a)
+    }
+
+    pub fn project_gizmo_drag_3d(
+        &self,
+        axis: GizmoAxis3d,
+        start_pt: [f32; 2],
+        cur_pt: [f32; 2],
+    ) -> Option<Vec3> {
+        let (center, _) = self.gizmo_anchor_and_len()?;
+        let vp =
+            Viewport3d::surface_size([self.frozen.width as f32, self.frozen.height as f32], 1.0);
+        let r0 = ScreenRay::from_logical_pointer(
+            &self.frozen.camera,
+            vp,
+            Vec2::new(start_pt[0], start_pt[1]),
+        )
+        .ok()??;
+        let r1 = ScreenRay::from_logical_pointer(
+            &self.frozen.camera,
+            vp,
+            Vec2::new(cur_pt[0], cur_pt[1]),
+        )
+        .ok()??;
+        let dir = axis.unit_dir();
+        let s0 = ray_line_closest_param(r0.origin(), r0.direction(), center, dir);
+        let s1 = ray_line_closest_param(r1.origin(), r1.direction(), center, dir);
+        Some(dir * (s1 - s0))
+    }
+
+    fn rebuild_batches(&mut self) -> Result<(), View3dGpuError> {
+        let mut batches = self
             .base_primitives
             .iter()
             .map(|prim| {
@@ -364,6 +529,12 @@ impl View3dGpuSession {
                     .as_deref()
                     .map(|sel| sel == prim.instance_name)
                     .unwrap_or(false);
+                let delta = self
+                    .preview_offsets
+                    .get(&prim.instance_name)
+                    .copied()
+                    .unwrap_or(Vec3::ZERO);
+                let matrix = Mat4::from_translation(delta) * prim.matrix;
                 let color = if is_selected {
                     [1.0, 0.90, 0.22, 1.0]
                 } else {
@@ -374,15 +545,10 @@ impl View3dGpuSession {
                 } else {
                     prim.emissive
                 };
-                let item = InstancedLitItem::admit(
-                    prim.matrix,
-                    color,
-                    prim.metallic,
-                    prim.roughness,
-                    emissive,
-                )
-                .and_then(|it| it.with_normal_scale(prim.normal_scale))
-                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+                let item =
+                    InstancedLitItem::admit(matrix, color, prim.metallic, prim.roughness, emissive)
+                        .and_then(|it| it.with_normal_scale(prim.normal_scale))
+                        .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
                 InstancedLitBatch::admit(prim.key.clone(), vec![item])
                     .map_err(|e| View3dGpuError::Scene(e.to_string()))
                     .map(|b| {
@@ -391,6 +557,54 @@ impl View3dGpuSession {
                     })
             })
             .collect::<Result<Vec<_>, View3dGpuError>>()?;
+
+        if self.gizmo_enabled {
+            if let Some(sel) = self.highlighted_instance.as_deref() {
+                if let Some(base_center) = self
+                    .instances
+                    .iter()
+                    .find(|i| i.instance_name == sel)
+                    .map(|i| i.world_center)
+                {
+                    let delta = self.preview_offsets.get(sel).copied().unwrap_or(Vec3::ZERO);
+                    let center = base_center + delta;
+                    let len = (self.camera.eye.distance(center) * 0.16).clamp(0.8, 3.0);
+                    let specs = [
+                        (
+                            Vec3::X,
+                            Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+                            [0.98, 0.22, 0.22, 1.0],
+                            [0.85, 0.12, 0.12],
+                        ),
+                        (
+                            Vec3::Y,
+                            Quat::IDENTITY,
+                            [0.22, 0.96, 0.35, 1.0],
+                            [0.12, 0.85, 0.20],
+                        ),
+                        (
+                            Vec3::Z,
+                            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                            [0.25, 0.55, 1.0, 1.0],
+                            [0.15, 0.38, 0.95],
+                        ),
+                    ];
+                    for (dir, rot, color, emissive) in specs {
+                        let mat = Mat4::from_scale_rotation_translation(
+                            Vec3::new(1.0, len, 1.0),
+                            rot,
+                            center + dir * (len * 0.5),
+                        );
+                        let item = InstancedLitItem::admit(mat, color, 0.1, 0.5, emissive)
+                            .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+                        let batch = InstancedLitBatch::admit(self.gizmo_key.clone(), vec![item])
+                            .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+                        batches.push(batch);
+                    }
+                }
+            }
+        }
+
         self.frame.batches = batches;
         self.pipeline
             .set_lighting_env_frame(&self.gpu, Some(self.frame.clone()))
@@ -404,6 +618,14 @@ impl View3dGpuSession {
 
     pub fn highlighted_instance(&self) -> Option<&str> {
         self.highlighted_instance.as_deref()
+    }
+
+    pub fn frozen_instance_center(&self, name: &str) -> Option<[f32; 3]> {
+        self.frozen
+            .instances
+            .iter()
+            .find(|i| i.instance_name == name)
+            .map(|i| i.world_center.to_array())
     }
 
     fn recompute_eye_from_orbit(&mut self) -> Result<(), View3dGpuError> {
@@ -858,6 +1080,62 @@ fn project_observed_scene(
         instances,
         base_primitives,
     })
+}
+
+fn upload_gizmo_axis_mesh(
+    gpu: &GpuDevice,
+    store: &mut MeshStore,
+) -> Result<(String, String), View3dGpuError> {
+    let spec = PrimitiveSpec {
+        kind: PrimitiveKind::Cylinder {
+            radius_top: 0.045,
+            radius_bottom: 0.045,
+            height: 1.0,
+            radial_segments: 12,
+        },
+        color: [1.0, 1.0, 1.0],
+        image: None,
+        double_sided: false,
+    };
+    let model = generate_primitive(&spec).map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+    let key = (model.source_sha256.clone(), model.meshes[0].name.clone());
+    store.get_or_upload_scene(gpu, &model, 0)?;
+    Ok(key)
+}
+
+fn ray_line_closest_param(
+    ray_origin: Vec3,
+    ray_dir: Vec3,
+    line_origin: Vec3,
+    line_dir: Vec3,
+) -> f32 {
+    let r = ray_origin - line_origin;
+    let a = ray_dir.dot(ray_dir);
+    let b = ray_dir.dot(line_dir);
+    let c = line_dir.dot(line_dir);
+    let d = ray_dir.dot(r);
+    let e = line_dir.dot(r);
+    let denom = a * c - b * b;
+    if denom.abs() < 1e-6 {
+        0.0
+    } else {
+        (a * e - b * d) / denom
+    }
+}
+
+fn ray_segment_closest(
+    ray_origin: Vec3,
+    ray_dir: Vec3,
+    seg_origin: Vec3,
+    seg_dir: Vec3,
+    s_min: f32,
+    s_max: f32,
+) -> (f32, f32) {
+    let s = ray_line_closest_param(ray_origin, ray_dir, seg_origin, seg_dir).clamp(s_min, s_max);
+    let p_seg = seg_origin + seg_dir * s;
+    let t = (p_seg - ray_origin).dot(ray_dir).max(0.0);
+    let p_ray = ray_origin + ray_dir * t;
+    (p_ray.distance(p_seg), s)
 }
 
 fn orbit_from_camera(cam: &Camera3d) -> (f32, f32, f32) {
