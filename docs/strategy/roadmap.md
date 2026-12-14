@@ -71,4 +71,12 @@
 > | **PLAN-022** · Rich Product Rendering, Sprites, Audio & 3D Player | `PLAN-019`、`PLAN-020` | **已完成并合入 `main`**（`forge-studio` `33/33` / `forge-outputs` `20/20` / `forge-runtime` `10/10` 全绿，`view_tree` 富控件、PNG 精灵绘制与 `discover_2d_components` 泛化、`AudioEngine` 试听与 `MockBackend`、`forge-player` `--send`/3D 轨道相机交互，见 [022](../plans/archive/022-rich-product-rendering-sprites-audio-and-3d-player.md)） |
 > | **PLAN-023** · Creator Power Panels & Native File Dialogs | `PLAN-018`、`PLAN-020`、`PLAN-021` | **已完成并合入 `main`**（`forge-studio` `37/37` / `plan023_creator_panels` `4/4` 全绿，`file_dialog.rs` Windows 原生文件/目录框、多行 `.at` 源码编辑器 + 错源前门 + 诊断跳转 + `Undo`、UI/2D/3D 层级大纲与高亮联动、`ai-scope-*` 确认门与 `.forge/memory.json` 管理，见 [023](../plans/archive/023-creator-power-panels-editor-diagnostics-hierarchy-memory.md)） |
 >
-> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `020–023` 基础上按需推进，当前保持具名 `NOT_RUN`。
+> **第 3.6 波（Wave 3.6 · 024–026 · 交互Gizmo/编辑器增强、glTF 3D资产与实机全流程走查）**：按 `024 (2) → 025 (3) → 026 (1)` 顺序执行。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-024** · Interactive 2D/3D Gizmos & Enhanced Editor | `PLAN-020`、`PLAN-023` | 2D/3D 画布 X/Y/Z 轴可视 Gizmo 直接拖拽提交 `SetTuple2`/`SetTuple3` + Undo、Auto 语法高亮、行号/报错边栏与一键 Ask AI 修诊断 |
+> | **PLAN-025** · glTF/GLB 3D Asset Import & PBR Rendering | `PLAN-018`、`PLAN-024` | `.glb`/`.gltf` 校验导入、`Insert 3D`、`View3dGpuSession` PBR 纹理渲染拾取与 `forge-player.exe` 独立冷运行 |
+> | **PLAN-026** · Real-Machine E2E & UX Polish | `PLAN-024`、`PLAN-025` | 真实二进制 App/2D/3D 端到端实测走查、全截图视觉评审、布局/对比度/快捷键(`Ctrl+S`)/AI 异常恢复打磨 |
+>
+> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `024–026` 完成前继续保持具名 `NOT_RUN`。
