@@ -4,8 +4,10 @@ use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
 use crate::canvas2d::{
-    decode_png_sprites, fit_2d_viewport, pick_shape_at_logical, Canvas2dProgram,
+    decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical, Canvas2dProgram,
+    Gizmo2dDrag, GizmoAxis,
 };
+use crate::editor_highlight::{at_highlight_format, AtSyntaxHighlighter};
 use crate::export_modal::ExportModalState;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
@@ -84,6 +86,8 @@ pub struct ProductSurfaceUi {
     pub viewport: ViewportTransform,
     pub selected_node: Option<String>,
     pub selected_instance: Option<String>,
+    pub show_gizmo: bool,
+    pub gizmo_preview_pos: Option<(String, [f32; 2])>,
     pub interaction_count: usize,
     pub primary_event: Option<String>,
     pub pending_clicked: Option<String>,
@@ -108,6 +112,8 @@ impl Default for ProductSurfaceUi {
             viewport: ViewportTransform::default(),
             selected_node: None,
             selected_instance: None,
+            show_gizmo: false,
+            gizmo_preview_pos: None,
             interaction_count: 0,
             primary_event: None,
             pending_clicked: None,
@@ -147,6 +153,7 @@ impl ProductSurfaceUi {
             .selection
             .as_ref()
             .and_then(|sel| sel.source_key.as_ref().map(SourceKey::canonical));
+        self.show_gizmo = session.dispatcher.mode == InteractionMode::Edit;
         self.selected_instance = session.selection.as_ref().and_then(|sel| {
             sel.instance_path.last().cloned().or_else(|| {
                 sel.source_key
@@ -279,6 +286,8 @@ impl SurfaceUi for ProductSurfaceUi {
                     shapes: self.scene_shapes.clone(),
                     viewport: self.viewport,
                     selected_instance: self.selected_instance.clone(),
+                    show_gizmo: self.show_gizmo,
+                    gizmo_preview_pos: self.gizmo_preview_pos.clone(),
                     accent_rgb: self.accent_rgb,
                     sprites: self.sprite_handles.clone(),
                 })
@@ -461,6 +470,7 @@ pub enum StudioOverlayMsg {
     SourceEditorSave,
     SourceEditorRevert,
     JumpToDiagnostic(usize),
+    AskAiFixDiagnostics,
     SelectHierarchyNode(usize),
     MemoryNewDraftChanged(String),
     AddMemoryEntry,
@@ -1175,6 +1185,31 @@ impl SurfaceUi for StudioOverlayUi {
                         .editor_focus_line
                         .map(|ln| format!(" @line {ln}"))
                         .unwrap_or_default();
+                    let line_count = self.workbench.editor_buffer.lines().count().max(1);
+                    let mut gutter_col = column![].spacing(0).width(Length::Fixed(34.0));
+                    for ln in 1..=line_count.min(400) {
+                        let is_diag = self.workbench.diagnostics.iter().any(|d| {
+                            Some(d.rel_path.as_str()) == self.workbench.editor_rel_path.as_deref()
+                                && d.line == ln
+                        });
+                        let is_focus = self.workbench.editor_focus_line == Some(ln);
+                        let marker = if is_diag {
+                            "!"
+                        } else if is_focus {
+                            ">"
+                        } else {
+                            " "
+                        };
+                        let col_rgb = if is_diag {
+                            Color::from_rgb(0.98, 0.36, 0.36)
+                        } else if is_focus {
+                            Color::from_rgb(0.98, 0.82, 0.28)
+                        } else {
+                            Color::from_rgb(0.55, 0.62, 0.74)
+                        };
+                        gutter_col = gutter_col
+                            .push(text(format!("{marker}{ln:>3}")).size(11).color(col_rgb));
+                    }
                     wb_col = wb_col
                         .push(
                             text(format!(
@@ -1183,12 +1218,23 @@ impl SurfaceUi for StudioOverlayUi {
                             .size(12),
                         )
                         .push(
-                            container(
-                                text_editor(&self.source_editor.0)
-                                    .on_action(StudioOverlayMsg::SourceEditorAction)
-                                    .height(Length::Fixed(180.0)),
-                            )
-                            .id(Id::from("source-editor-input")),
+                            row![
+                                container(scrollable(gutter_col).height(Length::Fixed(180.0)))
+                                    .id(Id::from("source-line-gutter"))
+                                    .padding([4, 2]),
+                                container(
+                                    text_editor(&self.source_editor.0)
+                                        .highlight_with::<AtSyntaxHighlighter>(
+                                            (),
+                                            at_highlight_format
+                                        )
+                                        .on_action(StudioOverlayMsg::SourceEditorAction)
+                                        .height(Length::Fixed(180.0)),
+                                )
+                                .id(Id::from("source-editor-input"))
+                                .width(Length::Fill),
+                            ]
+                            .spacing(4),
                         )
                         .push(
                             row![
@@ -1210,6 +1256,15 @@ impl SurfaceUi for StudioOverlayUi {
                     }
                     if let Some(err) = &self.workbench.editor_error {
                         wb_col = wb_col.push(text(format!("Editor Error: {err}")).size(11));
+                        if !self.workbench.diagnostics.is_empty() {
+                            wb_col = wb_col.push(
+                                container(
+                                    button(text("Ask AI to Fix").size(11))
+                                        .on_press(StudioOverlayMsg::AskAiFixDiagnostics),
+                                )
+                                .id(Id::from("diag-ai-fix-files-btn")),
+                            );
+                        }
                     }
                     wb_col = wb_col
                         .push(text("Cross-File Rename").size(12))
@@ -1295,6 +1350,13 @@ impl SurfaceUi for StudioOverlayUi {
                     if self.workbench.diagnostics.is_empty() {
                         wb_col = wb_col.push(text("No diagnostics. Build clean.").size(11));
                     } else {
+                        wb_col = wb_col.push(
+                            container(
+                                button(text("Ask AI to Fix Diagnostics").size(11))
+                                    .on_press(StudioOverlayMsg::AskAiFixDiagnostics),
+                            )
+                            .id(Id::from("diag-ai-fix-btn")),
+                        );
                         for (idx, d) in self.workbench.diagnostics.iter().enumerate() {
                             wb_col = wb_col.push(
                                 container(
@@ -1917,6 +1979,177 @@ impl StudioRuntime {
         Some(instance_name)
     }
 
+    pub fn begin_2d_gizmo_drag(&self, logical_pt: [f32; 2]) -> Option<Gizmo2dDrag> {
+        if self.session.dispatcher.mode != InteractionMode::Edit
+            || self.session.live.profile != ProjectProfileKind::Scene2D
+        {
+            return None;
+        }
+        let sel = self.product_ui.selected_instance.as_deref()?;
+        let bounds = iced::Size::new(
+            self.session.viewport.width.max(1.0),
+            self.session.viewport.height.max(1.0),
+        );
+        let axis = hit_test_gizmo_2d(
+            &self.product_ui.scene_shapes,
+            Some(sel),
+            &self.session.viewport,
+            bounds,
+            logical_pt,
+        )?;
+        let shape = self
+            .product_ui
+            .scene_shapes
+            .iter()
+            .find(|s| s.instance_name == sel)?;
+        Some(Gizmo2dDrag {
+            instance_name: sel.to_string(),
+            axis,
+            start_world: self.session.viewport.screen_to_world_2d(logical_pt),
+            orig_pos: [shape.x, shape.y],
+            current_pos: [shape.x, shape.y],
+        })
+    }
+
+    fn find_scene_position_attr(&self, instance_name: &str) -> Option<(SourceKey, String)> {
+        self.session
+            .project
+            .source_index
+            .entries
+            .iter()
+            .find_map(|e| {
+                let matches_inst =
+                    e.key.instance_path.last().map(String::as_str) == Some(instance_name);
+                if matches_inst {
+                    if let SourceEntryKind::SceneAttr { key, value_text } = &e.kind {
+                        if key == "position" && e.value_span.is_some() {
+                            return Some((e.key.clone(), value_text.clone()));
+                        }
+                    }
+                }
+                None
+            })
+    }
+
+    pub fn commit_2d_gizmo_position(
+        &mut self,
+        instance_name: &str,
+        new_pos: [f32; 2],
+    ) -> Result<(), ForgeAppError> {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        self.product_ui.gizmo_preview_pos = None;
+        let Some((pos_key, _)) = self.find_scene_position_attr(instance_name) else {
+            return Err(ForgeAppError::Project(
+                forge_project::ProjectError::TargetNotFound(format!("{instance_name}@position")),
+            ));
+        };
+        let token = format!(
+            "gizmo-2d-{}-r{}",
+            instance_name, self.session.project.revision.seq
+        );
+        let cs = self.session.project.plan_edit(&EditIntent {
+            base_revision: self.session.project.revision.clone(),
+            target: pos_key,
+            kind: EditKind::SetTuple2(format!("{:.2}", new_pos[0]), format!("{:.2}", new_pos[1])),
+            commit_token: token,
+        })?;
+        let _ = self.session.project.apply_changeset(&cs, None)?;
+        self.session.restart_live_session_public()?;
+        if self.session.live.profile == ProjectProfileKind::Scene2D {
+            self.topdown = TopdownAvSession::start(
+                &self.session.project.source_files,
+                &self.session.project.asset_files,
+            )
+            .ok();
+        }
+        self.workbench.editor_dirty = false;
+        self.restore_selection_after_edit();
+        self.sync_surfaces();
+        Ok(())
+    }
+
+    pub fn drag_2d_gizmo(
+        &mut self,
+        axis: GizmoAxis,
+        delta_world: [f32; 2],
+    ) -> Result<[f32; 2], ForgeAppError> {
+        let sel = self
+            .product_ui
+            .selected_instance
+            .clone()
+            .ok_or(ForgeAppError::NoPendingCandidate)?;
+        let shape = self
+            .product_ui
+            .scene_shapes
+            .iter()
+            .find(|s| s.instance_name == sel)
+            .cloned()
+            .ok_or(ForgeAppError::NoPendingCandidate)?;
+        let new_pos = match axis {
+            GizmoAxis::X => [shape.x + delta_world[0], shape.y],
+            GizmoAxis::Y => [shape.x, shape.y + delta_world[1]],
+            GizmoAxis::Free => [shape.x + delta_world[0], shape.y + delta_world[1]],
+        };
+        self.product_ui.gizmo_preview_pos = Some((sel.clone(), new_pos));
+        self.commit_2d_gizmo_position(&sel, new_pos)?;
+        Ok(new_pos)
+    }
+
+    pub fn commit_3d_gizmo_position(
+        &mut self,
+        instance_name: &str,
+        orig_center: [f32; 3],
+        delta: [f32; 3],
+    ) -> Result<[f32; 3], ForgeAppError> {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        let Some((pos_key, orig_text)) = self.find_scene_position_attr(instance_name) else {
+            return Err(ForgeAppError::Project(
+                forge_project::ProjectError::TargetNotFound(format!("{instance_name}@position")),
+            ));
+        };
+        let parts: Vec<String> = orig_text
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect();
+        let target_pos = [
+            orig_center[0] + delta[0],
+            orig_center[1] + delta[1],
+            orig_center[2] + delta[2],
+        ];
+        let fmt_axis = |idx: usize| -> String {
+            if delta[idx].abs() >= 1e-4 {
+                format!("{:.2}", target_pos[idx])
+            } else if let Some(existing) = parts.get(idx).filter(|s| !s.is_empty()) {
+                existing.clone()
+            } else {
+                format!("{:.2}", orig_center[idx])
+            }
+        };
+        let token = format!(
+            "gizmo-3d-{}-r{}",
+            instance_name, self.session.project.revision.seq
+        );
+        let cs = self.session.project.plan_edit(&EditIntent {
+            base_revision: self.session.project.revision.clone(),
+            target: pos_key,
+            kind: EditKind::SetTuple3(fmt_axis(0), fmt_axis(1), fmt_axis(2)),
+            commit_token: token,
+        })?;
+        let _ = self.session.project.apply_changeset(&cs, None)?;
+        self.session.restart_live_session_public()?;
+        self.workbench.editor_dirty = false;
+        self.restore_selection_after_edit();
+        self.sync_surfaces();
+        Ok(target_pos)
+    }
+
     /// True whenever Studio creation controls should be composited over the product.
     pub fn overlay_drawn(&self) -> bool {
         self.session.dispatcher.mode != InteractionMode::Play
@@ -2170,6 +2403,9 @@ impl StudioRuntime {
             StudioOverlayMsg::JumpToDiagnostic(idx) => {
                 self.workbench
                     .jump_to_diagnostic(&self.session.project, idx);
+            }
+            StudioOverlayMsg::AskAiFixDiagnostics => {
+                self.ask_ai_fix_diagnostics();
             }
             StudioOverlayMsg::SelectHierarchyNode(idx) => {
                 self.select_hierarchy_node(idx);
@@ -2854,6 +3090,37 @@ impl StudioRuntime {
         self.export_modal.status = "Export cancelled.".into();
     }
 
+    pub fn ask_ai_fix_diagnostics(&mut self) {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            self.authoring.ai_status = "AI authoring is disabled in Play mode.".into();
+            return;
+        }
+        if self.workbench.diagnostics.is_empty() {
+            self.authoring.ai_status = "No compiler diagnostics to fix.".into();
+            return;
+        }
+        let primary = self.workbench.diagnostics[0].clone();
+        let diag_summary: Vec<String> = self
+            .workbench
+            .diagnostics
+            .iter()
+            .take(4)
+            .map(|d| {
+                format!(
+                    "{}:{}:{}: [{}] {}",
+                    d.rel_path, d.line, d.col, d.code, d.message
+                )
+            })
+            .collect();
+        let prompt = format!(
+            "Fix diagnostic errors in `{}` ({}):\n\n{}",
+            primary.rel_path,
+            diag_summary.join("; "),
+            self.workbench.editor_buffer
+        );
+        self.submit_ai_request(TargetScope::ProjectWide { confirmed: true }, prompt);
+    }
+
     pub fn submit_ai_request(&mut self, scope: TargetScope, prompt: String) {
         let provider = match self.resolve_provider() {
             Ok(p) => p,
@@ -2920,6 +3187,9 @@ impl StudioRuntime {
             self.session
                 .accept_agent_job_live(&mut self.orchestrator, &prop.job_id, None)?;
         self.authoring.active_job_id = None;
+        self.workbench.diagnostics.clear();
+        self.workbench.editor_error = None;
+        self.workbench.editor_dirty = false;
         match outcome {
             LiveAcceptOutcome::Swapped { .. } => {
                 self.restore_selection_after_edit();
@@ -3711,6 +3981,7 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "workbench-tab-memory" => Some(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Memory)),
         "source-save-btn" => Some(StudioOverlayMsg::SourceEditorSave),
         "source-revert-btn" => Some(StudioOverlayMsg::SourceEditorRevert),
+        "diag-ai-fix-btn" | "diag-ai-fix-files-btn" => Some(StudioOverlayMsg::AskAiFixDiagnostics),
         "memory-add-btn" => Some(StudioOverlayMsg::AddMemoryEntry),
         "asset-browse-btn" => Some(StudioOverlayMsg::BrowseAssetFile),
         "export-browse-btn" => Some(StudioOverlayMsg::BrowseExportDir),

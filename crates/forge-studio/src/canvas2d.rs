@@ -141,12 +141,94 @@ pub fn pick_shape_at_logical<'a>(
     })
 }
 
-/// Real `iced::widget::canvas::Program` drawing all `Scene2D` shapes and selection outlines.
+/// Axis constraint for interactive 2D Canvas translation Gizmo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GizmoAxis {
+    X,
+    Y,
+    Free,
+}
+
+#[derive(Clone, Debug)]
+pub struct Gizmo2dDrag {
+    pub instance_name: String,
+    pub axis: GizmoAxis,
+    pub start_world: [f32; 2],
+    pub orig_pos: [f32; 2],
+    pub current_pos: [f32; 2],
+}
+
+const GIZMO_2D_LEN_PX: f32 = 48.0;
+
+pub fn gizmo_2d_handle_point(
+    shapes: &[VerifiedSceneShape],
+    selected_instance: Option<&str>,
+    viewport: &ViewportTransform,
+    bounds_size: Size,
+    axis: GizmoAxis,
+) -> Option<Point> {
+    let sel = selected_instance?;
+    let shape = shapes
+        .iter()
+        .find(|s| s.visible && s.instance_name == sel)?;
+    let center = world_to_canvas(shape.x, shape.y, viewport, bounds_size);
+    Some(match axis {
+        GizmoAxis::X => Point::new(center.x + GIZMO_2D_LEN_PX, center.y),
+        GizmoAxis::Y => Point::new(center.x, center.y - GIZMO_2D_LEN_PX),
+        GizmoAxis::Free => center,
+    })
+}
+
+pub fn hit_test_gizmo_2d(
+    shapes: &[VerifiedSceneShape],
+    selected_instance: Option<&str>,
+    viewport: &ViewportTransform,
+    bounds_size: Size,
+    logical_pt: [f32; 2],
+) -> Option<GizmoAxis> {
+    let sel = selected_instance?;
+    let shape = shapes
+        .iter()
+        .find(|s| s.visible && s.instance_name == sel)?;
+    let center = world_to_canvas(shape.x, shape.y, viewport, bounds_size);
+    let dx = logical_pt[0] - center.x;
+    let dy = logical_pt[1] - center.y;
+    if dx.abs() <= 9.0 && dy.abs() <= 9.0 {
+        return Some(GizmoAxis::Free);
+    }
+    if (8.0..=GIZMO_2D_LEN_PX + 10.0).contains(&dx) && dy.abs() <= 10.0 {
+        return Some(GizmoAxis::X);
+    }
+    if (-GIZMO_2D_LEN_PX - 10.0..=-8.0).contains(&dy) && dx.abs() <= 10.0 {
+        return Some(GizmoAxis::Y);
+    }
+    None
+}
+
+pub fn apply_gizmo_2d_drag(
+    drag: &Gizmo2dDrag,
+    viewport: &ViewportTransform,
+    logical_pt: [f32; 2],
+) -> [f32; 2] {
+    let cur_world = viewport.screen_to_world_2d(logical_pt);
+    let dx = cur_world[0] - drag.start_world[0];
+    let dy = cur_world[1] - drag.start_world[1];
+    match drag.axis {
+        GizmoAxis::X => [drag.orig_pos[0] + dx, drag.orig_pos[1]],
+        GizmoAxis::Y => [drag.orig_pos[0], drag.orig_pos[1] + dy],
+        GizmoAxis::Free => [drag.orig_pos[0] + dx, drag.orig_pos[1] + dy],
+    }
+}
+
+/// Real `iced::widget::canvas::Program` drawing all `Scene2D` shapes, selection outlines,
+/// and interactive Edit-mode translation Gizmo handles.
 #[derive(Clone, Debug)]
 pub struct Canvas2dProgram {
     pub shapes: Vec<VerifiedSceneShape>,
     pub viewport: ViewportTransform,
     pub selected_instance: Option<String>,
+    pub show_gizmo: bool,
+    pub gizmo_preview_pos: Option<(String, [f32; 2])>,
     pub accent_rgb: [f32; 3],
     pub sprites: BTreeMap<String, ImageHandle>,
 }
@@ -202,8 +284,13 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         }
 
         // Draw shapes in declared z-order with real fill colors and selection border.
+        let mut selected_center: Option<Point> = None;
         for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
-            let center = world_to_canvas(shape.x, shape.y, &self.viewport, bounds.size());
+            let (wx, wy) = match &self.gizmo_preview_pos {
+                Some((name, pos)) if *name == shape.instance_name => (pos[0], pos[1]),
+                _ => (shape.x, shape.y),
+            };
+            let center = world_to_canvas(wx, wy, &self.viewport, bounds.size());
             let w_px = (shape.width * zoom).max(6.0);
             let h_px = (shape.height * zoom).max(6.0);
             let top_left = Point::new(center.x - w_px * 0.5, center.y - h_px * 0.5);
@@ -237,6 +324,7 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                 .map(|sel| sel == shape.instance_name)
                 .unwrap_or(false);
             if is_selected {
+                selected_center = Some(center);
                 let pad = 4.0;
                 let hl_rect = Path::rectangle(
                     Point::new(top_left.x - pad, top_left.y - pad),
@@ -247,6 +335,32 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                     Stroke::default()
                         .with_color(Color::from_rgb(1.0, 0.86, 0.20))
                         .with_width(3.0),
+                );
+            }
+        }
+
+        if self.show_gizmo {
+            if let Some(c) = selected_center {
+                let x_tip = Point::new(c.x + GIZMO_2D_LEN_PX, c.y);
+                let y_tip = Point::new(c.x, c.y - GIZMO_2D_LEN_PX);
+                frame.stroke(
+                    &Path::line(c, x_tip),
+                    Stroke::default()
+                        .with_color(Color::from_rgb(0.95, 0.25, 0.25))
+                        .with_width(3.0),
+                );
+                frame.fill(&Path::circle(x_tip, 5.5), Color::from_rgb(0.95, 0.25, 0.25));
+                frame.stroke(
+                    &Path::line(c, y_tip),
+                    Stroke::default()
+                        .with_color(Color::from_rgb(0.25, 0.92, 0.42))
+                        .with_width(3.0),
+                );
+                frame.fill(&Path::circle(y_tip, 5.5), Color::from_rgb(0.25, 0.92, 0.42));
+                frame.fill_rectangle(
+                    Point::new(c.x - 6.0, c.y - 6.0),
+                    Size::new(12.0, 12.0),
+                    Color::from_rgb(0.25, 0.82, 0.98),
                 );
             }
         }
