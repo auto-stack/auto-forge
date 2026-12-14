@@ -85,4 +85,10 @@
 > |---|---|---|
 > | **PLAN-027** · AutoUI Style & Theme System Integration | `PLAN-024`、`PLAN-026` | **已完成并合入 `main`**（`plan027_autoui_theme` `3/3` 全绿，`auto-ui-compiler` Design Tokens 单源驱动 Studio `stella`/`Auto`/`Solarized`/`scaffold`/`zinc` 与 Product/`forge-player` `StyleClass` 渲染、`srgb_rgb8` `Rgba8UnormSrgb` 色彩校准与 `SD-THEME-01` 规范沉淀，`forge-player` 零禁用依赖，见 [027](../plans/archive/027-autoui-style-and-theme-system.md)） |
 >
+> **第 3.8 波（Wave 3.8 · 028 · 极简默认首屏与菜单配置弹窗）**：实施中。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-028** · Minimalist Default Launcher & Menu-Driven Config Windows | `PLAN-026`、`PLAN-027` | 默认首屏聚焦三选一（App / 2D / 3D）与提示词输入，Studio 默认隐藏侧边工作台与检查器，全部设置/工程管理/导出动作收口至顶部菜单弹窗（见 [028](../plans/028-minimalist-default-ui-and-menu-modals.md)） |
+>
 > **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `024–026` 完成前继续保持具名 `NOT_RUN`。
