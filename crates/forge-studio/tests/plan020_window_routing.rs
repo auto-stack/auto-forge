@@ -121,6 +121,10 @@ fn v_window_occluder_blocks_viewport_click() {
     assert!(rt.session.selection.is_none());
     assert_eq!(rt.product_events_dispatched, 0);
 
+    rt.handle_overlay_msg(forge_studio::studio_app::StudioOverlayMsg::ToggleInspector)
+        .unwrap();
+    comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+
     let insp_bounds = comp
         .studio_surface
         .widget_bounds(&rt.overlay_ui, Id::from("studio-inspector"))

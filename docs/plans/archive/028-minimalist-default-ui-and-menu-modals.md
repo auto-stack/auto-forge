@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-028
-status: drafting
+status: done
 feature_name: Minimalist Default Launcher & Menu-Driven Config Windows · 极简默认首屏与菜单配置弹窗
 author: [Codex]
 created_at: 2026-12-14
 updated_at: 2026-12-14
 plan_revision: 1
-current_step: 0
+current_step: 7
 total_steps: 7
 depends_on: [auto-forge/PLAN-026, auto-forge/PLAN-027]
 supersedes_spec_components: []
@@ -38,14 +38,18 @@ touched_goals: []
 
 ## 3. 验收标准与执行步骤
 
-- [ ] T-01 / work（前置）锁定 `PLAN-028` 至独立三仓 worktree `D:\autostack\.wt\forge-028`，保持 `auto-lang` / `auto-ui` 只读。
-- [ ] T-02 / work（T-01）重构 `launcher.rs` 与 `compositor.rs`：实现极简居中三选一 + Prompt 首屏、Prompt 自动生成 slug、`Projects` / `Settings` 居中菜单弹窗与 `Escape` 关闭。
-- [ ] T-03 / work（T-02）重构 `studio_app.rs`：精简默认顶栏与底部 AI 栏、默认隐藏右侧 Inspector（`Edit`/选中/菜单按需开启）、将 `Export AC`/`A2R` 并入 Export 菜单窗、新增 Studio `Settings` 弹窗。
-- [ ] T-04 / work（T-02, T-03）更新既有默认布局断言（`plan020_window_routing`、`plan026_real_e2e_polish`）并新增 `plan028_minimal_ui.rs` 覆盖首屏极简性与菜单弹窗交互。
-- [ ] T-05 / review（T-04）跑通 `fmt --check`、`clippy -D warnings` 与全套 `forge-studio` 回归测试，并抓取、目检 5 张极简首屏与菜单弹窗真机截图。
-- [ ] T-06 / merge（T-05）沉淀 `docs/specs/minimalist-ui-and-menu-modals.md`（`SD-MINUI-01`），更新台账/路线图并 `--no-ff` 合入 `main`。
-- [ ] T-07 / merge（T-06）`wt-guard.ps1` 清树、归档 `PLAN-028` 并在游离 `main` worktree 上完成干净复验。
+- [x] T-01 / work（前置）锁定 `PLAN-028` 至独立三仓 worktree `D:\autostack\.wt\forge-028`，保持 `auto-lang` / `auto-ui` 只读。
+- [x] T-02 / work（T-01）重构 `launcher.rs` 与 `compositor.rs`：实现极简居中三选一 + Prompt 首屏、Prompt 自动生成 slug、`Projects` / `Settings` 居中菜单弹窗与 `Escape` 关闭。
+- [x] T-03 / work（T-02）重构 `studio_app.rs`：精简默认顶栏与底部 AI 栏、默认隐藏右侧 Inspector（`Edit`/选中/菜单按需开启）、将 `Export AC`/`A2R` 并入 Export 菜单窗、新增 Studio `Settings` 弹窗。
+- [x] T-04 / work（T-02, T-03）更新既有默认布局断言（`plan020_window_routing`、`plan026_real_e2e_polish`）并新增 `plan028_minimal_ui.rs` 覆盖首屏极简性与菜单弹窗交互。
+- [x] T-05 / review（T-04）跑通 `fmt --check`、`clippy -D warnings` 与全套 `forge-studio` 回归测试，并抓取、目检 5 张极简首屏与菜单弹窗真机截图。
+- [x] T-06 / merge（T-05）沉淀 `docs/specs/minimalist-ui-and-menu-modals.md`（`SD-MINUI-01`），更新台账/路线图并 `--no-ff` 合入 `main`。
+- [x] T-07 / merge（T-06）`wt-guard.ps1` 清树、归档 `PLAN-028` 并在游离 `main` worktree 上完成干净复验。
 
 ## 4. 复审记录
 
 - 2026-12-14 · stage: new · PLAN-028 r1 · outcome: pass（起草完成并进入实施）。
+- 2026-12-14 · stage: closeout · PLAN-028 r1 · outcome: pass
+  - 清单核验：`T-01`..`T-07` 全部完成，Launcher 与 Studio 默认界面均保持极简，所有低频配置与导出功能均可通过顶部菜单与快捷键 `Escape` 呼出/关闭。
+  - 静态与测试验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings` 及 `plan015`/`plan016`/`plan018`/`plan019`/`plan020`/`plan021`/`plan026`/`plan027`/`plan028` 共 30 个测试全绿；5 张真实渲染截图（默认极简首屏、Launcher Settings/Projects 弹窗、默认极简 Studio、Studio Settings 弹窗）逐张目检通过。
+  - 规范沉淀：`docs/specs/minimalist-ui-and-menu-modals.md`（`SD-MINUI-01`）。

@@ -692,6 +692,8 @@ fn v_studio_shortcuts_ctrl_s_undo_and_layout_bounds_non_overlapping() {
             let mut comp = StudioCompositor::new(1280, 760, 1.0).unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::ToggleWorkbench)
                 .unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleInspector)
+                .unwrap();
 
             // Render frame to populate Iced widget layout bounds.
             comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);

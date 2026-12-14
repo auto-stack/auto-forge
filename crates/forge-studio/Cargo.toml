@@ -83,3 +83,7 @@ path = "tests/plan026_real_e2e_polish.rs"
 [[test]]
 name = "plan027_autoui_theme"
 path = "tests/plan027_autoui_theme.rs"
+
+[[test]]
+name = "plan028_minimal_ui"
+path = "tests/plan028_minimal_ui.rs"
