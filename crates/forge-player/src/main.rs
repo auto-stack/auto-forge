@@ -8,6 +8,7 @@
 //! - `--verify` (and legacy `--smoke`): fast console verification exit + optional `--report`
 //! - `--smoke-frames <N> --smoke-out <png>`: real offscreen GPU frame render & PNG capture
 
+mod autoui_theme;
 mod glb_loader;
 mod runtime_ui;
 
@@ -76,6 +77,33 @@ struct OutputManifest {
     entry_module: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleWidgetNode {
+    pub tag: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub onclick_msg: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub bind_field: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub text_index: Option<usize>,
+    #[serde(default)]
+    pub children: Vec<BundleWidgetNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleUiPresentation {
+    pub theme_family: String,
+    pub theme_mode: String,
+    #[serde(default)]
+    pub view_tree: Vec<BundleWidgetNode>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -86,6 +114,8 @@ struct StandaloneBundleManifest {
     uses_av_fallback: bool,
     asset_licenses: BTreeMap<String, String>,
     output_manifest: OutputManifest,
+    #[serde(default)]
+    ui_presentation: Option<BundleUiPresentation>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -259,9 +289,15 @@ fn resolve_bundle_dir(explicit: Option<PathBuf>) -> Result<PathBuf, PlayerError>
     Ok(parent.to_path_buf())
 }
 
-fn load_bundle_metadata(bundle_dir: &Path) -> Result<(String, OutputManifest), PlayerError> {
+fn load_bundle_metadata(
+    bundle_dir: &Path,
+) -> Result<(String, OutputManifest, Option<BundleUiPresentation>), PlayerError> {
     let bundle_path = bundle_dir.join("bundle-manifest.json");
-    let (product_name, manifest): (String, OutputManifest) = if bundle_path.is_file() {
+    let (product_name, manifest, ui_presentation): (
+        String,
+        OutputManifest,
+        Option<BundleUiPresentation>,
+    ) = if bundle_path.is_file() {
         let bm: StandaloneBundleManifest =
             serde_json::from_str(&fs::read_to_string(&bundle_path)?)?;
         if bm.format != "forge.standalone-bundle/1" {
@@ -275,7 +311,7 @@ fn load_bundle_metadata(bundle_dir: &Path) -> Result<(String, OutputManifest), P
                 "refusing AV fallback inside standalone product bundle".into(),
             ));
         }
-        (bm.product_name, bm.output_manifest)
+        (bm.product_name, bm.output_manifest, bm.ui_presentation)
     } else {
         let om: OutputManifest = serde_json::from_str(&fs::read_to_string(
             bundle_dir.join("output-manifest.json"),
@@ -285,7 +321,7 @@ fn load_bundle_metadata(bundle_dir: &Path) -> Result<(String, OutputManifest), P
                 "refusing AV fallback inside standalone product bundle".into(),
             ));
         }
-        (om.project_id.clone(), om)
+        (om.project_id.clone(), om, None)
     };
 
     if manifest.backend == OutputBackend::Av {
@@ -294,7 +330,7 @@ fn load_bundle_metadata(bundle_dir: &Path) -> Result<(String, OutputManifest), P
         ));
     }
 
-    Ok((product_name, manifest))
+    Ok((product_name, manifest, ui_presentation))
 }
 
 pub(crate) enum WidgetBackend {
@@ -1182,7 +1218,7 @@ fn run_verify_bundle(
     bundle_dir: &Path,
     send_messages: &[String],
 ) -> Result<PlayerSmokeReport, PlayerError> {
-    let (product_name, manifest) = load_bundle_metadata(bundle_dir)?;
+    let (product_name, manifest, _ui_presentation) = load_bundle_metadata(bundle_dir)?;
     let mut rt = open_cold_runtime(
         bundle_dir,
         &manifest,
@@ -1272,7 +1308,7 @@ fn run_smoke_frames_on_dir(
     send_messages: Vec<String>,
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
-    let (product_name, manifest) = load_bundle_metadata(bundle_dir)?;
+    let (product_name, manifest, ui_presentation) = load_bundle_metadata(bundle_dir)?;
     let rt = open_cold_runtime(bundle_dir, &manifest, width, height)?;
     runtime_ui::run_offscreen_smoke_frames(
         runtime_ui::OffscreenSmokeSpec {
@@ -1280,6 +1316,7 @@ fn run_smoke_frames_on_dir(
             backend: manifest.backend,
             shape: manifest.shape,
             asset_licenses: manifest.asset_licenses,
+            ui_presentation,
             bundle_dir: bundle_dir.to_path_buf(),
             send_messages,
             frames,
@@ -1382,7 +1419,7 @@ fn main() -> ExitCode {
         };
     }
 
-    let (product_name, manifest) = match load_bundle_metadata(&dir) {
+    let (product_name, manifest, ui_presentation) = match load_bundle_metadata(&dir) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("forge-player failed loading bundle: {e}");
@@ -1400,6 +1437,7 @@ fn main() -> ExitCode {
     if let Err(e) = runtime_ui::run_windowed(
         product_name,
         manifest.backend,
+        ui_presentation,
         dir,
         rt,
         args.width,

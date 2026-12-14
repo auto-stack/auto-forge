@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_theme_family() -> String {
+    "stella".to_string()
+}
+
+fn default_theme_mode() -> String {
+    "dark".to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherSettings {
     pub base_url: String,
@@ -15,6 +23,10 @@ pub struct LauncherSettings {
     pub api_key_env: String,
     pub workspace_root: PathBuf,
     pub prefer_remote_provider: bool,
+    #[serde(default = "default_theme_family")]
+    pub theme_family: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
 }
 
 impl LauncherSettings {
@@ -25,6 +37,8 @@ impl LauncherSettings {
             api_key_env: "AUTOFORGE_API_KEY".to_string(),
             workspace_root: home.join("projects"),
             prefer_remote_provider: false,
+            theme_family: default_theme_family(),
+            theme_mode: default_theme_mode(),
         }
     }
 }

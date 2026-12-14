@@ -1,6 +1,7 @@
 //! Desktop Launcher UI, starter prototype agent fallback, and provider configuration panel.
 
 use crate::settings::LauncherSettings;
+use crate::theme::{ResolvedThemeTokens, ThemeFamily, ThemeMode};
 use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use forge_agent::{
     AgentError, AgentPort, CancelToken, ContextSnapshot, Proposal, ProposalFilePatch,
@@ -11,8 +12,8 @@ use forge_app::{
     RecentProjectEntry, RecentProjectsStore, TemplateRegistry,
 };
 use forge_project::FileEditKind;
-use iced::widget::{button, column, container, row, text, text_input};
-use iced::{Alignment, Border, Color, Length};
+use iced::widget::{button, column, container, row, text, text_input, themer};
+use iced::{Alignment, Color, Length};
 use iced_wgpu::core::widget::Id;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +44,8 @@ pub enum LauncherMsg {
     BaseUrlChanged(String),
     ModelChanged(String),
     ApiKeyEnvChanged(String),
+    SelectThemeFamily(String),
+    SelectThemeMode(String),
     SaveSettings,
     CreatePrototype,
     TrialInteract,
@@ -62,6 +65,7 @@ pub enum LauncherCommand {
     TrialDiscard,
     CancelTrial,
     SaveSettings,
+    ThemeChanged,
     OpenRecent(usize),
 }
 
@@ -76,6 +80,8 @@ pub struct LauncherSurfaceUi {
     pub base_url: String,
     pub model: String,
     pub api_key_env: String,
+    pub theme_family: String,
+    pub theme_mode: String,
     pub status_message: String,
     pub trial_in_flight: bool,
     pub trial_stage: String,
@@ -95,6 +101,8 @@ impl LauncherSurfaceUi {
             base_url: settings.base_url.clone(),
             model: settings.model.clone(),
             api_key_env: settings.api_key_env.clone(),
+            theme_family: settings.theme_family.clone(),
+            theme_mode: settings.theme_mode.clone(),
             status_message: "Choose App / 2D Game / 3D Game and describe your prototype."
                 .to_string(),
             trial_in_flight: false,
@@ -113,6 +121,8 @@ impl LauncherSurfaceUi {
         self.base_url = settings.base_url.clone();
         self.model = settings.model.clone();
         self.api_key_env = settings.api_key_env.clone();
+        self.theme_family = settings.theme_family.clone();
+        self.theme_mode = settings.theme_mode.clone();
         self.recent_entries = recents.to_vec();
     }
 
@@ -144,6 +154,8 @@ impl SurfaceUi for LauncherSurfaceUi {
     type Message = LauncherMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
+        let t_kind = tokens.clone();
         let kind_badge = |kind: PrototypeKind, label: &'static str| {
             let active = self.selected_kind == kind;
             let txt = if active {
@@ -151,19 +163,42 @@ impl SurfaceUi for LauncherSurfaceUi {
             } else {
                 label.to_string()
             };
-            button(text(txt)).on_press(LauncherMsg::SelectKind(kind))
+            let tk = t_kind.clone();
+            button(text(txt).size(13))
+                .on_press(LauncherMsg::SelectKind(kind))
+                .style(move |_, status| tk.button_tab_style(active, status))
         };
 
+        let t_hdr_btn = tokens.clone();
         let header = row![
-            text("AutoForge V2 Studio Launcher").size(26),
+            text("AutoForge V2 Studio Launcher")
+                .size(26)
+                .color(tokens.foreground),
+            container(
+                text(format!(
+                    "AutoUI · {} ({})",
+                    tokens.family.as_str(),
+                    tokens.mode.as_str()
+                ))
+                .size(11)
+            )
+            .padding([4, 8])
+            .style({
+                let t = tokens.clone();
+                move |_| t.surface_badge()
+            }),
             container(text("")).width(Length::Fill),
             container(
-                button(text(if self.show_settings {
-                    "Hide Settings"
-                } else {
-                    "Provider Settings"
-                }))
+                button(
+                    text(if self.show_settings {
+                        "Hide Settings"
+                    } else {
+                        "Settings & Theme"
+                    })
+                    .size(13),
+                )
                 .on_press(LauncherMsg::ToggleSettings)
+                .style(move |_, status| t_hdr_btn.button_secondary_style(status))
             )
             .id(Id::from("launcher-settings-toggle")),
         ]
@@ -171,7 +206,9 @@ impl SurfaceUi for LauncherSurfaceUi {
         .align_y(Alignment::Center);
 
         let kind_row = row![
-            text("Project Kind:").size(14),
+            text("Project Kind:")
+                .size(14)
+                .color(tokens.muted_foreground),
             container(kind_badge(PrototypeKind::App, "App")).id(Id::from("kind-app")),
             container(kind_badge(PrototypeKind::Game2D, "2D Game")).id(Id::from("kind-game2d")),
             container(kind_badge(PrototypeKind::Game3D, "3D Game")).id(Id::from("kind-game3d")),
@@ -179,47 +216,60 @@ impl SurfaceUi for LauncherSurfaceUi {
         .spacing(10)
         .align_y(Alignment::Center);
 
+        let t_in1 = tokens.clone();
         let name_input = container(
             text_input(
                 "Project folder name (e.g. lantern_island)",
                 &self.project_name,
             )
             .on_input(LauncherMsg::ProjectNameChanged)
-            .style(crate::studio_app::dark_input_style)
+            .style(move |_, status| t_in1.text_input_style(status))
             .padding(8),
         )
         .id(Id::from("launcher-project-name"))
         .width(Length::Fill);
 
+        let t_in2 = tokens.clone();
         let prompt_input = container(
             text_input(
                 "Describe what to build (e.g. ocean notes app or sunlit 3D beacon)...",
                 &self.prompt_draft,
             )
             .on_input(LauncherMsg::PromptChanged)
-            .style(crate::studio_app::dark_input_style)
+            .style(move |_, status| t_in2.text_input_style(status))
             .padding(8),
         )
         .id(Id::from("launcher-prompt"))
         .width(Length::Fill);
 
-        let create_btn =
-            container(button(text("Create Prototype")).on_press(LauncherMsg::CreatePrototype))
-                .id(Id::from("launcher-create"));
+        let t_create = tokens.clone();
+        let create_btn = container(
+            button(text("Create Prototype").size(14))
+                .on_press(LauncherMsg::CreatePrototype)
+                .style(move |_, status| t_create.button_primary_style(status)),
+        )
+        .id(Id::from("launcher-create"));
 
         let mut action_row = row![create_btn].spacing(10);
         if self.trial_in_flight {
+            let t_cancel = tokens.clone();
             action_row = action_row.push(
-                container(button(text("Cancel Generation")).on_press(LauncherMsg::CancelTrial))
-                    .id(Id::from("launcher-trial-cancel")),
+                container(
+                    button(text("Cancel Generation").size(13))
+                        .on_press(LauncherMsg::CancelTrial)
+                        .style(move |_, status| t_cancel.button_destructive_style(status)),
+                )
+                .id(Id::from("launcher-trial-cancel")),
             );
         }
 
         let mut left_col = column![
             kind_row,
-            text("Project Folder Name").size(13),
+            text("Project Folder Name")
+                .size(13)
+                .color(tokens.muted_foreground),
             name_input,
-            text("Prompt").size(13),
+            text("Prompt").size(13).color(tokens.muted_foreground),
             prompt_input,
             action_row,
         ]
@@ -227,10 +277,18 @@ impl SurfaceUi for LauncherSurfaceUi {
         .width(Length::FillPortion(3));
 
         if self.trial_in_flight && !self.trial_stage.is_empty() {
-            left_col = left_col.push(text(format!("Staging Trial: {}", self.trial_stage)).size(12));
+            left_col = left_col.push(
+                text(format!("Staging Trial: {}", self.trial_stage))
+                    .size(12)
+                    .color(tokens.info),
+            );
         }
 
         if let Some(trial) = &self.trial {
+            let t_tri1 = tokens.clone();
+            let t_tri2 = tokens.clone();
+            let t_tri3 = tokens.clone();
+            let t_card = tokens.clone();
             let trial_card = container(
                 column![
                     text(format!(
@@ -240,7 +298,9 @@ impl SurfaceUi for LauncherSurfaceUi {
                         trial.theme
                     ))
                     .size(14),
-                    text(format!("Prompt: {}", trial.prompt)).size(12),
+                    text(format!("Prompt: {}", trial.prompt))
+                        .size(12)
+                        .color(tokens.muted_foreground),
                     text(format!(
                         "Live Preview ({} interactions): {}",
                         trial.interactions, trial.observation_summary
@@ -248,17 +308,21 @@ impl SurfaceUi for LauncherSurfaceUi {
                     .size(12),
                     row![
                         container(
-                            button(text("Try Interaction")).on_press(LauncherMsg::TrialInteract)
+                            button(text("Try Interaction").size(12))
+                                .on_press(LauncherMsg::TrialInteract)
+                                .style(move |_, status| t_tri1.button_secondary_style(status))
                         )
                         .id(Id::from("launcher-trial-interact")),
                         container(
-                            button(text("Accept & Create Project"))
+                            button(text("Accept & Create Project").size(12))
                                 .on_press(LauncherMsg::TrialAccept)
+                                .style(move |_, status| t_tri2.button_primary_style(status))
                         )
                         .id(Id::from("launcher-trial-accept")),
                         container(
-                            button(text("Discard / Retry Prompt"))
+                            button(text("Discard / Retry Prompt").size(12))
                                 .on_press(LauncherMsg::TrialDiscard)
+                                .style(move |_, status| t_tri3.button_destructive_style(status))
                         )
                         .id(Id::from("launcher-trial-discard")),
                     ]
@@ -268,64 +332,148 @@ impl SurfaceUi for LauncherSurfaceUi {
             )
             .id(Id::from("launcher-trial-card"))
             .padding(12)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.13, 0.19, 0.27))),
-                border: Border {
-                    color: Color::from_rgb(0.32, 0.72, 0.56),
-                    width: 1.5,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_| t_card.surface_muted_banner(t_card.success));
             left_col = left_col.push(trial_card);
         }
 
         if self.show_settings {
+            let active_family = ThemeFamily::from_name(&self.theme_family);
+            let active_mode = ThemeMode::from_name(&self.theme_mode);
+            let fam_btn = |fam_id: &'static str, label: &'static str| {
+                let is_act = active_family == ThemeFamily::from_name(fam_id);
+                let tf = tokens.clone();
+                container(
+                    button(
+                        text(if is_act {
+                            format!("{label} *")
+                        } else {
+                            label.to_string()
+                        })
+                        .size(11),
+                    )
+                    .on_press(LauncherMsg::SelectThemeFamily(fam_id.to_string()))
+                    .style(move |_, status| tf.button_tab_style(is_act, status)),
+                )
+                .id(Id::from(format!(
+                    "launcher-theme-family-{}",
+                    fam_id.to_ascii_lowercase()
+                )))
+            };
+            let mode_btn = |m_id: &'static str, label: &'static str| {
+                let is_act = active_mode == ThemeMode::from_name(m_id);
+                let tm = tokens.clone();
+                container(
+                    button(
+                        text(if is_act {
+                            format!("{label} *")
+                        } else {
+                            label.to_string()
+                        })
+                        .size(11),
+                    )
+                    .on_press(LauncherMsg::SelectThemeMode(m_id.to_string()))
+                    .style(move |_, status| tm.button_tab_style(is_act, status)),
+                )
+                .id(Id::from(format!("launcher-theme-mode-{m_id}")))
+            };
+            let t_s1 = tokens.clone();
+            let t_s2 = tokens.clone();
+            let t_s3 = tokens.clone();
+            let t_save = tokens.clone();
+            let t_panel = tokens.clone();
             let settings_panel = container(
                 column![
-                    text("Local Provider Settings (User Home Isolated)").size(15),
-                    text("Base URL").size(12),
-                    container(
-                        text_input("https://...", &self.base_url)
-                            .on_input(LauncherMsg::BaseUrlChanged)
-                            .style(crate::studio_app::dark_input_style)
-                            .padding(6),
-                    )
-                    .id(Id::from("settings-base-url")),
-                    text("Model").size(12),
-                    container(
-                        text_input("model id", &self.model)
-                            .on_input(LauncherMsg::ModelChanged)
-                            .style(crate::studio_app::dark_input_style)
-                            .padding(6),
-                    )
-                    .id(Id::from("settings-model")),
-                    text("API Key Env Var Name (value stays outside project files)").size(12),
-                    container(
-                        text_input("AUTOFORGE_API_KEY", &self.api_key_env)
-                            .on_input(LauncherMsg::ApiKeyEnvChanged)
-                            .style(crate::studio_app::dark_input_style)
-                            .padding(6),
-                    )
-                    .id(Id::from("settings-api-key-env")),
-                    container(button(text("Save Settings")).on_press(LauncherMsg::SaveSettings))
+                    text("AutoUI Studio Theme & Settings").size(14),
+                    row![
+                        text("Theme:").size(11).color(tokens.muted_foreground),
+                        fam_btn("stella", "Stella"),
+                        fam_btn("Auto", "Auto"),
+                        fam_btn("Solarized", "Solarized"),
+                        fam_btn("scaffold", "Scaffold"),
+                        fam_btn("zinc", "Zinc"),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                    row![
+                        text("Mode:").size(11).color(tokens.muted_foreground),
+                        mode_btn("dark", "Dark"),
+                        mode_btn("light", "Light"),
+                        mode_btn("system", "System"),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                    row![
+                        text("Base URL")
+                            .size(12)
+                            .color(tokens.muted_foreground)
+                            .width(96),
+                        container(
+                            text_input("https://...", &self.base_url)
+                                .on_input(LauncherMsg::BaseUrlChanged)
+                                .style(move |_, status| t_s1.text_input_style(status))
+                                .padding(4),
+                        )
+                        .id(Id::from("settings-base-url"))
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
+                        text("Model")
+                            .size(12)
+                            .color(tokens.muted_foreground)
+                            .width(96),
+                        container(
+                            text_input("model id", &self.model)
+                                .on_input(LauncherMsg::ModelChanged)
+                                .style(move |_, status| t_s2.text_input_style(status))
+                                .padding(4),
+                        )
+                        .id(Id::from("settings-model"))
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
+                        text("API Key Env")
+                            .size(12)
+                            .color(tokens.muted_foreground)
+                            .width(96),
+                        container(
+                            text_input("AUTOFORGE_API_KEY", &self.api_key_env)
+                                .on_input(LauncherMsg::ApiKeyEnvChanged)
+                                .style(move |_, status| t_s3.text_input_style(status))
+                                .padding(4),
+                        )
+                        .id(Id::from("settings-api-key-env"))
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
+                        container(
+                            button(text("Save Settings").size(12))
+                                .on_press(LauncherMsg::SaveSettings)
+                                .style(move |_, status| t_save.button_primary_style(status)),
+                        )
                         .id(Id::from("settings-save")),
+                        text("(env var value stays outside project files)")
+                            .size(11)
+                            .color(tokens.muted_foreground),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
                 ]
-                .spacing(6),
+                .spacing(5),
             )
-            .padding(12)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.14, 0.17, 0.24))),
-                border: Border {
-                    color: Color::from_rgb(0.32, 0.48, 0.82),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            });
+            .padding(10)
+            .style(move |_| t_panel.surface_card());
             left_col = left_col.push(settings_panel);
         }
 
+        let t_open_in = tokens.clone();
+        let t_browse = tokens.clone();
+        let t_open = tokens.clone();
         let mut recents_col = column![
             text("Open Existing Project").size(15),
             row![
@@ -335,15 +483,23 @@ impl SurfaceUi for LauncherSurfaceUi {
                         &self.open_project_path
                     )
                     .on_input(LauncherMsg::OpenPathChanged)
-                    .style(crate::studio_app::dark_input_style)
+                    .style(move |_, status| t_open_in.text_input_style(status))
                     .padding(6),
                 )
                 .id(Id::from("launcher-open-path"))
                 .width(Length::Fill),
-                container(button(text("Browse...")).on_press(LauncherMsg::BrowseOpenPath))
-                    .id(Id::from("launcher-browse-btn")),
-                container(button(text("Open Project")).on_press(LauncherMsg::OpenProjectPath))
-                    .id(Id::from("launcher-open-btn")),
+                container(
+                    button(text("Browse...").size(12))
+                        .on_press(LauncherMsg::BrowseOpenPath)
+                        .style(move |_, status| t_browse.button_secondary_style(status)),
+                )
+                .id(Id::from("launcher-browse-btn")),
+                container(
+                    button(text("Open Project").size(12))
+                        .on_press(LauncherMsg::OpenProjectPath)
+                        .style(move |_, status| t_open.button_primary_style(status)),
+                )
+                .id(Id::from("launcher-open-btn")),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -351,7 +507,11 @@ impl SurfaceUi for LauncherSurfaceUi {
         ]
         .spacing(8);
         if self.recent_entries.is_empty() {
-            recents_col = recents_col.push(text("No recent projects yet.").size(13));
+            recents_col = recents_col.push(
+                text("No recent projects yet.")
+                    .size(13)
+                    .color(tokens.muted_foreground),
+            );
         } else {
             for (idx, entry) in self.recent_entries.iter().take(6).enumerate() {
                 let label = format!(
@@ -361,36 +521,33 @@ impl SurfaceUi for LauncherSurfaceUi {
                     entry.revision_seq,
                     entry.root.display()
                 );
-                let btn = container(button(text(label)).on_press(LauncherMsg::OpenRecent(idx)))
-                    .id(Id::from(format!("recent-{idx}")))
-                    .width(Length::Fill);
+                let t_rec = tokens.clone();
+                let btn = container(
+                    button(text(label).size(12))
+                        .on_press(LauncherMsg::OpenRecent(idx))
+                        .style(move |_, status| t_rec.button_secondary_style(status)),
+                )
+                .id(Id::from(format!("recent-{idx}")))
+                .width(Length::Fill);
                 recents_col = recents_col.push(btn);
             }
         }
 
+        let t_rec_box = tokens.clone();
         let recents_box = container(recents_col)
             .id(Id::from("launcher-recents"))
             .padding(12)
             .width(Length::FillPortion(2))
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.12, 0.15, 0.21))),
-                border: Border {
-                    color: Color::from_rgb(0.28, 0.34, 0.46),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_| t_rec_box.surface_card());
 
+        let t_status = tokens.clone();
         let status_bar = container(text(&self.status_message).size(13))
             .padding(8)
             .width(Length::Fill)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.10, 0.12, 0.17))),
-                ..Default::default()
-            });
+            .style(move |_| t_status.surface_toolbar());
 
-        container(
+        let t_root = tokens.clone();
+        let root: SurfaceElement<'_, Self::Message> = container(
             column![
                 header,
                 row![left_col, recents_box].spacing(20).height(Length::Fill),
@@ -402,11 +559,13 @@ impl SurfaceUi for LauncherSurfaceUi {
         .padding(24)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| iced::widget::container::Style {
-            text_color: Some(Color::from_rgb(0.93, 0.96, 1.0)),
+        .style(move |_| iced::widget::container::Style {
+            text_color: Some(t_root.foreground),
             ..Default::default()
         })
-        .into()
+        .into();
+
+        themer(Some(tokens.iced_theme()), root).into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -427,6 +586,14 @@ impl SurfaceUi for LauncherSurfaceUi {
             LauncherMsg::BaseUrlChanged(v) => self.base_url = v,
             LauncherMsg::ModelChanged(v) => self.model = v,
             LauncherMsg::ApiKeyEnvChanged(v) => self.api_key_env = v,
+            LauncherMsg::SelectThemeFamily(fam) => {
+                self.theme_family = ThemeFamily::from_name(&fam).as_str().to_string();
+                self.pending_cmd = Some(LauncherCommand::ThemeChanged);
+            }
+            LauncherMsg::SelectThemeMode(mode) => {
+                self.theme_mode = ThemeMode::from_name(&mode).as_str().to_string();
+                self.pending_cmd = Some(LauncherCommand::ThemeChanged);
+            }
             LauncherMsg::SaveSettings => {
                 self.pending_cmd = Some(LauncherCommand::SaveSettings);
             }
@@ -452,7 +619,7 @@ impl SurfaceUi for LauncherSurfaceUi {
     }
 
     fn background(&self) -> Color {
-        Color::from_rgb(0.08, 0.10, 0.14)
+        ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode).background
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

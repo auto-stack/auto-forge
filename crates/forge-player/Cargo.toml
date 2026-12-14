@@ -15,6 +15,7 @@ ace-av = { path = "../../../auto-lang/crates/av" }
 ace-av-core = { path = "../../../auto-lang/crates/av-core" }
 ace-native = { path = "../../../auto-lang/crates/native" }
 autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
+auto-ui-compiler = { path = "../../../auto-ui/crates/auto-ui-compiler" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
 glam = "0.34"
 gltf = "1.4"

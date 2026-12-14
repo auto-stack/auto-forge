@@ -1,9 +1,10 @@
 //! Windowed (`winit` + `wgpu`) and offscreen (`--smoke-frames`) GPU presentation
 //! for cold AC / A2R standalone bundles (`WidgetApp`, `Topdown2d`, `Scene3d`).
 
+use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
-    check_non_blank_png, ColdRuntime, OutputBackend, PlayerError, PlayerSmokeReport, ProductShape,
-    SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    check_non_blank_png, BundleUiPresentation, BundleWidgetNode, ColdRuntime, OutputBackend,
+    PlayerError, PlayerSmokeReport, ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -14,8 +15,8 @@ use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::HostRow;
 use glam::Vec3;
 use iced::widget::image::Handle as ImageHandle;
-use iced::widget::{button, canvas, column, container, row, text, text_input, Canvas};
-use iced::{mouse, Alignment, Border, Color, Length, Point, Rectangle, Size};
+use iced::widget::{button, canvas, column, container, row, text, text_input, themer, Canvas};
+use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Size};
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::Event;
 use iced_wgpu::wgpu;
@@ -95,6 +96,191 @@ pub struct PlayerIcedUi {
     pub tick_world: Option<[f32; 2]>,
     pub sprite_handles: BTreeMap<String, ImageHandle>,
     pub pending_dispatches: Vec<String>,
+    pub(crate) ui_presentation: Option<BundleUiPresentation>,
+}
+
+fn wrap_player_box<'a, M: 'a>(
+    inner: Element<'a, M, iced::Theme, iced_wgpu::Renderer>,
+    box_style: &PlayerBoxStyle,
+) -> Element<'a, M, iced::Theme, iced_wgpu::Renderer> {
+    if !box_style.has_box_chrome() && !box_style.fill_width && !box_style.fill_height {
+        return inner;
+    }
+    let mut c = container(inner);
+    if let Some(pad) = box_style.padding {
+        c = c.padding(pad);
+    }
+    if box_style.fill_width {
+        c = c.width(Length::Fill);
+    }
+    if box_style.fill_height {
+        c = c.height(Length::Fill);
+    }
+    if box_style.align_center {
+        c = c.align_x(Alignment::Center);
+    }
+    if box_style.has_box_chrome() {
+        let st = box_style.clone();
+        c = c.style(move |_| st.to_container_style());
+    }
+    c.into()
+}
+
+fn render_player_bundle_node<'a>(
+    node: &'a BundleWidgetNode,
+    texts: &'a [String],
+    input_fields: &'a BTreeMap<String, String>,
+    tokens: &PlayerThemeTokens,
+) -> Element<'a, PlayerUiMsg, iced::Theme, iced_wgpu::Renderer> {
+    let box_style = PlayerBoxStyle::from_class_str(node.style.as_deref(), tokens);
+    match node.tag.as_str() {
+        "col" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            if let Some(align) = box_style.align_opt() {
+                c = c.align_x(align);
+            }
+            for child in &node.children {
+                c = c.push(render_player_bundle_node(
+                    child,
+                    texts,
+                    input_fields,
+                    tokens,
+                ));
+            }
+            wrap_player_box(c.into(), &box_style)
+        }
+        "row" => {
+            let mut r = row![]
+                .spacing(box_style.gap.unwrap_or(8.0))
+                .align_y(Alignment::Center);
+            for child in &node.children {
+                r = r.push(render_player_bundle_node(
+                    child,
+                    texts,
+                    input_fields,
+                    tokens,
+                ));
+            }
+            wrap_player_box(r.into(), &box_style)
+        }
+        "text" => {
+            let display = node
+                .text_index
+                .and_then(|idx| texts.get(idx))
+                .cloned()
+                .or_else(|| node.label.clone())
+                .unwrap_or_default();
+            let mut txt = text(display).size(box_style.text_size.unwrap_or(16.0));
+            if let Some(c) = box_style.text_color {
+                txt = txt.color(c);
+            }
+            wrap_player_box(txt.into(), &box_style)
+        }
+        "input" | "text_input" => {
+            let field_key = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "input".to_string());
+            let placeholder = node
+                .placeholder
+                .as_deref()
+                .or(node.label.as_deref())
+                .unwrap_or("Enter text...");
+            let current = input_fields
+                .get(&field_key)
+                .map(String::as_str)
+                .unwrap_or("");
+            let id_key = format!("player-input-{field_key}");
+            let t_in = tokens.clone();
+            let ti = text_input(placeholder, current)
+                .on_input(move |s| PlayerUiMsg::InputChanged(field_key.clone(), s))
+                .style(move |_, status| t_in.text_input_style(status))
+                .padding(8)
+                .size(box_style.text_size.unwrap_or(14.0));
+            container(ti)
+                .id(Id::from(id_key))
+                .width(Length::Fill)
+                .into()
+        }
+        "button" => {
+            let msg = node
+                .onclick_msg
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "Interact".to_string());
+            let label = node.label.clone().unwrap_or_else(|| msg.clone());
+            let bs = box_style.clone();
+            let t_btn = tokens.clone();
+            let btn = button(text(label).size(bs.text_size.unwrap_or(14.0)))
+                .on_press(PlayerUiMsg::TriggerHandler(msg.clone()))
+                .style(move |_, status| {
+                    if bs.bg.is_some() || bs.text_color.is_some() || bs.radius.is_some() {
+                        let base_bg = bs.bg.unwrap_or(t_btn.primary);
+                        let bg = match status {
+                            button::Status::Hovered => Color::from_rgba(
+                                (base_bg.r + 0.08).min(1.0),
+                                (base_bg.g + 0.08).min(1.0),
+                                (base_bg.b + 0.08).min(1.0),
+                                base_bg.a,
+                            ),
+                            button::Status::Pressed => Color::from_rgba(
+                                base_bg.r * 0.85,
+                                base_bg.g * 0.85,
+                                base_bg.b * 0.85,
+                                base_bg.a,
+                            ),
+                            _ => base_bg,
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            text_color: bs.text_color.unwrap_or_else(|| contrast_fg_on(base_bg)),
+                            border: Border {
+                                color: bs.border_color.unwrap_or(t_btn.border),
+                                width: bs.border_width.unwrap_or(1.0),
+                                radius: bs.radius.unwrap_or(6.0).into(),
+                            },
+                            ..Default::default()
+                        }
+                    } else {
+                        t_btn.button_primary_style(status)
+                    }
+                });
+            container(btn)
+                .id(Id::from(format!("player-btn-{msg}")))
+                .into()
+        }
+        _ => {
+            if node.children.is_empty() {
+                let fallback = node.label.clone().unwrap_or_default();
+                let mut txt = text(fallback).size(box_style.text_size.unwrap_or(14.0));
+                if let Some(c) = box_style.text_color {
+                    txt = txt.color(c);
+                }
+                wrap_player_box(txt.into(), &box_style)
+            } else {
+                let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
+                for child in &node.children {
+                    c = c.push(render_player_bundle_node(
+                        child,
+                        texts,
+                        input_fields,
+                        tokens,
+                    ));
+                }
+                wrap_player_box(c.into(), &box_style)
+            }
+        }
+    }
+}
+
+impl PlayerIcedUi {
+    fn tokens(&self) -> PlayerThemeTokens {
+        match &self.ui_presentation {
+            Some(pres) => PlayerThemeTokens::resolve(&pres.theme_family, &pres.theme_mode),
+            None => PlayerThemeTokens::resolve("scaffold", "light"),
+        }
+    }
 }
 
 impl SurfaceUi for PlayerIcedUi {
@@ -107,6 +293,7 @@ impl SurfaceUi for PlayerIcedUi {
             OutputBackend::Av => "AV",
         };
         if self.is_topdown {
+            let tokens = PlayerThemeTokens::resolve("stella", "dark");
             let actor = if self.scene_node_name.is_empty() {
                 "Actor"
             } else {
@@ -116,24 +303,37 @@ impl SurfaceUi for PlayerIcedUi {
                 .tick_world
                 .map(|p| format!("{actor} ({:.2}, {:.2})", p[0], p[1]))
                 .unwrap_or_else(|| format!("Entities: {}", self.rows.len()));
+            let t_hud = tokens.clone();
             let hud = container(
                 row![
                     text(format!("{} · {backend_label}", self.product_name)).size(15),
-                    text(world_label).size(13),
-                    text("WASD / Arrows to move · Esc to quit").size(12),
+                    text(world_label).size(13).color(tokens.muted_foreground),
+                    text("WASD / Arrows to move · Esc to quit")
+                        .size(12)
+                        .color(tokens.muted_foreground),
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),
             )
             .padding(10)
             .width(Length::Fill)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.08, 0.11, 0.18))),
-                text_color: Some(Color::WHITE),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    t_hud.card.r,
+                    t_hud.card.g,
+                    t_hud.card.b,
+                    0.94,
+                ))),
+                text_color: Some(t_hud.card_foreground),
+                border: Border {
+                    color: t_hud.border,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
                 ..Default::default()
             });
 
-            return column![
+            let content: SurfaceElement<'_, Self::Message> = column![
                 hud,
                 container(
                     Canvas::new(PlayerCanvas2d {
@@ -149,84 +349,132 @@ impl SurfaceUi for PlayerIcedUi {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+            return themer(Some(tokens.iced_theme()), content).into();
         }
 
+        let tokens = self.tokens();
+        let header_fg = tokens.primary_foreground;
+        let t_hdr = tokens.clone();
         let header = container(
             row![
-                text(&self.product_name).size(22),
-                text(format!("{backend_label} · Cold Native Executable")).size(14),
+                text(&self.product_name).size(22).color(header_fg),
+                text(format!(
+                    "{backend_label} · Cold Native · {} ({})",
+                    tokens.family_name, tokens.mode_name
+                ))
+                .size(13)
+                .color(header_fg),
             ]
             .spacing(16)
             .align_y(Alignment::Center),
         )
         .padding(16)
         .width(Length::Fill)
-        .style(|_| iced::widget::container::Style {
-            background: Some(iced::Background::Color(Color::from_rgb(0.14, 0.34, 0.68))),
-            text_color: Some(Color::WHITE),
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(t_hdr.primary)),
+            text_color: Some(t_hdr.primary_foreground),
             border: Border {
-                color: Color::from_rgb(0.84, 0.89, 0.97),
+                color: t_hdr.border,
                 width: 1.5,
                 radius: 8.0.into(),
             },
             ..Default::default()
         });
 
-        let mut text_col = column![text("Live Product Output").size(14)].spacing(6);
-        if self.texts.is_empty() {
-            text_col = text_col.push(text("(ready)").size(18));
-        } else {
-            for line in &self.texts {
-                text_col = text_col.push(text(line).size(17));
+        let has_styled_tree = self
+            .ui_presentation
+            .as_ref()
+            .is_some_and(|p| !p.view_tree.is_empty());
+
+        let mut root_col = column![header].spacing(14);
+        if has_styled_tree {
+            let tree = &self.ui_presentation.as_ref().unwrap().view_tree;
+            let mut styled_col = column![].spacing(10);
+            for node in tree {
+                styled_col = styled_col.push(render_player_bundle_node(
+                    node,
+                    &self.texts,
+                    &self.input_fields,
+                    &tokens,
+                ));
             }
-        }
-
-        let card = container(text_col)
-            .id(Id::from("player-texts"))
-            .padding(18)
-            .width(Length::Fill)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.95, 0.96, 0.99))),
-                text_color: Some(Color::from_rgb(0.10, 0.13, 0.20)),
-                border: Border {
-                    color: Color::from_rgb(0.75, 0.80, 0.88),
-                    width: 1.5,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            });
-
-        let mut root_col = column![header, card].spacing(14);
-        for (field, val) in &self.input_fields {
-            let f_key = field.clone();
+            if !self.texts.is_empty() {
+                styled_col = styled_col.push(
+                    text(format!("State: {}", self.texts.join(" | ")))
+                        .size(12)
+                        .color(tokens.muted_foreground),
+                );
+            }
+            let t_card = tokens.clone();
             root_col = root_col.push(
-                container(
-                    text_input(field, val)
-                        .on_input(move |s| PlayerUiMsg::InputChanged(f_key.clone(), s))
-                        .padding(8),
-                )
-                .id(Id::from(format!("player-input-{field}")))
-                .width(Length::Fill),
+                container(styled_col)
+                    .id(Id::from("player-texts"))
+                    .padding(16)
+                    .width(Length::Fill)
+                    .style(move |_| t_card.surface_card()),
             );
+        } else {
+            let mut text_col = column![text("Live Product Output")
+                .size(14)
+                .color(tokens.muted_foreground)]
+            .spacing(6);
+            if self.texts.is_empty() {
+                text_col = text_col.push(text("(ready)").size(18));
+            } else {
+                for line in &self.texts {
+                    text_col = text_col.push(text(line).size(17));
+                }
+            }
+
+            let t_card = tokens.clone();
+            let card = container(text_col)
+                .id(Id::from("player-texts"))
+                .padding(18)
+                .width(Length::Fill)
+                .style(move |_| t_card.surface_card());
+            root_col = root_col.push(card);
+
+            for (field, val) in &self.input_fields {
+                let f_key = field.clone();
+                let t_in = tokens.clone();
+                root_col = root_col.push(
+                    container(
+                        text_input(field, val)
+                            .on_input(move |s| PlayerUiMsg::InputChanged(f_key.clone(), s))
+                            .style(move |_, status| t_in.text_input_style(status))
+                            .padding(8),
+                    )
+                    .id(Id::from(format!("player-input-{field}")))
+                    .width(Length::Fill),
+                );
+            }
+
+            let mut btn_row = row![].spacing(10);
+            for h in &self.handlers {
+                let t_btn = tokens.clone();
+                btn_row = btn_row.push(
+                    container(
+                        button(text(h.as_str()).size(14))
+                            .on_press(PlayerUiMsg::TriggerHandler(h.clone()))
+                            .style(move |_, status| t_btn.button_primary_style(status)),
+                    )
+                    .id(Id::from(format!("player-btn-{h}"))),
+                );
+            }
+            root_col = root_col.push(btn_row);
         }
 
-        let mut btn_row = row![].spacing(10);
-        for h in &self.handlers {
-            btn_row = btn_row.push(
-                container(
-                    button(text(h.as_str()).size(14))
-                        .on_press(PlayerUiMsg::TriggerHandler(h.clone())),
-                )
-                .id(Id::from(format!("player-btn-{h}"))),
-            );
-        }
-        root_col = root_col.push(btn_row);
-
-        container(root_col)
+        let t_root = tokens.clone();
+        let content: SurfaceElement<'_, Self::Message> = container(root_col)
             .padding(24)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            .style(move |_| container::Style {
+                text_color: Some(t_root.foreground),
+                ..Default::default()
+            })
+            .into();
+        themer(Some(tokens.iced_theme()), content).into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -244,7 +492,7 @@ impl SurfaceUi for PlayerIcedUi {
         if self.is_topdown {
             Color::from_rgb(0.06, 0.08, 0.12)
         } else {
-            Color::from_rgb(0.10, 0.12, 0.17)
+            self.tokens().background
         }
     }
 
@@ -388,6 +636,7 @@ pub(crate) struct OffscreenSmokeSpec {
     pub backend: OutputBackend,
     pub shape: ProductShape,
     pub asset_licenses: BTreeMap<String, String>,
+    pub ui_presentation: Option<BundleUiPresentation>,
     pub bundle_dir: PathBuf,
     pub send_messages: Vec<String>,
     pub frames: u32,
@@ -405,6 +654,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         backend,
         shape,
         asset_licenses,
+        ui_presentation,
         bundle_dir,
         send_messages,
         frames,
@@ -476,6 +726,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 tick_world: None,
                 sprite_handles: BTreeMap::new(),
                 pending_dispatches: Vec::new(),
+                ui_presentation,
             };
             if send_messages.is_empty() {
                 for idx in 0..n {
@@ -522,6 +773,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 tick_world: topdown.scout_world(),
                 sprite_handles,
                 pending_dispatches: Vec::new(),
+                ui_presentation: None,
             };
             for _ in 0..n {
                 topdown.tick(1.0, 0.0, 0.016)?;
@@ -568,6 +820,7 @@ pub(crate) fn run_offscreen_smoke_frames(
 pub fn run_windowed(
     product_name: String,
     backend: OutputBackend,
+    ui_presentation: Option<BundleUiPresentation>,
     bundle_dir: PathBuf,
     runtime: ColdRuntime,
     width: u32,
@@ -575,7 +828,15 @@ pub fn run_windowed(
 ) -> Result<(), PlayerError> {
     let event_loop = EventLoop::new()
         .map_err(|e| PlayerError::Runtime(format!("create winit event loop failed: {e}")))?;
-    let mut app = WindowedPlayerApp::new(product_name, backend, bundle_dir, runtime, width, height);
+    let mut app = WindowedPlayerApp::new(
+        product_name,
+        backend,
+        ui_presentation,
+        bundle_dir,
+        runtime,
+        width,
+        height,
+    );
     event_loop
         .run_app(&mut app)
         .map_err(|e| PlayerError::Runtime(format!("window event loop error: {e}")))?;
@@ -600,6 +861,7 @@ enum WindowGfx {
 struct WindowedPlayerApp {
     product_name: String,
     backend: OutputBackend,
+    ui_presentation: Option<BundleUiPresentation>,
     runtime: Option<ColdRuntime>,
     width: u32,
     height: u32,
@@ -622,6 +884,7 @@ impl WindowedPlayerApp {
     fn new(
         product_name: String,
         backend: OutputBackend,
+        ui_presentation: Option<BundleUiPresentation>,
         bundle_dir: PathBuf,
         runtime: ColdRuntime,
         width: u32,
@@ -635,6 +898,7 @@ impl WindowedPlayerApp {
         Self {
             product_name,
             backend,
+            ui_presentation,
             runtime: Some(runtime),
             width: width.max(320),
             height: height.max(240),
@@ -733,6 +997,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                     tick_world: None,
                     sprite_handles: BTreeMap::new(),
                     pending_dispatches: Vec::new(),
+                    ui_presentation: self.ui_presentation.clone(),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -771,6 +1036,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                     tick_world: topdown.scout_world(),
                     sprite_handles: self.sprite_handles.clone(),
                     pending_dispatches: Vec::new(),
+                    ui_presentation: None,
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),

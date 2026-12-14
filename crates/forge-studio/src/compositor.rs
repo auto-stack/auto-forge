@@ -474,6 +474,13 @@ impl StudioShell {
         let _ = self.poll_background_jobs();
         if let Some(rt) = self.runtime.as_mut() {
             let _ = rt.apply_surface_messages();
+            if rt.settings.theme_family != self.settings.theme_family
+                || rt.settings.theme_mode != self.settings.theme_mode
+            {
+                self.settings.theme_family = rt.settings.theme_family.clone();
+                self.settings.theme_mode = rt.settings.theme_mode.clone();
+                let _ = save_settings(&self.home_dir, &self.settings);
+            }
             if rt.overlay_ui.return_home_requested {
                 rt.overlay_ui.return_home_requested = false;
                 self.return_to_launcher(compositor);
@@ -487,6 +494,8 @@ impl StudioShell {
                     self.settings.base_url = self.launcher_ui.base_url.trim().to_string();
                     self.settings.model = self.launcher_ui.model.trim().to_string();
                     self.settings.api_key_env = self.launcher_ui.api_key_env.trim().to_string();
+                    self.settings.theme_family = self.launcher_ui.theme_family.clone();
+                    self.settings.theme_mode = self.launcher_ui.theme_mode.clone();
                     match save_settings(&self.home_dir, &self.settings) {
                         Ok(()) => {
                             self.launcher_ui.status_message =
@@ -496,6 +505,15 @@ impl StudioShell {
                             self.launcher_ui.status_message = format!("Save settings failed: {e}");
                         }
                     }
+                }
+                LauncherCommand::ThemeChanged => {
+                    self.settings.theme_family = self.launcher_ui.theme_family.clone();
+                    self.settings.theme_mode = self.launcher_ui.theme_mode.clone();
+                    let _ = save_settings(&self.home_dir, &self.settings);
+                    self.launcher_ui.status_message = format!(
+                        "Theme updated: {} ({})",
+                        self.settings.theme_family, self.settings.theme_mode
+                    );
                 }
                 LauncherCommand::CreatePrototype => {
                     self.clear_pending_trial();
@@ -1355,6 +1373,18 @@ fn execute_launcher_script_step(
                         shell.launcher_ui.update(LauncherMsg::ToggleSettings)
                     }
                     "settings-save" => shell.launcher_ui.update(LauncherMsg::SaveSettings),
+                    other if other.starts_with("launcher-theme-family-") => {
+                        let fam = other.trim_start_matches("launcher-theme-family-");
+                        shell
+                            .launcher_ui
+                            .update(LauncherMsg::SelectThemeFamily(fam.to_string()));
+                    }
+                    other if other.starts_with("launcher-theme-mode-") => {
+                        let m = other.trim_start_matches("launcher-theme-mode-");
+                        shell
+                            .launcher_ui
+                            .update(LauncherMsg::SelectThemeMode(m.to_string()));
+                    }
                     "launcher-create" => shell.launcher_ui.update(LauncherMsg::CreatePrototype),
                     "launcher-browse-btn" => shell.launcher_ui.update(LauncherMsg::BrowseOpenPath),
                     "launcher-open-btn" => shell.launcher_ui.update(LauncherMsg::OpenProjectPath),

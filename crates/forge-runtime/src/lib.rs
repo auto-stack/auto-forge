@@ -13,8 +13,8 @@ pub mod world3d;
 
 pub use ace_av::age_component::ComponentFieldValue;
 pub use language::{
-    LanguagePort, ProjectProfileKind, SourceDiagnostic, VerifiedKind, VerifiedProject,
-    VerifiedSceneShape, VerifiedWidgetElement,
+    extract_project_theme_directive, LanguagePort, ProjectProfileKind, SourceDiagnostic,
+    VerifiedKind, VerifiedProject, VerifiedSceneShape, VerifiedWidgetElement,
 };
 pub use preview::{
     CreationSlotRef, Observation, OwnerRegistrySnapshot, PreviewGrants, PreviewRequest,

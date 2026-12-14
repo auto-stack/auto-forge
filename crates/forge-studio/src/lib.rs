@@ -17,6 +17,7 @@ pub mod launcher;
 pub mod script;
 pub mod settings;
 pub mod studio_app;
+pub mod theme;
 pub mod workbench;
 
 pub use cli::StudioCliArgs;
