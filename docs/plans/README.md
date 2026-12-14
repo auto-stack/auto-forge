@@ -30,5 +30,6 @@
 | [024](archive/024-interactive-gizmos-and-enhanced-source-editor.md) | AutoForge Interactive Gizmos & Enhanced Editor · 2D/3D可视Gizmo拖拽与源码编辑器增强 | r1 | completed 8/8 (archived) |
 | [025](archive/025-gltf-glb-3d-asset-import-and-pbr-rendering.md) | AutoForge glTF/GLB 3D Assets · `.glb`/`.gltf`模型导入、PBR纹理渲染与独立运行器支持 | r1 | completed 8/8 (archived) |
 | [026](archive/026-real-e2e-walkthrough-and-ux-polish.md) | AutoForge Real-Machine E2E & Polish · 真机全流程端到端走查、视觉评审与界面手感打磨 | r1 | completed 8/8 (archived) |
+| [027](027-autoui-style-and-theme-system.md) | AutoForge AutoUI Style & Theme · 接入 AutoUI 样式 DSL 与 Design Tokens 主题体系 | r1 | drafting 0/8 |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。

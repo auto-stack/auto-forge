@@ -79,4 +79,10 @@
 > | **PLAN-025** · glTF/GLB 3D Asset Import & PBR Rendering | `PLAN-018`、`PLAN-024` | **已完成并合入 `main`**（`plan025_gltf_3d_assets` `2/2` / `plan025_gltf_player` `1/1` 全绿，`.glb`/`.gltf` 校验导入、`Insert 3D`、`View3dGpuSession` PBR 纹理渲染拾取与 `forge-player.exe` 独立冷运行，`forge-player` 零禁用依赖，见 [025](../plans/archive/025-gltf-glb-3d-asset-import-and-pbr-rendering.md)） |
 > | **PLAN-026** · Real-Machine E2E & UX Polish | `PLAN-024`、`PLAN-025` | **已完成并合入 `main`**（`plan026_real_e2e_polish` `3/3` 全绿，真实二进制 `auto-forge.exe`/`forge-player.exe` App/2D/3D 全截图视觉走查、暗色输入/语法可读性、App 顶栏防遮挡、3D PBR Gizmo 比例、`Ctrl+S`/`Escape` 与 AI 失败保留 Prompt 打磨，见 [026](../plans/archive/026-real-e2e-walkthrough-and-ux-polish.md)） |
 >
+> **第 3.7 波（Wave 3.7 · 027 · AutoUI 样式与主题体系正式接入）**：规划中。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-027** · AutoUI Style & Theme System Integration | `PLAN-024`、`PLAN-026` | 接入 `auto-ui-compiler` Design Tokens（Studio 默认 `stella` Dark，Product/`forge-player` 默认 `scaffold`），加载 `packages/themes`，替换散点硬编码 RGB 与 `Theme::Light` 泄漏，打通 `.at` `style:` 类名在预览与独立 `.exe` 的同源渲染（见 [027](../plans/027-autoui-style-and-theme-system.md)） |
+>
 > **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `024–026` 完成前继续保持具名 `NOT_RUN`。
