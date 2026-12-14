@@ -724,9 +724,10 @@ impl StudioCompositor {
         let rev = runtime.session.project.revision.seq;
         match self.view3d.as_mut() {
             None => {
-                let v3d = View3dGpuSession::open_project_with_gpu(
+                let v3d = View3dGpuSession::open_project_with_gpu_and_assets(
                     Arc::clone(&self.gpu),
                     &runtime.session.project.source_files,
+                    &runtime.session.project.asset_files,
                     Some(&runtime.session.project.source_index),
                     rev,
                     self.width,
@@ -737,8 +738,9 @@ impl StudioCompositor {
                 self.view3d_revision = rev;
             }
             Some(v3d) if rev != self.view3d_revision => {
-                v3d.reload_project(
+                v3d.reload_project_with_assets(
                     &runtime.session.project.source_files,
+                    &runtime.session.project.asset_files,
                     Some(&runtime.session.project.source_index),
                     rev,
                 )?;

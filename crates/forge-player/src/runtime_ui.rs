@@ -425,6 +425,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                     .session
                     .advance(&mut scene.runtime, 0.016)
                     .map_err(PlayerError::Runtime)?;
+                scene.apply_glb_overrides()?;
                 events_dispatched.push(msg.clone());
             }
             for _ in 0..n {
@@ -432,6 +433,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                     .session
                     .advance(&mut scene.runtime, 0.016)
                     .map_err(PlayerError::Runtime)?;
+                scene.apply_glb_overrides()?;
                 scene
                     .runtime
                     .frame(None, &Default::default())
@@ -810,6 +812,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                             let _ = scene
                                 .runtime
                                 .resize_surface(scene.session.surface(), [w as f32, h as f32]);
+                            let _ = scene.apply_glb_overrides();
                         }
                         (
                             WindowGfx::Iced {
@@ -961,6 +964,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                             scene.session.set_camera_pose_override(Some((eye, tgt)));
                         }
                         let _ = scene.session.advance(&mut scene.runtime, 0.016);
+                        let _ = scene.apply_glb_overrides();
                         let _ = scene.runtime.frame(None, &Default::default());
                         if let Some(off) = scene.runtime.target(scene.session.surface()) {
                             let gpu = scene.runtime.gpu();

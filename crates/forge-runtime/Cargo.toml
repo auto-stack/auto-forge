@@ -14,6 +14,7 @@ age-ace-session = { path = "../../../auto-ui/crates/age-ace-session" }
 autographics-auto-driver = { path = "../../../auto-ui/crates/autographics-auto-driver" }
 agp = { path = "../../../auto-ui/crates/autographics-prototype" }
 glam = "0.34"
+gltf = "1.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

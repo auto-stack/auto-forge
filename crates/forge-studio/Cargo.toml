@@ -70,3 +70,7 @@ path = "tests/plan023_creator_panels.rs"
 [[test]]
 name = "plan024_gizmos_and_editor"
 path = "tests/plan024_gizmos_and_editor.rs"
+
+[[test]]
+name = "plan025_gltf_3d_assets"
+path = "tests/plan025_gltf_3d_assets.rs"
