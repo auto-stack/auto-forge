@@ -1,7 +1,7 @@
 //! Zero-dependency Auto (`.at`) syntax highlighter implementing `iced::advanced::text::Highlighter`.
 
 use iced_wgpu::core::text::highlighter;
-use iced_wgpu::core::{Color, Font};
+use iced_wgpu::core::Font;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,16 +136,25 @@ pub fn tokenize_at_line(line: &str) -> Vec<(Range<usize>, AtTokenKind)> {
     out
 }
 
-pub fn at_highlight_format(token: &AtTokenKind, _theme: &iced::Theme) -> highlighter::Format<Font> {
-    let color = match token {
-        AtTokenKind::Keyword => Some(Color::from_rgb(0.56, 0.72, 1.0)),
-        AtTokenKind::SceneDecl => Some(Color::from_rgb(0.38, 0.90, 0.84)),
-        AtTokenKind::TypeName => Some(Color::from_rgb(0.95, 0.78, 0.42)),
-        AtTokenKind::StringLit => Some(Color::from_rgb(0.66, 0.90, 0.56)),
-        AtTokenKind::Number => Some(Color::from_rgb(0.98, 0.65, 0.48)),
-        AtTokenKind::FieldRef => Some(Color::from_rgb(0.86, 0.66, 0.98)),
-        AtTokenKind::Comment => Some(Color::from_rgb(0.54, 0.60, 0.70)),
-        AtTokenKind::Plain => None,
+pub fn at_highlight_format(token: &AtTokenKind, theme: &iced::Theme) -> highlighter::Format<Font> {
+    let bg = theme.palette().background;
+    let is_dark = crate::theme::relative_luminance(bg) <= 0.25;
+    let color = match (is_dark, token) {
+        (true, AtTokenKind::Keyword) => Some(crate::theme::srgb_rgb8(125, 179, 255)),
+        (true, AtTokenKind::SceneDecl) => Some(crate::theme::srgb_rgb8(94, 234, 212)),
+        (true, AtTokenKind::TypeName) => Some(crate::theme::srgb_rgb8(251, 191, 36)),
+        (true, AtTokenKind::StringLit) => Some(crate::theme::srgb_rgb8(134, 239, 172)),
+        (true, AtTokenKind::Number) => Some(crate::theme::srgb_rgb8(253, 186, 116)),
+        (true, AtTokenKind::FieldRef) => Some(crate::theme::srgb_rgb8(216, 180, 254)),
+        (true, AtTokenKind::Comment) => Some(crate::theme::srgb_rgb8(148, 163, 184)),
+        (false, AtTokenKind::Keyword) => Some(crate::theme::srgb_rgb8(29, 78, 216)),
+        (false, AtTokenKind::SceneDecl) => Some(crate::theme::srgb_rgb8(15, 118, 110)),
+        (false, AtTokenKind::TypeName) => Some(crate::theme::srgb_rgb8(180, 83, 9)),
+        (false, AtTokenKind::StringLit) => Some(crate::theme::srgb_rgb8(21, 128, 61)),
+        (false, AtTokenKind::Number) => Some(crate::theme::srgb_rgb8(194, 65, 12)),
+        (false, AtTokenKind::FieldRef) => Some(crate::theme::srgb_rgb8(126, 34, 206)),
+        (false, AtTokenKind::Comment) => Some(crate::theme::srgb_rgb8(100, 116, 139)),
+        (_, AtTokenKind::Plain) => None,
     };
     highlighter::Format { color, font: None }
 }

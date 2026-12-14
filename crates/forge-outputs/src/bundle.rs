@@ -3,7 +3,13 @@
 use crate::a2r::build_a2r_output;
 use crate::ac::build_ac_output;
 use crate::gate::{assert_clean_output_tree, GateError};
-use crate::request::{OutputBackend, OutputError, OutputManifest, OutputRequest, ProductShape};
+use crate::request::{
+    load_verified_package_sources, OutputBackend, OutputError, OutputManifest, OutputRequest,
+    ProductShape,
+};
+use forge_runtime::{
+    extract_project_theme_directive, LanguagePort, VerifiedKind, VerifiedWidgetElement,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,6 +29,69 @@ pub struct StandaloneBundleRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleWidgetNode {
+    pub tag: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub onclick_msg: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub bind_field: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub text_index: Option<usize>,
+    #[serde(default)]
+    pub children: Vec<BundleWidgetNode>,
+}
+
+impl BundleWidgetNode {
+    fn from_verified(el: &VerifiedWidgetElement) -> Self {
+        Self {
+            tag: el.tag.clone(),
+            label: el.label.clone(),
+            onclick_msg: el.onclick_msg.clone(),
+            placeholder: el.placeholder.clone(),
+            bind_field: el.bind_field.clone(),
+            style: el.style.clone(),
+            text_index: el.text_index,
+            children: el.children.iter().map(Self::from_verified).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleUiPresentation {
+    pub theme_family: String,
+    pub theme_mode: String,
+    #[serde(default)]
+    pub view_tree: Vec<BundleWidgetNode>,
+}
+
+fn extract_bundle_ui_presentation(req: &OutputRequest) -> Option<BundleUiPresentation> {
+    let (_pkg, sources, shape) = load_verified_package_sources(req).ok()?;
+    if shape != ProductShape::WidgetApp {
+        return None;
+    }
+    let (fam_opt, mode_opt) = extract_project_theme_directive(&sources);
+    let verified = LanguagePort::verify_project(&sources).ok()?;
+    let view_tree = match verified.kind {
+        VerifiedKind::UiWidget { view_tree, .. } => view_tree
+            .iter()
+            .map(BundleWidgetNode::from_verified)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(BundleUiPresentation {
+        theme_family: fam_opt.unwrap_or_else(|| "scaffold".to_string()),
+        theme_mode: mode_opt.unwrap_or_else(|| "light".to_string()),
+        view_tree,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandaloneBundleManifest {
     pub format: String,
     pub product_name: String,
@@ -32,6 +101,8 @@ pub struct StandaloneBundleManifest {
     pub uses_av_fallback: bool,
     pub asset_licenses: BTreeMap<String, String>,
     pub output_manifest: OutputManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_presentation: Option<BundleUiPresentation>,
 }
 
 fn validate_product_name(name: &str) -> Result<(), OutputError> {
@@ -139,6 +210,11 @@ pub fn build_standalone_bundle(
         let exe_file = format!("{}.exe", req.product_name);
         fs::copy(&req.player_exe_path, stage_dir.join(&exe_file))?;
 
+        let ui_presentation = if output_manifest.shape == ProductShape::WidgetApp {
+            extract_bundle_ui_presentation(&inner_req)
+        } else {
+            None
+        };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
             product_name: req.product_name.clone(),
@@ -148,6 +224,7 @@ pub fn build_standalone_bundle(
             uses_av_fallback: false,
             asset_licenses: output_manifest.asset_licenses.clone(),
             output_manifest,
+            ui_presentation,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),

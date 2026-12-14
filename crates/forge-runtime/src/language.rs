@@ -42,9 +42,31 @@ pub struct VerifiedWidgetElement {
     #[serde(default)]
     pub bind_field: Option<String>,
     #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
     pub text_index: Option<usize>,
     #[serde(default)]
     pub children: Vec<VerifiedWidgetElement>,
+}
+
+/// Extract optional `// @theme <family> [dark|light]` directive from `.at` sources.
+pub fn extract_project_theme_directive(
+    files: &BTreeMap<String, String>,
+) -> (Option<String>, Option<String>) {
+    for src in files.values() {
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("// @theme") {
+                let mut parts = rest.split_whitespace();
+                let family = parts.next().map(|s| s.to_string());
+                let mode = parts.next().map(|s| s.to_string());
+                if family.is_some() {
+                    return (family, mode);
+                }
+            }
+        }
+    }
+    (None, None)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -470,6 +492,7 @@ fn collect_widget_tree(
             let mut onclick_msg = None;
             let mut placeholder = None;
             let mut bind_field = None;
+            let mut style = None;
             for child in &el.items {
                 if let ComponentViewItem::Entry(entry) = child {
                     if entry.key == "onclick" {
@@ -492,6 +515,36 @@ fn collect_widget_tree(
                             if let ExprKind::StrLit(s) = &expr.kind {
                                 placeholder = Some(s.clone());
                             }
+                        }
+                    } else if matches!(entry.key.as_str(), "style" | "class") {
+                        match &entry.value {
+                            ace_core::source::age_component::ComponentEntryValue::Expr(expr) => {
+                                if let ExprKind::StrLit(s) = &expr.kind {
+                                    style = Some(s.clone());
+                                }
+                            }
+                            ace_core::source::age_component::ComponentEntryValue::ClassList(
+                                parts,
+                            ) => {
+                                let joined: Vec<String> = parts
+                                    .iter()
+                                    .filter_map(|p| {
+                                        match p {
+                                        ace_core::source::age_component::ComponentClassPart::Value(
+                                            expr,
+                                        ) => match &expr.kind {
+                                            ExprKind::StrLit(s) => Some(s.clone()),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    }
+                                    })
+                                    .collect();
+                                if !joined.is_empty() {
+                                    style = Some(joined.join(" "));
+                                }
+                            }
+                            _ => {}
                         }
                     } else if matches!(entry.key.as_str(), "value" | "bind" | "text" | "model") {
                         if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) =
@@ -530,6 +583,7 @@ fn collect_widget_tree(
                     }
                 }),
                 bind_field: bind_field.clone(),
+                style: style.clone(),
                 text_index,
                 children: Vec::new(),
             };

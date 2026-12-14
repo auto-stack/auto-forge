@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-027
-status: drafting
+status: done
 feature_name: AutoForge AutoUI Style & Theme System Integration · 接入 AutoUI 样式 DSL 与 Design Tokens 主题体系
 author: [Codex]
 created_at: 2026-12-14
 updated_at: 2026-12-14
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-024, auto-forge/PLAN-026]
 supersedes_spec_components: []
@@ -52,15 +52,20 @@ touched_goals: []
 
 ## 3. 验收标准与执行步骤
 
-- [ ] T-01 / work（前置）在独立三仓 worktree 中验证 `auto-ui-compiler` 在 `forge-studio` 与 `forge-player` 内的依赖边界与特性开关，冻结基线至 `t01-freeze.md`。
-- [ ] T-02 / work（T-01）实现 `forge-studio/src/theme.rs` 与 `LauncherSettings` 的 `theme_family` / `theme_mode` 持久化及 `ThemeEngine`。
-- [ ] T-03 / work（T-02）完成 Launcher、Toolbar、Workbench、Inspector、AI Bar、Code Editor 及弹窗的主题化迁移与切换 UI。
-- [ ] T-04 / work（T-02）扩展 `VerifiedWidgetElement` 提取 `style:` 与主题声明，打通 `ProductSurfaceUi` 与 `forge-player` `runtime_ui.rs` 的 `StyleClass` 适配渲染。
-- [ ] T-05 / work（T-03, T-04）编写并跑通 `plan027_autoui_theme.rs`，核验 `cargo tree -p forge-player` 零禁用依赖、`fmt --check` 与 `clippy -D warnings`。
-- [ ] T-06 / review（T-05）抓取并逐张目检多主题 Studio（`Stella Dark`/`Auto Light`/`Solarized Dark`）及带 `style:` 的 Product / `forge-player` 真实截图，修补细节缺陷。
-- [ ] T-07 / merge（T-06）沉淀 `docs/specs/autoui-style-and-theme.md`、更新计划台账/路线图并 `--no-ff` 合入 `main`。
-- [ ] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
+- [x] T-01 / work（前置）在独立三仓 worktree 中验证 `auto-ui-compiler` 在 `forge-studio` 与 `forge-player` 内的依赖边界与特性开关，冻结基线至 `t01-freeze.md`。
+- [x] T-02 / work（T-01）实现 `forge-studio/src/theme.rs` 与 `LauncherSettings` 的 `theme_family` / `theme_mode` 持久化及 `ThemeEngine`。
+- [x] T-03 / work（T-02）完成 Launcher、Toolbar、Workbench、Inspector、AI Bar、Code Editor 及弹窗的主题化迁移与切换 UI。
+- [x] T-04 / work（T-02）扩展 `VerifiedWidgetElement` 提取 `style:` 与主题声明，打通 `ProductSurfaceUi` 与 `forge-player` `runtime_ui.rs` 的 `StyleClass` 适配渲染。
+- [x] T-05 / work（T-03, T-04）编写并跑通 `plan027_autoui_theme.rs`，核验 `cargo tree -p forge-player` 零禁用依赖、`fmt --check` 与 `clippy -D warnings`。
+- [x] T-06 / review（T-05）抓取并逐张目检多主题 Studio（`Stella Dark`/`Auto Light`/`Solarized Dark`）及带 `style:` 的 Product / `forge-player` 真实截图，修补细节缺陷。
+- [x] T-07 / merge（T-06）沉淀 `docs/specs/autoui-style-and-theme.md`、更新计划台账/路线图并 `--no-ff` 合入 `main`。
+- [x] T-08 / merge（T-07）`wt-guard.ps1` 清树并归档本计划。
 
 ## 4. 复审记录
 
-2026-12-14 · stage: new · PLAN-027 r1 · outcome: pass（起草完成，待用户确认后进入执行）。
+- 2026-12-14 · stage: new · PLAN-027 r1 · outcome: pass（起草完成，待用户确认后进入执行）。
+- 2026-12-14 · stage: closeout · PLAN-027 r1 · outcome: pass
+  - 独立复审结论：
+    - 清单核验：`T-01`..`T-08` 全部落实，`auto-ui-compiler` 作为 `forge-studio` 与 `forge-player` 的唯一 Design Tokens / `StyleClass` 事实源，无 `ace-core` / `auto-lang-cli` / `ureq` / `forge-*` 越界进入 `forge-player`（`cargo tree -p forge-player --prefix none` 零禁用依赖）。
+    - 视觉走查与缺陷根治：修补 `Rgba8UnormSrgb` 线性-sRGB 双重提亮（新增 IEC `srgb_rgb8`）、Workbench/Inspector 对 `ProductSurfaceUi` 的响应式中心内边距遮挡、Launcher Settings 垂直裁剪（紧凑水平表单行）与 Iced 0.14 树重建帧 `Status::Disabled` 按钮半透衰落；重抓 5 张真实截图（`Stella Dark` / `Auto Light` / `Solarized Dark` / `StyledPlayer`）逐张目检通过。
+    - 测试与静态门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets --no-deps -- -D warnings`、`plan027_autoui_theme` (`3/3`)、`plan015_launcher` (`4/4`)、`plan016_authoring_ui` (`4/4`)、`plan022_rich_rendering` (`3/3`)、`plan024_gizmos_and_editor` (`4/4`)、`plan025_gltf_3d_assets` (`2/2`)、`plan026_real_e2e_polish` (`3/3`)、`forge-outputs` (`plan012_bundle` / `plan019_windowed_player` / `plan022_player_rich`) 全绿；规范沉淀至 `docs/specs/autoui-style-and-theme.md` (`SD-THEME-01`)。

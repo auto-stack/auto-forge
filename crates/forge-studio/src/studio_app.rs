@@ -13,6 +13,7 @@ use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
+use crate::theme::{contrast_fg_on, AutoUiBoxStyle, ResolvedThemeTokens, ThemeFamily, ThemeMode};
 use crate::workbench::{WorkbenchTab, WorkbenchUiState};
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -30,14 +31,14 @@ use forge_outputs::OutputBackend;
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::{
-    ComponentFieldValue, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
-    VerifiedWidgetElement, ViewportTransform,
+    extract_project_theme_directive, ComponentFieldValue, ProjectProfileKind, TopdownAvSession,
+    VerifiedSceneShape, VerifiedWidgetElement, ViewportTransform,
 };
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
-    button, canvas, column, container, row, scrollable, text, text_editor, text_input,
+    button, canvas, column, container, row, scrollable, text, text_editor, text_input, themer,
 };
-use iced::{Alignment, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 use iced_wgpu::core::keyboard;
 use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
 use iced_wgpu::core::widget::Id;
@@ -74,6 +75,10 @@ pub struct ProductSurfaceUi {
     pub profile: ProjectProfileKind,
     pub project_title: String,
     pub revision_label: String,
+    pub theme_family: String,
+    pub theme_mode: String,
+    pub hud_visible: bool,
+    pub workbench_open: bool,
     pub accent_name: String,
     pub accent_rgb: [f32; 3],
     pub texts: Vec<String>,
@@ -100,6 +105,10 @@ impl Default for ProductSurfaceUi {
             profile: ProjectProfileKind::UiWidget,
             project_title: String::new(),
             revision_label: String::new(),
+            theme_family: "scaffold".to_string(),
+            theme_mode: "light".to_string(),
+            hud_visible: true,
+            workbench_open: false,
             accent_name: String::new(),
             accent_rgb: [0.16, 0.38, 0.78],
             texts: Vec::new(),
@@ -161,6 +170,9 @@ impl ProductSurfaceUi {
                     .and_then(|k| k.instance_path.last().cloned())
             })
         });
+        let (fam_opt, mode_opt) = extract_project_theme_directive(&session.project.source_files);
+        self.theme_family = fam_opt.unwrap_or_else(|| "scaffold".to_string());
+        self.theme_mode = mode_opt.unwrap_or_else(|| "light".to_string());
         let (accent_name, accent_rgb) = infer_accent_color(&session.project, &self.states);
         self.accent_name = accent_name;
         self.accent_rgb = accent_rgb;
@@ -193,26 +205,60 @@ fn tree_has_buttons(nodes: &[VerifiedWidgetElement]) -> bool {
         .any(|n| (n.tag == "button" && n.onclick_msg.is_some()) || tree_has_buttons(&n.children))
 }
 
+fn wrap_autoui_box<'a, M: 'a>(
+    inner: Element<'a, M, iced::Theme, iced_wgpu::Renderer>,
+    box_style: &AutoUiBoxStyle,
+) -> Element<'a, M, iced::Theme, iced_wgpu::Renderer> {
+    if !box_style.has_box_chrome() && !box_style.fill_width && !box_style.fill_height {
+        return inner;
+    }
+    let mut c = container(inner);
+    if let Some(pad) = box_style.padding {
+        c = c.padding(pad);
+    }
+    if box_style.fill_width {
+        c = c.width(Length::Fill);
+    }
+    if box_style.fill_height {
+        c = c.height(Length::Fill);
+    }
+    if box_style.align_center {
+        c = c.align_x(Alignment::Center);
+    }
+    if box_style.has_box_chrome() {
+        let st = box_style.clone();
+        c = c.style(move |_| st.to_container_style());
+    }
+    c.into()
+}
+
 fn render_product_node<'a>(
     node: &'a VerifiedWidgetElement,
     texts: &'a [String],
     states: &'a BTreeMap<String, String>,
     drafts: &'a BTreeMap<String, String>,
+    tokens: &ResolvedThemeTokens,
 ) -> Element<'a, ProductMsg, iced::Theme, iced_wgpu::Renderer> {
+    let box_style = AutoUiBoxStyle::from_class_str(node.style.as_deref(), tokens);
     match node.tag.as_str() {
         "col" => {
-            let mut c = column![].spacing(8);
-            for child in &node.children {
-                c = c.push(render_product_node(child, texts, states, drafts));
+            let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            if let Some(align) = box_style.align_opt() {
+                c = c.align_x(align);
             }
-            c.into()
+            for child in &node.children {
+                c = c.push(render_product_node(child, texts, states, drafts, tokens));
+            }
+            wrap_autoui_box(c.into(), &box_style)
         }
         "row" => {
-            let mut r = row![].spacing(8).align_y(Alignment::Center);
+            let mut r = row![]
+                .spacing(box_style.gap.unwrap_or(8.0))
+                .align_y(Alignment::Center);
             for child in &node.children {
-                r = r.push(render_product_node(child, texts, states, drafts));
+                r = r.push(render_product_node(child, texts, states, drafts, tokens));
             }
-            r.into()
+            wrap_autoui_box(r.into(), &box_style)
         }
         "text" => {
             let display = node
@@ -221,7 +267,11 @@ fn render_product_node<'a>(
                 .cloned()
                 .or_else(|| node.label.clone())
                 .unwrap_or_default();
-            text(display).size(15).into()
+            let mut txt = text(display).size(box_style.text_size.unwrap_or(15.0));
+            if let Some(c) = box_style.text_color {
+                txt = txt.color(c);
+            }
+            wrap_autoui_box(txt.into(), &box_style)
         }
         "input" | "text_input" => {
             let field_key = node
@@ -240,15 +290,16 @@ fn render_product_node<'a>(
                 .map(String::as_str)
                 .unwrap_or("");
             let id_key = format!("product-input-{field_key}");
-            container(
-                text_input(placeholder, current)
-                    .on_input(move |v| ProductMsg::InputChanged(field_key.clone(), v))
-                    .padding(6)
-                    .size(14),
-            )
-            .id(Id::from(id_key))
-            .width(Length::Fill)
-            .into()
+            let t_in = tokens.clone();
+            let ti = text_input(placeholder, current)
+                .on_input(move |v| ProductMsg::InputChanged(field_key.clone(), v))
+                .style(move |_, status| t_in.text_input_style(status))
+                .padding(6)
+                .size(box_style.text_size.unwrap_or(14.0));
+            container(ti)
+                .id(Id::from(id_key))
+                .width(Length::Fill)
+                .into()
         }
         "button" => {
             let msg = node
@@ -257,20 +308,60 @@ fn render_product_node<'a>(
                 .or_else(|| node.label.clone())
                 .unwrap_or_else(|| "Interact".to_string());
             let label = node.label.clone().unwrap_or_else(|| msg.clone());
-            container(button(text(label).size(14)).on_press(ProductMsg::Interact(msg.clone())))
+            let bs = box_style.clone();
+            let t_btn = tokens.clone();
+            let btn = button(text(label).size(bs.text_size.unwrap_or(14.0)))
+                .on_press(ProductMsg::Interact(msg.clone()))
+                .style(move |_, status| {
+                    if bs.bg.is_some() || bs.text_color.is_some() || bs.radius.is_some() {
+                        let base_bg = bs.bg.unwrap_or(t_btn.primary);
+                        let bg = match status {
+                            button::Status::Hovered => Color::from_rgba(
+                                (base_bg.r + 0.08).min(1.0),
+                                (base_bg.g + 0.08).min(1.0),
+                                (base_bg.b + 0.08).min(1.0),
+                                base_bg.a,
+                            ),
+                            button::Status::Pressed => Color::from_rgba(
+                                base_bg.r * 0.85,
+                                base_bg.g * 0.85,
+                                base_bg.b * 0.85,
+                                base_bg.a,
+                            ),
+                            _ => base_bg,
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            text_color: bs.text_color.unwrap_or_else(|| contrast_fg_on(base_bg)),
+                            border: Border {
+                                color: bs.border_color.unwrap_or(t_btn.border),
+                                width: bs.border_width.unwrap_or(1.0),
+                                radius: bs.radius.unwrap_or(6.0).into(),
+                            },
+                            ..Default::default()
+                        }
+                    } else {
+                        t_btn.button_primary_style(status)
+                    }
+                });
+            container(btn)
                 .id(Id::from(format!("product-btn-{msg}")))
                 .into()
         }
         _ => {
             if node.children.is_empty() {
                 let fallback = node.label.clone().unwrap_or_default();
-                text(fallback).size(14).into()
-            } else {
-                let mut c = column![].spacing(6);
-                for child in &node.children {
-                    c = c.push(render_product_node(child, texts, states, drafts));
+                let mut txt = text(fallback).size(box_style.text_size.unwrap_or(14.0));
+                if let Some(c) = box_style.text_color {
+                    txt = txt.color(c);
                 }
-                c.into()
+                wrap_autoui_box(txt.into(), &box_style)
+            } else {
+                let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
+                for child in &node.children {
+                    c = c.push(render_product_node(child, texts, states, drafts, tokens));
+                }
+                wrap_autoui_box(c.into(), &box_style)
             }
         }
     }
@@ -300,8 +391,18 @@ impl SurfaceUi for ProductSurfaceUi {
             .into();
         }
 
-        let accent = Color::from_rgb(self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2]);
-        let mut live_card_col = column![text("Live Product View").size(14)].spacing(8);
+        let prod_tokens =
+            ResolvedThemeTokens::product_default(Some(&self.theme_family), Some(&self.theme_mode));
+        let banner_bg = if self.accent_name.is_empty() || self.accent_name == "blue" {
+            prod_tokens.primary
+        } else {
+            Color::from_rgb(self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2])
+        };
+        let banner_fg = contrast_fg_on(banner_bg);
+        let mut live_card_col = column![text("Live Product View")
+            .size(13)
+            .color(prod_tokens.muted_foreground)]
+        .spacing(8);
         if self.view_tree.is_empty() {
             live_card_col = live_card_col.push(
                 text(if self.texts.is_empty() {
@@ -309,7 +410,8 @@ impl SurfaceUi for ProductSurfaceUi {
                 } else {
                     self.texts.join("  |  ")
                 })
-                .size(16),
+                .size(16)
+                .color(prod_tokens.card_foreground),
             );
         } else {
             for node in &self.view_tree {
@@ -318,19 +420,33 @@ impl SurfaceUi for ProductSurfaceUi {
                     &self.texts,
                     &self.states,
                     &self.input_drafts,
+                    &prod_tokens,
                 ));
             }
             if !self.texts.is_empty() {
-                live_card_col =
-                    live_card_col.push(text(format!("State: {}", self.texts.join(" | "))).size(12));
+                live_card_col = live_card_col.push(
+                    text(format!("State: {}", self.texts.join(" | ")))
+                        .size(12)
+                        .color(prod_tokens.muted_foreground),
+                );
             }
         }
 
+        let pt_banner = prod_tokens.clone();
+        let pt_card = prod_tokens.clone();
         let mut body = column![
             container(
                 row![
-                    text(format!("{}  ({})", self.project_title, self.revision_label)).size(22),
-                    text(format!("Theme: {}", self.accent_name)).size(14),
+                    text(format!("{}  ({})", self.project_title, self.revision_label))
+                        .size(22)
+                        .color(banner_fg),
+                    text(format!(
+                        "Theme: {} ({})",
+                        prod_tokens.family.as_str(),
+                        prod_tokens.mode.as_str()
+                    ))
+                    .size(13)
+                    .color(banner_fg),
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),
@@ -338,11 +454,11 @@ impl SurfaceUi for ProductSurfaceUi {
             .padding(18)
             .width(Length::Fill)
             .style(move |_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(accent)),
-                text_color: Some(Color::WHITE),
+                background: Some(Background::Color(banner_bg)),
+                text_color: Some(banner_fg),
                 border: Border {
-                    color: Color::from_rgb(0.92, 0.94, 0.98),
-                    width: 2.0,
+                    color: pt_banner.border,
+                    width: 1.5,
                     radius: 8.0.into(),
                 },
                 ..Default::default()
@@ -351,36 +467,17 @@ impl SurfaceUi for ProductSurfaceUi {
                 .id(Id::from("product-canvas"))
                 .padding(14)
                 .width(Length::Fill)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(Color::from_rgb(0.95, 0.96, 0.99))),
-                    text_color: Some(Color::from_rgb(0.10, 0.12, 0.18)),
-                    border: Border {
-                        color: Color::from_rgb(0.75, 0.79, 0.87),
-                        width: 1.5,
-                        radius: 8.0.into(),
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_| pt_card.surface_card()),
         ]
         .spacing(12);
 
         if let Some(selected) = &self.selected_node {
+            let pt_sel = prod_tokens.clone();
             body = body.push(
                 container(text(format!("Edit Highlight: {selected}")).size(14))
                     .padding(10)
                     .width(Length::Fill)
-                    .style(|_| iced::widget::container::Style {
-                        background: Some(iced::Background::Color(Color::from_rgb(
-                            0.18, 0.25, 0.42,
-                        ))),
-                        text_color: Some(Color::from_rgb(0.98, 0.86, 0.35)),
-                        border: Border {
-                            color: Color::from_rgb(0.98, 0.78, 0.20),
-                            width: 2.0,
-                            radius: 6.0.into(),
-                        },
-                        ..Default::default()
-                    }),
+                    .style(move |_| pt_sel.surface_muted_banner(pt_sel.warning)),
             );
         }
 
@@ -389,29 +486,42 @@ impl SurfaceUi for ProductSurfaceUi {
                 .primary_event
                 .clone()
                 .unwrap_or_else(|| "Interact".to_string());
+            let pt_btn = prod_tokens.clone();
             body = body.push(
                 container(
                     button(text(format!(
                         "{} (actions: {})",
                         evt_name, self.interaction_count
                     )))
-                    .on_press(ProductMsg::Interact(evt_name.clone())),
+                    .on_press(ProductMsg::Interact(evt_name.clone()))
+                    .style(move |_, status| pt_btn.button_primary_style(status)),
                 )
                 .id(Id::from("product-primary-action")),
             );
         }
 
-        let content: Element<'_, Self::Message, iced::Theme, iced_wgpu::Renderer> = container(body)
+        let pt_root = prod_tokens.clone();
+        let left_pad = if self.hud_visible && self.workbench_open {
+            304.0
+        } else {
+            24.0
+        };
+        let right_pad = if self.hud_visible { 336.0 } else { 24.0 };
+        let content: SurfaceElement<'_, Self::Message> = container(body)
             .padding(iced::Padding {
                 top: 56.0,
-                right: 24.0,
+                right: right_pad,
                 bottom: 56.0,
-                left: 24.0,
+                left: left_pad,
             })
             .width(Length::Fill)
             .height(Length::Fill)
+            .style(move |_| iced::widget::container::Style {
+                text_color: Some(pt_root.foreground),
+                ..Default::default()
+            })
             .into();
-        content
+        themer(Some(prod_tokens.iced_theme()), content).into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -428,7 +538,12 @@ impl SurfaceUi for ProductSurfaceUi {
     }
 
     fn background(&self) -> Color {
-        Color::from_rgb(0.11, 0.13, 0.17)
+        if self.profile == ProjectProfileKind::Scene2D {
+            Color::from_rgb(0.11, 0.13, 0.17)
+        } else {
+            ResolvedThemeTokens::product_default(Some(&self.theme_family), Some(&self.theme_mode))
+                .background
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -440,59 +555,29 @@ impl SurfaceUi for ProductSurfaceUi {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn dark_input_style(
     _theme: &iced::Theme,
     status: iced::widget::text_input::Status,
 ) -> iced::widget::text_input::Style {
-    let focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
-    iced::widget::text_input::Style {
-        background: iced::Background::Color(if focused {
-            Color::from_rgb(0.09, 0.13, 0.21)
-        } else {
-            Color::from_rgb(0.07, 0.10, 0.16)
-        }),
-        border: Border {
-            color: if focused {
-                Color::from_rgb(0.42, 0.64, 0.96)
-            } else {
-                Color::from_rgb(0.28, 0.36, 0.50)
-            },
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        icon: Color::from_rgb(0.75, 0.82, 0.94),
-        placeholder: Color::from_rgb(0.54, 0.62, 0.74),
-        value: Color::from_rgb(0.94, 0.97, 1.0),
-        selection: Color::from_rgba(0.32, 0.55, 0.92, 0.45),
-    }
+    ResolvedThemeTokens::studio_default().text_input_style(status)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dark_editor_style(
     _theme: &iced::Theme,
     status: iced::widget::text_editor::Status,
 ) -> iced::widget::text_editor::Style {
-    let focused = matches!(status, iced::widget::text_editor::Status::Focused { .. });
-    iced::widget::text_editor::Style {
-        background: iced::Background::Color(Color::from_rgb(0.06, 0.08, 0.13)),
-        border: Border {
-            color: if focused {
-                Color::from_rgb(0.42, 0.64, 0.96)
-            } else {
-                Color::from_rgb(0.26, 0.34, 0.48)
-            },
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        placeholder: Color::from_rgb(0.54, 0.62, 0.74),
-        value: Color::from_rgb(0.90, 0.94, 0.99),
-        selection: Color::from_rgba(0.32, 0.55, 0.92, 0.45),
-    }
+    ResolvedThemeTokens::studio_default().text_editor_style(status)
 }
 
 /// Commands emitted by clicking interactive Studio overlay controls.
 #[derive(Clone, Debug)]
 pub enum StudioOverlayMsg {
     SetMode(InteractionMode),
+    CycleThemeFamily,
+    ToggleThemeMode,
+    SetTheme { family: String, mode: String },
     AcceptPreview,
     ExportAc,
     ExportA2r,
@@ -582,6 +667,8 @@ impl std::fmt::Debug for SourceEditorContent {
 #[derive(Clone, Debug)]
 pub struct StudioOverlayUi {
     pub mode: InteractionMode,
+    pub theme_family: String,
+    pub theme_mode: String,
     pub selected_summary: String,
     pub inspector_properties: Vec<(String, String)>,
     pub authoring: AuthoringUiState,
@@ -600,6 +687,8 @@ impl Default for StudioOverlayUi {
     fn default() -> Self {
         Self {
             mode: InteractionMode::Create,
+            theme_family: "stella".to_string(),
+            theme_mode: "dark".to_string(),
             selected_summary: "No selection".to_string(),
             inspector_properties: Vec::new(),
             authoring: AuthoringUiState::default(),
@@ -656,88 +745,135 @@ impl SurfaceUi for StudioOverlayUi {
     type Message = StudioOverlayMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
+        let tb_btn = |label: String, msg: StudioOverlayMsg, active: bool, id_name: &'static str| {
+            let t = tokens.clone();
+            container(
+                button(text(label).size(11))
+                    .padding([5, 8])
+                    .on_press(msg)
+                    .style(move |_, status| t.button_tab_style(active, status)),
+            )
+            .id(Id::from(id_name))
+        };
         let top_bar = container(
             row![
-                container(button(text("Home")).on_press(StudioOverlayMsg::ReturnHome))
-                    .id(Id::from("return-home")),
-                container(
-                    button(text(if self.workbench.open {
+                tb_btn(
+                    "Home".into(),
+                    StudioOverlayMsg::ReturnHome,
+                    false,
+                    "return-home"
+                ),
+                tb_btn(
+                    if self.workbench.open {
                         "Workbench *"
                     } else {
                         "Workbench"
-                    }))
-                    .on_press(StudioOverlayMsg::ToggleWorkbench),
-                )
-                .id(Id::from("workbench-toggle")),
-                container(
-                    button(text(format!(
+                    }
+                    .into(),
+                    StudioOverlayMsg::ToggleWorkbench,
+                    self.workbench.open,
+                    "workbench-toggle"
+                ),
+                tb_btn(
+                    format!(
                         "Create{}",
                         if self.mode == InteractionMode::Create {
                             " *"
                         } else {
                             ""
                         }
-                    )))
-                    .on_press(StudioOverlayMsg::SetMode(InteractionMode::Create)),
-                )
-                .id(Id::from("mode-create")),
-                container(
-                    button(text(format!(
+                    ),
+                    StudioOverlayMsg::SetMode(InteractionMode::Create),
+                    self.mode == InteractionMode::Create,
+                    "mode-create"
+                ),
+                tb_btn(
+                    format!(
                         "Edit{}",
                         if self.mode == InteractionMode::Edit {
                             " *"
                         } else {
                             ""
                         }
-                    )))
-                    .on_press(StudioOverlayMsg::SetMode(InteractionMode::Edit)),
-                )
-                .id(Id::from("mode-edit")),
-                container(
-                    button(text("Play")).on_press(StudioOverlayMsg::SetMode(InteractionMode::Play)),
-                )
-                .id(Id::from("mode-play")),
-                container(
-                    button(text("Pick")).on_press(StudioOverlayMsg::SetMode(InteractionMode::Edit)),
-                )
-                .id(Id::from("mode-pick")),
-                container(button(text("Undo")).on_press(StudioOverlayMsg::Undo))
-                    .id(Id::from("action-undo")),
-                container(button(text("Redo")).on_press(StudioOverlayMsg::Redo))
-                    .id(Id::from("action-redo")),
-                container(button(text("Accept")).on_press(StudioOverlayMsg::AcceptPreview))
-                    .id(Id::from("accept-preview")),
-                container(button(text("Export AC")).on_press(StudioOverlayMsg::ExportAc))
-                    .id(Id::from("export-ac")),
-                container(button(text("Export A2R")).on_press(StudioOverlayMsg::ExportA2r))
-                    .id(Id::from("export-a2r")),
-                container(
-                    button(text(if self.export_modal.open {
+                    ),
+                    StudioOverlayMsg::SetMode(InteractionMode::Edit),
+                    self.mode == InteractionMode::Edit,
+                    "mode-edit"
+                ),
+                tb_btn(
+                    "Play".into(),
+                    StudioOverlayMsg::SetMode(InteractionMode::Play),
+                    self.mode == InteractionMode::Play,
+                    "mode-play"
+                ),
+                tb_btn(
+                    "Pick".into(),
+                    StudioOverlayMsg::SetMode(InteractionMode::Edit),
+                    false,
+                    "mode-pick"
+                ),
+                tb_btn("Undo".into(), StudioOverlayMsg::Undo, false, "action-undo"),
+                tb_btn("Redo".into(), StudioOverlayMsg::Redo, false, "action-redo"),
+                tb_btn(
+                    "Accept".into(),
+                    StudioOverlayMsg::AcceptPreview,
+                    false,
+                    "accept-preview"
+                ),
+                tb_btn(
+                    "Export AC".into(),
+                    StudioOverlayMsg::ExportAc,
+                    false,
+                    "export-ac"
+                ),
+                tb_btn(
+                    "Export A2R".into(),
+                    StudioOverlayMsg::ExportA2r,
+                    false,
+                    "export-a2r"
+                ),
+                tb_btn(
+                    if self.export_modal.open {
                         "Bundle .exe *"
                     } else {
                         "Bundle .exe"
-                    }))
-                    .on_press(StudioOverlayMsg::ToggleExportModal),
-                )
-                .id(Id::from("export-bundle-toggle")),
+                    }
+                    .into(),
+                    StudioOverlayMsg::ToggleExportModal,
+                    self.export_modal.open,
+                    "export-bundle-toggle"
+                ),
+                container(text("")).width(Length::Fill),
+                tb_btn(
+                    format!("Theme: {}", tokens.family.as_str()),
+                    StudioOverlayMsg::CycleThemeFamily,
+                    false,
+                    "studio-theme-family"
+                ),
+                tb_btn(
+                    if tokens.is_dark { "Dark" } else { "Light" }.into(),
+                    StudioOverlayMsg::ToggleThemeMode,
+                    tokens.is_dark,
+                    "studio-theme-mode"
+                ),
             ]
-            .spacing(6)
+            .spacing(5)
             .align_y(Alignment::Center),
         )
         .id(Id::from("studio-toolbar"))
-        .padding(8)
+        .padding([6, 8])
         .width(Length::Fill)
-        .style(|_| iced::widget::container::Style {
-            background: Some(iced::Background::Color(Color::from_rgba(
-                0.08, 0.10, 0.16, 0.96,
-            ))),
-            text_color: Some(Color::WHITE),
-            ..Default::default()
+        .style({
+            let t = tokens.clone();
+            move |_| t.surface_toolbar()
         });
 
         let mut inspector_col = column![
             text(format!("Mode: {}", StudioModeLabel::as_str(self.mode))).size(14),
-            text(format!("Selected: {}", self.selected_summary)).size(12),
+            text(format!("Selected: {}", self.selected_summary))
+                .size(12)
+                .color(tokens.muted_foreground),
         ]
         .spacing(6);
 
@@ -748,22 +884,28 @@ impl SurfaceUi for StudioOverlayUi {
         } else {
             for (idx, field) in self.authoring.fields.iter().take(6).enumerate() {
                 if field.editable {
+                    let ti = tokens.clone();
+                    let tb = tokens.clone();
                     inspector_col = inspector_col.push(
                         row![
-                            text(&field.label).size(12).width(Length::Fixed(78.0)),
+                            text(&field.label)
+                                .size(12)
+                                .color(tokens.muted_foreground)
+                                .width(Length::Fixed(78.0)),
                             container(
                                 text_input(&field.value_text, &field.draft)
                                     .on_input(move |v| {
                                         StudioOverlayMsg::InspectorDraftChanged(idx, v)
                                     })
-                                    .style(dark_input_style)
+                                    .style(move |_, status| ti.text_input_style(status))
                                     .size(12),
                             )
                             .id(Id::from(format!("inspector-input-{idx}")))
                             .width(Length::Fill),
                             container(
-                                button(text("Apply").size(12))
-                                    .on_press(StudioOverlayMsg::ApplyInspectorField(idx)),
+                                button(text("Apply").size(11))
+                                    .on_press(StudioOverlayMsg::ApplyInspectorField(idx))
+                                    .style(move |_, status| tb.button_primary_style(status)),
                             )
                             .id(Id::from(format!("inspector-apply-{idx}"))),
                         ]
@@ -778,15 +920,20 @@ impl SurfaceUi for StudioOverlayUi {
         }
 
         if self.needs_reset_confirm {
+            let t_yes = tokens.clone();
+            let t_no = tokens.clone();
             inspector_col = inspector_col.push(
                 row![
                     container(
                         button(text("Confirm Reset").size(12))
-                            .on_press(StudioOverlayMsg::ConfirmReset),
+                            .on_press(StudioOverlayMsg::ConfirmReset)
+                            .style(move |_, status| t_yes.button_destructive_style(status)),
                     )
                     .id(Id::from("confirm-reset")),
                     container(
-                        button(text("Cancel").size(12)).on_press(StudioOverlayMsg::CancelReset),
+                        button(text("Cancel").size(12))
+                            .on_press(StudioOverlayMsg::CancelReset)
+                            .style(move |_, status| t_no.button_secondary_style(status)),
                     )
                     .id(Id::from("cancel-reset")),
                 ]
@@ -804,34 +951,42 @@ impl SurfaceUi for StudioOverlayUi {
                 ))
                 .size(11)]
                 .spacing(4);
+                let ts1 = tokens.clone();
                 let mut slot_btns = row![container(
                     button(text(if slot.bound { "Inspect" } else { "Trigger" }).size(11))
-                        .on_press(StudioOverlayMsg::TriggerSlot(idx)),
+                        .on_press(StudioOverlayMsg::TriggerSlot(idx))
+                        .style(move |_, status| ts1.button_secondary_style(status)),
                 )
                 .id(Id::from(format!("slot-trigger-{idx}")))]
                 .spacing(4);
                 if slot.question.is_some() {
+                    let ts2 = tokens.clone();
+                    let ts3 = tokens.clone();
                     slot_btns = slot_btns
                         .push(
                             container(
                                 button(text("Recommend").size(11))
-                                    .on_press(StudioOverlayMsg::UseSlotRecommendation(idx)),
+                                    .on_press(StudioOverlayMsg::UseSlotRecommendation(idx))
+                                    .style(move |_, status| ts2.button_primary_style(status)),
                             )
                             .id(Id::from(format!("slot-recommend-{idx}"))),
                         )
                         .push(
                             container(
                                 button(text("Defer").size(11))
-                                    .on_press(StudioOverlayMsg::DeferSlot(idx)),
+                                    .on_press(StudioOverlayMsg::DeferSlot(idx))
+                                    .style(move |_, status| ts3.button_secondary_style(status)),
                             )
                             .id(Id::from(format!("slot-defer-{idx}"))),
                         );
                 }
                 if slot.pending_job_id.is_some() {
+                    let ts4 = tokens.clone();
                     slot_btns = slot_btns.push(
                         container(
                             button(text("Accept Slot").size(11))
-                                .on_press(StudioOverlayMsg::AcceptSlotProposal(idx)),
+                                .on_press(StudioOverlayMsg::AcceptSlotProposal(idx))
+                                .style(move |_, status| ts4.button_primary_style(status)),
                         )
                         .id(Id::from(format!("slot-accept-{idx}"))),
                     );
@@ -847,34 +1002,30 @@ impl SurfaceUi for StudioOverlayUi {
                     "Memory Prefs: {}",
                     self.authoring.preferences.len()
                 ))
-                .size(11),
+                .size(11)
+                .color(tokens.muted_foreground),
             );
         }
 
         if !self.export_status.is_empty() {
-            inspector_col = inspector_col.push(text(&self.export_status).size(12));
+            inspector_col =
+                inspector_col.push(text(&self.export_status).size(12).color(tokens.info));
         }
 
+        let t_insp = tokens.clone();
         let drawer = container(scrollable(inspector_col))
             .id(Id::from("studio-inspector"))
             .padding(10)
             .width(Length::Fixed(310.0))
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(
-                    0.08, 0.10, 0.16, 0.96,
-                ))),
-                text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
-                border: Border {
-                    color: Color::from_rgb(0.32, 0.48, 0.82),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_| t_insp.surface_panel());
 
         let workspace_left: SurfaceElement<'_, Self::Message> = if let Some(modal) =
             &self.authoring.scope_modal
         {
+            let tm1 = tokens.clone();
+            let tm2 = tokens.clone();
+            let tm3 = tokens.clone();
+            let tm_pop = tokens.clone();
             container(
                 container(
                     column![
@@ -884,7 +1035,8 @@ impl SurfaceUi for StudioOverlayUi {
                             "Files: {}",
                             modal.preview.affected_files.join(", ")
                         ))
-                        .size(11),
+                        .size(11)
+                        .color(tokens.muted_foreground),
                         text(
                             modal
                                 .preview
@@ -896,17 +1048,20 @@ impl SurfaceUi for StudioOverlayUi {
                         row![
                             container(
                                 button(text("Confirm Scope").size(12))
-                                    .on_press(StudioOverlayMsg::ConfirmScope),
+                                    .on_press(StudioOverlayMsg::ConfirmScope)
+                                    .style(move |_, status| tm1.button_primary_style(status)),
                             )
                             .id(Id::from("scope-confirm-btn")),
                             container(
                                 button(text("Fallback Single").size(12))
-                                    .on_press(StudioOverlayMsg::FallbackSingleScope),
+                                    .on_press(StudioOverlayMsg::FallbackSingleScope)
+                                    .style(move |_, status| tm2.button_secondary_style(status)),
                             )
                             .id(Id::from("scope-fallback-single-btn")),
                             container(
                                 button(text("Cancel").size(12))
-                                    .on_press(StudioOverlayMsg::CancelScope),
+                                    .on_press(StudioOverlayMsg::CancelScope)
+                                    .style(move |_, status| tm3.button_secondary_style(status)),
                             )
                             .id(Id::from("scope-cancel-btn")),
                         ]
@@ -916,74 +1071,69 @@ impl SurfaceUi for StudioOverlayUi {
                 )
                 .padding(14)
                 .width(Length::Fixed(420.0))
-                .style(|_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(Color::from_rgba(
-                        0.10, 0.12, 0.18, 0.97,
-                    ))),
-                    text_color: Some(Color::WHITE),
-                    border: Border {
-                        color: Color::from_rgb(0.95, 0.72, 0.22),
-                        width: 2.0,
-                        radius: 8.0.into(),
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_| tm_pop.surface_popover()),
             )
             .id(Id::from("studio-scope-modal"))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .into()
         } else if self.export_modal.open {
+            let te_in1 = tokens.clone();
+            let te_in2 = tokens.clone();
+            let te_ac = tokens.clone();
+            let te_a2r = tokens.clone();
+            let te_br = tokens.clone();
+            let te_pop = tokens.clone();
+            let ac_act = self.export_modal.backend == OutputBackend::Ac;
+            let a2r_act = self.export_modal.backend == OutputBackend::A2r;
             let mut modal_col = column![
                 text("Bundle Standalone .exe").size(15),
-                text("Product Name").size(11),
+                text("Product Name").size(11).color(tokens.muted_foreground),
                 container(
                     text_input("Product Name", &self.export_modal.product_name)
                         .on_input(StudioOverlayMsg::ExportNameChanged)
-                        .style(dark_input_style)
+                        .style(move |_, status| te_in1.text_input_style(status))
                         .size(12),
                 )
                 .id(Id::from("export-name-input")),
                 row![
                     container(
-                        button(
-                            text(if self.export_modal.backend == OutputBackend::Ac {
-                                "AC Native *"
-                            } else {
-                                "AC Native"
-                            })
-                            .size(12)
-                        )
-                        .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac)),
+                        button(text(if ac_act { "AC Native *" } else { "AC Native" }).size(12))
+                            .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac))
+                            .style(move |_, status| te_ac.button_tab_style(ac_act, status)),
                     )
                     .id(Id::from("export-backend-ac")),
                     container(
                         button(
-                            text(if self.export_modal.backend == OutputBackend::A2r {
+                            text(if a2r_act {
                                 "A2R Native *"
                             } else {
                                 "A2R Native"
                             })
                             .size(12)
                         )
-                        .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r)),
+                        .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r))
+                        .style(move |_, status| te_a2r.button_tab_style(a2r_act, status)),
                     )
                     .id(Id::from("export-backend-a2r")),
                 ]
                 .spacing(6),
-                text("Output Directory").size(11),
+                text("Output Directory")
+                    .size(11)
+                    .color(tokens.muted_foreground),
                 row![
                     container(
                         text_input("Output Directory", &self.export_modal.output_dir)
                             .on_input(StudioOverlayMsg::ExportDirChanged)
-                            .style(dark_input_style)
+                            .style(move |_, status| te_in2.text_input_style(status))
                             .size(12),
                     )
                     .id(Id::from("export-dir-input"))
                     .width(Length::Fill),
                     container(
                         button(text("Browse...").size(11))
-                            .on_press(StudioOverlayMsg::BrowseExportDir),
+                            .on_press(StudioOverlayMsg::BrowseExportDir)
+                            .style(move |_, status| te_br.button_secondary_style(status)),
                     )
                     .id(Id::from("export-browse-btn")),
                 ]
@@ -993,43 +1143,64 @@ impl SurfaceUi for StudioOverlayUi {
             .spacing(6);
 
             if self.export_modal.gate_diagnostics.is_empty() {
-                modal_col = modal_col.push(text("Pre-export gate: PASS").size(11));
+                modal_col =
+                    modal_col.push(text("Pre-export gate: PASS").size(11).color(tokens.success));
             } else {
                 for diag in &self.export_modal.gate_diagnostics {
-                    modal_col = modal_col.push(text(format!("Gate Blocked: {diag}")).size(11));
+                    modal_col = modal_col.push(
+                        text(format!("Gate Blocked: {diag}"))
+                            .size(11)
+                            .color(tokens.error),
+                    );
                 }
             }
             if self.export_modal.in_flight && !self.export_modal.job_stage.is_empty() {
-                modal_col = modal_col
-                    .push(text(format!("Stage: {}", self.export_modal.job_stage)).size(11));
+                modal_col = modal_col.push(
+                    text(format!("Stage: {}", self.export_modal.job_stage))
+                        .size(11)
+                        .color(tokens.info),
+                );
             }
             if !self.export_modal.status.is_empty() {
                 modal_col = modal_col.push(text(&self.export_modal.status).size(11));
             }
             if let Some(err) = &self.export_modal.last_error {
-                modal_col = modal_col.push(text(format!("Error: {err}")).size(11));
+                modal_col =
+                    modal_col.push(text(format!("Error: {err}")).size(11).color(tokens.error));
             }
             if let Some(exe) = &self.export_modal.last_built_exe {
-                modal_col = modal_col.push(text(format!("Output Exe: {}", exe.display())).size(11));
+                modal_col = modal_col.push(
+                    text(format!("Output Exe: {}", exe.display()))
+                        .size(11)
+                        .color(tokens.success),
+                );
             }
 
+            let te_bld = tokens.clone();
+            let te_cls = tokens.clone();
             let mut modal_btns = row![container(
-                button(text("Build Bundle").size(12)).on_press(StudioOverlayMsg::BuildExportBundle),
+                button(text("Build Bundle").size(12))
+                    .on_press(StudioOverlayMsg::BuildExportBundle)
+                    .style(move |_, status| te_bld.button_primary_style(status)),
             )
             .id(Id::from("export-build-btn"))]
             .spacing(8);
             if self.export_modal.in_flight {
+                let te_can = tokens.clone();
                 modal_btns = modal_btns.push(
                     container(
                         button(text("Cancel Export").size(12))
-                            .on_press(StudioOverlayMsg::CancelExport),
+                            .on_press(StudioOverlayMsg::CancelExport)
+                            .style(move |_, status| te_can.button_destructive_style(status)),
                     )
                     .id(Id::from("export-cancel-btn")),
                 );
             }
             modal_btns = modal_btns.push(
                 container(
-                    button(text("Close").size(12)).on_press(StudioOverlayMsg::CloseExportModal),
+                    button(text("Close").size(12))
+                        .on_press(StudioOverlayMsg::CloseExportModal)
+                        .style(move |_, status| te_cls.button_secondary_style(status)),
                 )
                 .id(Id::from("export-close-btn")),
             );
@@ -1039,18 +1210,7 @@ impl SurfaceUi for StudioOverlayUi {
                 container(modal_col)
                     .padding(14)
                     .width(Length::Fixed(460.0))
-                    .style(|_| iced::widget::container::Style {
-                        background: Some(iced::Background::Color(Color::from_rgba(
-                            0.09, 0.12, 0.19, 0.97,
-                        ))),
-                        text_color: Some(Color::WHITE),
-                        border: Border {
-                            color: Color::from_rgb(0.32, 0.68, 0.92),
-                            width: 2.0,
-                            radius: 8.0.into(),
-                        },
-                        ..Default::default()
-                    }),
+                    .style(move |_| te_pop.surface_popover()),
             )
             .id(Id::from("studio-export-modal"))
             .width(Length::Fill)
@@ -1060,44 +1220,51 @@ impl SurfaceUi for StudioOverlayUi {
             container(text("")).width(Length::Fill).into()
         };
 
-        let scope_label = |tier: ScopeTier, label: &str| {
-            if self.authoring.ai_scope_tier == tier {
+        let scope_btn = |tier: ScopeTier, label: &str, id_name: &'static str| {
+            let active = self.authoring.ai_scope_tier == tier;
+            let title = if active {
                 format!("{label} *")
             } else {
                 label.to_string()
-            }
+            };
+            let t = tokens.clone();
+            container(
+                button(text(title).size(11))
+                    .on_press(StudioOverlayMsg::SetAiScopeTier(tier))
+                    .style(move |_, status| t.button_tab_style(active, status)),
+            )
+            .id(Id::from(id_name))
         };
+        let ta_in = tokens.clone();
+        let ta_ask = tokens.clone();
+        let ta_can = tokens.clone();
         let mut ai_col = column![row![
-            container(
-                button(text(scope_label(ScopeTier::SingleInstance, "Single")).size(11))
-                    .on_press(StudioOverlayMsg::SetAiScopeTier(ScopeTier::SingleInstance)),
-            )
-            .id(Id::from("ai-scope-single")),
-            container(
-                button(text(scope_label(ScopeTier::Collection, "Collection")).size(11))
-                    .on_press(StudioOverlayMsg::SetAiScopeTier(ScopeTier::Collection)),
-            )
-            .id(Id::from("ai-scope-collection")),
-            container(
-                button(text(scope_label(ScopeTier::GeneratorRule, "Rule")).size(11))
-                    .on_press(StudioOverlayMsg::SetAiScopeTier(ScopeTier::GeneratorRule)),
-            )
-            .id(Id::from("ai-scope-rule")),
+            scope_btn(ScopeTier::SingleInstance, "Single", "ai-scope-single"),
+            scope_btn(ScopeTier::Collection, "Collection", "ai-scope-collection"),
+            scope_btn(ScopeTier::GeneratorRule, "Rule", "ai-scope-rule"),
             container(
                 text_input(
                     "Ask AI to refine this app/game...",
                     &self.authoring.ai_prompt
                 )
                 .on_input(StudioOverlayMsg::AiPromptChanged)
-                .style(dark_input_style)
+                .style(move |_, status| ta_in.text_input_style(status))
                 .size(13),
             )
             .id(Id::from("ai-prompt-input"))
             .width(Length::Fill),
-            container(button(text("Ask AI").size(13)).on_press(StudioOverlayMsg::AskAi))
-                .id(Id::from("ai-ask-btn")),
-            container(button(text("Cancel").size(13)).on_press(StudioOverlayMsg::CancelAi))
-                .id(Id::from("ai-cancel-btn")),
+            container(
+                button(text("Ask AI").size(13))
+                    .on_press(StudioOverlayMsg::AskAi)
+                    .style(move |_, status| ta_ask.button_primary_style(status)),
+            )
+            .id(Id::from("ai-ask-btn")),
+            container(
+                button(text("Cancel").size(13))
+                    .on_press(StudioOverlayMsg::CancelAi)
+                    .style(move |_, status| ta_can.button_secondary_style(status)),
+            )
+            .id(Id::from("ai-cancel-btn")),
         ]
         .spacing(6)
         .align_y(Alignment::Center),]
@@ -1116,20 +1283,26 @@ impl SurfaceUi for StudioOverlayUi {
             for diff in prop.diffs.iter().take(2) {
                 for line in diff.lines.iter().take(4) {
                     ai_col = ai_col.push(
-                        text(format!("  {} {} {}", diff.rel_path, line.prefix, line.text)).size(11),
+                        text(format!("  {} {} {}", diff.rel_path, line.prefix, line.text))
+                            .size(11)
+                            .color(tokens.muted_foreground),
                     );
                 }
             }
+            let ta_acc = tokens.clone();
+            let ta_rej = tokens.clone();
             ai_col = ai_col.push(
                 row![
                     container(
                         button(text("Accept AI").size(12))
-                            .on_press(StudioOverlayMsg::AcceptAiProposal),
+                            .on_press(StudioOverlayMsg::AcceptAiProposal)
+                            .style(move |_, status| ta_acc.button_primary_style(status)),
                     )
                     .id(Id::from("ai-accept-btn")),
                     container(
                         button(text("Reject AI").size(12))
-                            .on_press(StudioOverlayMsg::RejectAiProposal),
+                            .on_press(StudioOverlayMsg::RejectAiProposal)
+                            .style(move |_, status| ta_rej.button_destructive_style(status)),
                     )
                     .id(Id::from("ai-reject-btn")),
                 ]
@@ -1145,41 +1318,41 @@ impl SurfaceUi for StudioOverlayUi {
                     self.authoring.ai_stream_chars,
                     self.authoring.ai_stream_preview
                 ))
-                .size(11),
+                .size(11)
+                .color(tokens.info),
             );
         }
 
         if !self.authoring.ai_status.is_empty() {
-            ai_col = ai_col.push(text(&self.authoring.ai_status).size(11));
+            ai_col = ai_col.push(text(&self.authoring.ai_status).size(11).color(
+                if self.authoring.ai_status.contains("failed") {
+                    tokens.error
+                } else {
+                    tokens.muted_foreground
+                },
+            ));
         }
 
+        let t_ai = tokens.clone();
         let ai_bar = container(ai_col)
             .id(Id::from("studio-ai-bar"))
             .padding(8)
             .width(Length::Fill)
-            .style(|_| iced::widget::container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(
-                    0.07, 0.09, 0.14, 0.94,
-                ))),
-                text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
-                border: Border {
-                    color: Color::from_rgb(0.28, 0.40, 0.68),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_| t_ai.surface_toolbar());
 
         let left_drawer: Option<SurfaceElement<'_, Self::Message>> = if self.workbench.open {
             let tab_btn = |tab: WorkbenchTab, label: &str, id_str: &'static str| {
-                let title = if self.workbench.tab == tab {
+                let active = self.workbench.tab == tab;
+                let title = if active {
                     format!("{label} *")
                 } else {
                     label.to_string()
                 };
+                let tw = tokens.clone();
                 container(
                     button(text(title).size(11))
-                        .on_press(StudioOverlayMsg::SelectWorkbenchTab(tab)),
+                        .on_press(StudioOverlayMsg::SelectWorkbenchTab(tab))
+                        .style(move |_, status| tw.button_tab_style(active, status)),
                 )
                 .id(Id::from(id_str))
             };
@@ -1206,15 +1379,14 @@ impl SurfaceUi for StudioOverlayUi {
                 WorkbenchTab::Files => {
                     wb_col = wb_col.push(text("Project Sources").size(12));
                     for (idx, file) in self.workbench.files.iter().take(8).enumerate() {
-                        let prefix = if idx == self.workbench.selected_file_idx {
-                            "> "
-                        } else {
-                            "  "
-                        };
+                        let is_sel = idx == self.workbench.selected_file_idx;
+                        let prefix = if is_sel { "> " } else { "  " };
+                        let tf = tokens.clone();
                         wb_col = wb_col.push(
                             container(
                                 button(text(format!("{prefix}{}", file.rel_path)).size(11))
-                                    .on_press(StudioOverlayMsg::SelectWorkbenchFile(idx)),
+                                    .on_press(StudioOverlayMsg::SelectWorkbenchFile(idx))
+                                    .style(move |_, status| tf.button_tab_style(is_sel, status)),
                             )
                             .id(Id::from(format!("workbench-file-{idx}"))),
                         );
@@ -1229,7 +1401,8 @@ impl SurfaceUi for StudioOverlayUi {
                                     sel.symbols.join(", ")
                                 }
                             ))
-                            .size(11),
+                            .size(11)
+                            .color(tokens.muted_foreground),
                         );
                     }
                     let editing_label = self
@@ -1263,15 +1436,24 @@ impl SurfaceUi for StudioOverlayUi {
                             " "
                         };
                         let col_rgb = if is_diag {
-                            Color::from_rgb(0.98, 0.36, 0.36)
+                            tokens.error
                         } else if is_focus {
-                            Color::from_rgb(0.98, 0.82, 0.28)
+                            tokens.warning
                         } else {
-                            Color::from_rgb(0.55, 0.62, 0.74)
+                            tokens.muted_foreground
                         };
                         gutter_col = gutter_col
                             .push(text(format!("{marker}{ln:>3}")).size(11).color(col_rgb));
                     }
+                    let t_ed = tokens.clone();
+                    let t_cf = tokens.clone();
+                    let t_sv = tokens.clone();
+                    let t_rv = tokens.clone();
+                    let t_rm = tokens.clone();
+                    let t_ro = tokens.clone();
+                    let t_rn = tokens.clone();
+                    let t_rp = tokens.clone();
+                    let t_ra = tokens.clone();
                     wb_col = wb_col
                         .push(
                             text(format!(
@@ -1292,7 +1474,7 @@ impl SurfaceUi for StudioOverlayUi {
                                                 at_highlight_format
                                             )
                                             .on_action(StudioOverlayMsg::SourceEditorAction)
-                                            .style(dark_editor_style)
+                                            .style(move |_, status| t_ed.text_editor_style(status))
                                             .height(Length::Fixed(180.0)),
                                     )
                                     .id(Id::from("source-editor-input"))
@@ -1301,40 +1483,48 @@ impl SurfaceUi for StudioOverlayUi {
                                 .spacing(4),
                             )
                             .padding(2)
-                            .style(|_| {
-                                iced::widget::container::Style {
-                                    background: Some(iced::Background::Color(Color::from_rgb(
-                                        0.05, 0.07, 0.12,
-                                    ))),
-                                    ..Default::default()
-                                }
-                            }),
+                            .style(move |_| t_cf.surface_code_frame()),
                         )
                         .push(
                             row![
-                                container(
-                                    button(text("Save Source").size(11))
-                                        .on_press(StudioOverlayMsg::SourceEditorSave),
-                                )
-                                .id(Id::from("source-save-btn")),
-                                container(
-                                    button(text("Revert").size(11))
-                                        .on_press(StudioOverlayMsg::SourceEditorRevert),
-                                )
-                                .id(Id::from("source-revert-btn")),
-                            ]
+                                    container(
+                                        button(text("Save Source").size(11))
+                                            .on_press(StudioOverlayMsg::SourceEditorSave)
+                                            .style(
+                                                move |_, status| t_sv.button_primary_style(status)
+                                            ),
+                                    )
+                                    .id(Id::from("source-save-btn")),
+                                    container(
+                                        button(text("Revert").size(11))
+                                            .on_press(StudioOverlayMsg::SourceEditorRevert)
+                                            .style(move |_, status| t_rv
+                                                .button_secondary_style(status)),
+                                    )
+                                    .id(Id::from("source-revert-btn")),
+                                ]
                             .spacing(6),
                         );
                     if !self.workbench.editor_status.is_empty() {
-                        wb_col = wb_col.push(text(&self.workbench.editor_status).size(11));
+                        wb_col = wb_col.push(
+                            text(&self.workbench.editor_status)
+                                .size(11)
+                                .color(tokens.success),
+                        );
                     }
                     if let Some(err) = &self.workbench.editor_error {
-                        wb_col = wb_col.push(text(format!("Editor Error: {err}")).size(11));
+                        wb_col = wb_col.push(
+                            text(format!("Editor Error: {err}"))
+                                .size(11)
+                                .color(tokens.error),
+                        );
                         if !self.workbench.diagnostics.is_empty() {
+                            let t_fix = tokens.clone();
                             wb_col = wb_col.push(
                                 container(
                                     button(text("Ask AI to Fix").size(11))
-                                        .on_press(StudioOverlayMsg::AskAiFixDiagnostics),
+                                        .on_press(StudioOverlayMsg::AskAiFixDiagnostics)
+                                        .style(move |_, status| t_fix.button_primary_style(status)),
                                 )
                                 .id(Id::from("diag-ai-fix-files-btn")),
                             );
@@ -1346,7 +1536,7 @@ impl SurfaceUi for StudioOverlayUi {
                             container(
                                 text_input("Module (e.g. target)", &self.workbench.rename_module)
                                     .on_input(StudioOverlayMsg::RenameModuleChanged)
-                                    .style(dark_input_style)
+                                    .style(move |_, status| t_rm.text_input_style(status))
                                     .size(11),
                             )
                             .id(Id::from("rename-module-input")),
@@ -1355,7 +1545,7 @@ impl SurfaceUi for StudioOverlayUi {
                             container(
                                 text_input("Old symbol", &self.workbench.rename_old)
                                     .on_input(StudioOverlayMsg::RenameOldChanged)
-                                    .style(dark_input_style)
+                                    .style(move |_, status| t_ro.text_input_style(status))
                                     .size(11),
                             )
                             .id(Id::from("rename-old-input")),
@@ -1364,24 +1554,29 @@ impl SurfaceUi for StudioOverlayUi {
                             container(
                                 text_input("New symbol", &self.workbench.rename_new)
                                     .on_input(StudioOverlayMsg::RenameNewChanged)
-                                    .style(dark_input_style)
+                                    .style(move |_, status| t_rn.text_input_style(status))
                                     .size(11),
                             )
                             .id(Id::from("rename-new-input")),
                         )
                         .push(
                             row![
-                                container(
-                                    button(text("Preview").size(11))
-                                        .on_press(StudioOverlayMsg::PreviewCrossFileRename),
-                                )
-                                .id(Id::from("rename-preview-btn")),
-                                container(
-                                    button(text("Apply").size(11))
-                                        .on_press(StudioOverlayMsg::ApplyCrossFileRename),
-                                )
-                                .id(Id::from("rename-apply-btn")),
-                            ]
+                                    container(
+                                        button(text("Preview").size(11))
+                                            .on_press(StudioOverlayMsg::PreviewCrossFileRename)
+                                            .style(move |_, status| t_rp
+                                                .button_secondary_style(status)),
+                                    )
+                                    .id(Id::from("rename-preview-btn")),
+                                    container(
+                                        button(text("Apply").size(11))
+                                            .on_press(StudioOverlayMsg::ApplyCrossFileRename)
+                                            .style(
+                                                move |_, status| t_ra.button_primary_style(status)
+                                            ),
+                                    )
+                                    .id(Id::from("rename-apply-btn")),
+                                ]
                             .spacing(6),
                         );
                     if let Some(prev) = &self.workbench.rename_preview {
@@ -1391,31 +1586,42 @@ impl SurfaceUi for StudioOverlayUi {
                                 prev.reference_count,
                                 prev.affected_files.join(", ")
                             ))
-                            .size(11),
+                            .size(11)
+                            .color(tokens.info),
                         );
                     }
                     if !self.workbench.refactor_status.is_empty() {
-                        wb_col = wb_col.push(text(&self.workbench.refactor_status).size(11));
+                        wb_col = wb_col.push(
+                            text(&self.workbench.refactor_status)
+                                .size(11)
+                                .color(tokens.success),
+                        );
                     }
                     if let Some(err) = &self.workbench.refactor_error {
-                        wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
+                        wb_col =
+                            wb_col.push(text(format!("Error: {err}")).size(11).color(tokens.error));
                     }
                 }
                 WorkbenchTab::Hierarchy => {
                     wb_col = wb_col.push(text("Scene Hierarchy").size(12));
                     if self.workbench.hierarchy_nodes.is_empty() {
-                        wb_col = wb_col.push(text("(no scene nodes discovered)").size(11));
+                        wb_col = wb_col.push(
+                            text("(no scene nodes discovered)")
+                                .size(11)
+                                .color(tokens.muted_foreground),
+                        );
                     } else {
                         for (idx, node) in self.workbench.hierarchy_nodes.iter().enumerate() {
-                            let prefix = if self.workbench.selected_hierarchy_idx == Some(idx) {
-                                "* "
-                            } else {
-                                "  "
-                            };
+                            let is_sel = self.workbench.selected_hierarchy_idx == Some(idx);
+                            let prefix = if is_sel { "* " } else { "  " };
+                            let th = tokens.clone();
                             wb_col = wb_col.push(
                                 container(
                                     button(text(format!("{prefix}{}", node.label)).size(11))
-                                        .on_press(StudioOverlayMsg::SelectHierarchyNode(idx)),
+                                        .on_press(StudioOverlayMsg::SelectHierarchyNode(idx))
+                                        .style(move |_, status| {
+                                            th.button_tab_style(is_sel, status)
+                                        }),
                                 )
                                 .id(Id::from(format!("hierarchy-node-{idx}"))),
                             );
@@ -1425,16 +1631,23 @@ impl SurfaceUi for StudioOverlayUi {
                 WorkbenchTab::Diagnostics => {
                     wb_col = wb_col.push(text("Diagnostics & Compiler Output").size(12));
                     if self.workbench.diagnostics.is_empty() {
-                        wb_col = wb_col.push(text("No diagnostics. Build clean.").size(11));
+                        wb_col = wb_col.push(
+                            text("No diagnostics. Build clean.")
+                                .size(11)
+                                .color(tokens.success),
+                        );
                     } else {
+                        let t_fix2 = tokens.clone();
                         wb_col = wb_col.push(
                             container(
                                 button(text("Ask AI to Fix Diagnostics").size(11))
-                                    .on_press(StudioOverlayMsg::AskAiFixDiagnostics),
+                                    .on_press(StudioOverlayMsg::AskAiFixDiagnostics)
+                                    .style(move |_, status| t_fix2.button_primary_style(status)),
                             )
                             .id(Id::from("diag-ai-fix-btn")),
                         );
                         for (idx, d) in self.workbench.diagnostics.iter().enumerate() {
+                            let td = tokens.clone();
                             wb_col = wb_col.push(
                                 container(
                                     button(
@@ -1444,7 +1657,8 @@ impl SurfaceUi for StudioOverlayUi {
                                         ))
                                         .size(11),
                                     )
-                                    .on_press(StudioOverlayMsg::JumpToDiagnostic(idx)),
+                                    .on_press(StudioOverlayMsg::JumpToDiagnostic(idx))
+                                    .style(move |_, status| td.button_secondary_style(status)),
                                 )
                                 .id(Id::from(format!("diag-item-{idx}"))),
                             );
@@ -1467,20 +1681,24 @@ impl SurfaceUi for StudioOverlayUi {
                         .align_y(Alignment::Center);
                         let lower = asset.rel_path.to_ascii_lowercase();
                         let row_with_play = if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+                            let tp = tokens.clone();
                             label_row.push(
                                 container(
                                     button(text("Play Sound").size(10))
-                                        .on_press(StudioOverlayMsg::AuditionAsset(idx)),
+                                        .on_press(StudioOverlayMsg::AuditionAsset(idx))
+                                        .style(move |_, status| tp.button_secondary_style(status)),
                                 )
                                 .id(Id::from(format!("asset-play-{idx}"))),
                             )
                         } else if self.is_view3d
                             && (lower.ends_with(".glb") || lower.ends_with(".gltf"))
                         {
+                            let t3 = tokens.clone();
                             label_row.push(
                                 container(
                                     button(text("Insert 3D").size(10))
-                                        .on_press(StudioOverlayMsg::InsertGlbAsset(idx)),
+                                        .on_press(StudioOverlayMsg::InsertGlbAsset(idx))
+                                        .style(move |_, status| t3.button_primary_style(status)),
                                 )
                                 .id(Id::from(format!("asset-insert-3d-{idx}"))),
                             )
@@ -1489,97 +1707,112 @@ impl SurfaceUi for StudioOverlayUi {
                         };
                         wb_col = wb_col.push(row_with_play);
                     }
-                    wb_col =
-                        wb_col
-                            .push(text("Import Asset").size(12))
-                            .push(
-                                row![
+                    let kind_pill =
+                        |kind: AssetKind, label: &'static str, id_name: &'static str| {
+                            let act = self.workbench.asset_kind == kind;
+                            let tk = tokens.clone();
+                            container(
+                                button(text(label).size(11))
+                                    .on_press(StudioOverlayMsg::AssetKindChanged(kind))
+                                    .style(move |_, status| tk.button_tab_style(act, status)),
+                            )
+                            .id(Id::from(id_name))
+                        };
+                    let t_as = tokens.clone();
+                    let t_ab = tokens.clone();
+                    let t_ar = tokens.clone();
+                    let t_al = tokens.clone();
+                    let t_ai = tokens.clone();
+                    let t_au = tokens.clone();
+                    wb_col = wb_col
+                        .push(text("Import Asset").size(12))
+                        .push(
+                            row![
                                     container(
                                         text_input(
                                             "Source path",
                                             &self.workbench.asset_source_path
                                         )
                                         .on_input(StudioOverlayMsg::AssetSourceChanged)
-                                        .style(dark_input_style)
+                                        .style(move |_, status| t_as.text_input_style(status))
                                         .size(11),
                                     )
                                     .id(Id::from("asset-source-input"))
                                     .width(Length::Fill),
                                     container(
                                         button(text("Browse...").size(10))
-                                            .on_press(StudioOverlayMsg::BrowseAssetFile),
+                                            .on_press(StudioOverlayMsg::BrowseAssetFile)
+                                            .style(move |_, status| t_ab
+                                                .button_secondary_style(status)),
                                     )
                                     .id(Id::from("asset-browse-btn")),
                                 ]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .push(
+                            row![
+                                kind_pill(AssetKind::Png, "PNG", "asset-kind-png"),
+                                kind_pill(AssetKind::MeshJson, "Mesh", "asset-kind-mesh"),
+                                kind_pill(AssetKind::Glb, "GLB", "asset-kind-glb"),
+                                kind_pill(AssetKind::Ogg, "OGG", "asset-kind-ogg"),
+                                kind_pill(AssetKind::Wav, "WAV", "asset-kind-wav"),
+                            ]
+                            .spacing(4),
+                        )
+                        .push(
+                            container(
+                                text_input("assets/...", &self.workbench.asset_rel_path)
+                                    .on_input(StudioOverlayMsg::AssetRelPathChanged)
+                                    .style(move |_, status| t_ar.text_input_style(status))
+                                    .size(11),
                             )
-                            .push(
-                                row![
-                                    container(button(text("PNG").size(11)).on_press(
-                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Png)
-                                    ),)
-                                    .id(Id::from("asset-kind-png")),
-                                    container(button(text("Mesh").size(11)).on_press(
-                                        StudioOverlayMsg::AssetKindChanged(AssetKind::MeshJson)
-                                    ),)
-                                    .id(Id::from("asset-kind-mesh")),
-                                    container(button(text("GLB").size(11)).on_press(
-                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Glb)
-                                    ),)
-                                    .id(Id::from("asset-kind-glb")),
-                                    container(button(text("OGG").size(11)).on_press(
-                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Ogg)
-                                    ),)
-                                    .id(Id::from("asset-kind-ogg")),
-                                    container(button(text("WAV").size(11)).on_press(
-                                        StudioOverlayMsg::AssetKindChanged(AssetKind::Wav)
-                                    ),)
-                                    .id(Id::from("asset-kind-wav")),
-                                ]
-                                .spacing(4),
+                            .id(Id::from("asset-relpath-input")),
+                        )
+                        .push(
+                            container(
+                                text_input("License", &self.workbench.asset_license)
+                                    .on_input(StudioOverlayMsg::AssetLicenseChanged)
+                                    .style(move |_, status| t_al.text_input_style(status))
+                                    .size(11),
                             )
-                            .push(
-                                container(
-                                    text_input("assets/...", &self.workbench.asset_rel_path)
-                                        .on_input(StudioOverlayMsg::AssetRelPathChanged)
-                                        .style(dark_input_style)
-                                        .size(11),
-                                )
-                                .id(Id::from("asset-relpath-input")),
-                            )
-                            .push(
-                                container(
-                                    text_input("License", &self.workbench.asset_license)
-                                        .on_input(StudioOverlayMsg::AssetLicenseChanged)
-                                        .style(dark_input_style)
-                                        .size(11),
-                                )
-                                .id(Id::from("asset-license-input")),
-                            )
-                            .push(
-                                row![
+                            .id(Id::from("asset-license-input")),
+                        )
+                        .push(
+                            row![
                                     container(
                                         button(text("Import").size(11))
-                                            .on_press(StudioOverlayMsg::ImportAsset),
+                                            .on_press(StudioOverlayMsg::ImportAsset)
+                                            .style(
+                                                move |_, status| t_ai.button_primary_style(status)
+                                            ),
                                     )
                                     .id(Id::from("asset-import-btn")),
                                     container(
                                         button(text("Undo Asset").size(11))
-                                            .on_press(StudioOverlayMsg::UndoLastAsset),
+                                            .on_press(StudioOverlayMsg::UndoLastAsset)
+                                            .style(move |_, status| t_au
+                                                .button_secondary_style(status)),
                                     )
                                     .id(Id::from("asset-undo-btn")),
                                 ]
-                                .spacing(6),
-                            );
+                            .spacing(6),
+                        );
                     if !self.workbench.asset_status.is_empty() {
-                        wb_col = wb_col.push(text(&self.workbench.asset_status).size(11));
+                        wb_col = wb_col.push(
+                            text(&self.workbench.asset_status)
+                                .size(11)
+                                .color(tokens.success),
+                        );
                     }
                     if let Some(err) = &self.workbench.asset_error {
-                        wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
+                        wb_col =
+                            wb_col.push(text(format!("Error: {err}")).size(11).color(tokens.error));
                     }
                 }
                 WorkbenchTab::Memory => {
+                    let t_mn = tokens.clone();
+                    let t_ma = tokens.clone();
                     wb_col = wb_col
                         .push(text("Project Memory (.forge/memory.json)").size(12))
                         .push(
@@ -1590,14 +1823,15 @@ impl SurfaceUi for StudioOverlayUi {
                                         &self.workbench.memory_new_draft
                                     )
                                     .on_input(StudioOverlayMsg::MemoryNewDraftChanged)
-                                    .style(dark_input_style)
+                                    .style(move |_, status| t_mn.text_input_style(status))
                                     .size(11),
                                 )
                                 .id(Id::from("memory-new-input"))
                                 .width(Length::Fill),
                                 container(
                                     button(text("Add").size(11))
-                                        .on_press(StudioOverlayMsg::AddMemoryEntry),
+                                        .on_press(StudioOverlayMsg::AddMemoryEntry)
+                                        .style(move |_, status| t_ma.button_primary_style(status)),
                                 )
                                 .id(Id::from("memory-add-btn")),
                             ]
@@ -1605,13 +1839,21 @@ impl SurfaceUi for StudioOverlayUi {
                             .align_y(Alignment::Center),
                         );
                     if self.workbench.memory_entries.is_empty() {
-                        wb_col = wb_col.push(text("(no confirmed preferences yet)").size(11));
+                        wb_col = wb_col.push(
+                            text("(no confirmed preferences yet)")
+                                .size(11)
+                                .color(tokens.muted_foreground),
+                        );
                     } else {
                         for (idx, item) in self.workbench.memory_entries.iter().enumerate() {
+                            let t_mi = tokens.clone();
+                            let t_ms = tokens.clone();
+                            let t_md = tokens.clone();
                             wb_col = wb_col
                                 .push(
                                     text(format!("{} (r{})", item.id, item.confirmed_at_seq))
-                                        .size(10),
+                                        .size(10)
+                                        .color(tokens.muted_foreground),
                                 )
                                 .push(
                                     container(
@@ -1619,7 +1861,7 @@ impl SurfaceUi for StudioOverlayUi {
                                             .on_input(move |v| {
                                                 StudioOverlayMsg::MemoryEntryDraftChanged(idx, v)
                                             })
-                                            .style(dark_input_style)
+                                            .style(move |_, status| t_mi.text_input_style(status))
                                             .size(11),
                                     )
                                     .id(Id::from(format!("memory-edit-input-{idx}"))),
@@ -1628,12 +1870,16 @@ impl SurfaceUi for StudioOverlayUi {
                                     row![
                                         container(
                                             button(text("Save").size(10))
-                                                .on_press(StudioOverlayMsg::SaveMemoryEntry(idx)),
+                                                .on_press(StudioOverlayMsg::SaveMemoryEntry(idx))
+                                                .style(move |_, status| t_ms
+                                                    .button_primary_style(status)),
                                         )
                                         .id(Id::from(format!("memory-save-{idx}"))),
                                         container(
                                             button(text("Delete").size(10))
-                                                .on_press(StudioOverlayMsg::DeleteMemoryEntry(idx)),
+                                                .on_press(StudioOverlayMsg::DeleteMemoryEntry(idx))
+                                                .style(move |_, status| t_md
+                                                    .button_destructive_style(status)),
                                         )
                                         .id(Id::from(format!("memory-delete-{idx}"))),
                                     ]
@@ -1642,31 +1888,26 @@ impl SurfaceUi for StudioOverlayUi {
                         }
                     }
                     if !self.workbench.memory_status.is_empty() {
-                        wb_col = wb_col.push(text(&self.workbench.memory_status).size(11));
+                        wb_col = wb_col.push(
+                            text(&self.workbench.memory_status)
+                                .size(11)
+                                .color(tokens.success),
+                        );
                     }
                     if let Some(err) = &self.workbench.memory_error {
-                        wb_col = wb_col.push(text(format!("Error: {err}")).size(11));
+                        wb_col =
+                            wb_col.push(text(format!("Error: {err}")).size(11).color(tokens.error));
                     }
                 }
             }
 
+            let t_wb = tokens.clone();
             Some(
                 container(scrollable(wb_col))
                     .id(Id::from("studio-workbench"))
                     .padding(10)
                     .width(Length::Fixed(280.0))
-                    .style(|_| iced::widget::container::Style {
-                        background: Some(iced::Background::Color(Color::from_rgba(
-                            0.08, 0.10, 0.16, 0.96,
-                        ))),
-                        text_color: Some(Color::from_rgb(0.92, 0.95, 1.0)),
-                        border: Border {
-                            color: Color::from_rgb(0.32, 0.48, 0.82),
-                            width: 1.0,
-                            radius: 6.0.into(),
-                        },
-                        ..Default::default()
-                    })
+                    .style(move |_| t_wb.surface_panel())
                     .into(),
             )
         } else {
@@ -1686,10 +1927,11 @@ impl SurfaceUi for StudioOverlayUi {
                 .height(Length::Fill)
         };
 
-        column![top_bar, mid_row, ai_bar,]
+        let root: SurfaceElement<'_, Self::Message> = column![top_bar, mid_row, ai_bar,]
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            .into();
+        themer(Some(tokens.iced_theme()), root).into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -2262,6 +2504,8 @@ impl StudioRuntime {
 
     pub fn sync_surfaces(&mut self) {
         self.product_ui.interaction_count = self.product_events_dispatched;
+        self.product_ui.hud_visible = self.session.dispatcher.mode != InteractionMode::Play;
+        self.product_ui.workbench_open = self.workbench.open;
         self.product_ui.sync_from_session(&mut self.session);
         if let Some(td) = &self.topdown {
             let [sx, sy] = td.player_pos();
@@ -2276,6 +2520,8 @@ impl StudioRuntime {
                 actor.y = sy;
             }
         }
+        self.overlay_ui.theme_family = self.settings.theme_family.clone();
+        self.overlay_ui.theme_mode = self.settings.theme_mode.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -2394,6 +2640,18 @@ impl StudioRuntime {
         match msg {
             StudioOverlayMsg::SetMode(mode) => {
                 self.session.set_mode(mode);
+            }
+            StudioOverlayMsg::CycleThemeFamily => {
+                let next = ThemeFamily::from_name(&self.settings.theme_family).next();
+                self.settings.theme_family = next.as_str().to_string();
+            }
+            StudioOverlayMsg::ToggleThemeMode => {
+                let next = ThemeMode::from_name(&self.settings.theme_mode).next_toggle();
+                self.settings.theme_mode = next.as_str().to_string();
+            }
+            StudioOverlayMsg::SetTheme { family, mode } => {
+                self.settings.theme_family = ThemeFamily::from_name(&family).as_str().to_string();
+                self.settings.theme_mode = ThemeMode::from_name(&mode).as_str().to_string();
             }
             StudioOverlayMsg::AcceptPreview => {
                 if self.session.candidate.is_some() {
@@ -4165,6 +4423,8 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "confirm-reset" => Some(StudioOverlayMsg::ConfirmReset),
         "cancel-reset" => Some(StudioOverlayMsg::CancelReset),
         "return-home" => Some(StudioOverlayMsg::ReturnHome),
+        "studio-theme-family" => Some(StudioOverlayMsg::CycleThemeFamily),
+        "studio-theme-mode" => Some(StudioOverlayMsg::ToggleThemeMode),
         _ => None,
     }
 }
