@@ -243,6 +243,7 @@ pub struct Canvas2dProgram {
     pub gizmo_preview_pos: Option<(String, [f32; 2])>,
     pub accent_rgb: [f32; 3],
     pub sprites: BTreeMap<String, ImageHandle>,
+    pub actor_sprite_override: Option<ImageHandle>,
     pub tilemap: Option<ForgeTileMapDoc>,
     pub tileset: Option<TileSetV2>,
     pub show_tile_grid: bool,
@@ -328,7 +329,15 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             let top_left = Point::new(center.x - w_px * 0.5, center.y - h_px * 0.5);
             let fill_color = resolve_shape_color(shape, idx);
 
-            if let Some(sprite) = find_sprite_for_shape(&shape.instance_name, &self.sprites) {
+            let lower_inst = shape.instance_name.to_ascii_lowercase();
+            let sprite_opt = if (lower_inst == "scout" || lower_inst == "player")
+                && self.actor_sprite_override.is_some()
+            {
+                self.actor_sprite_override.as_ref()
+            } else {
+                find_sprite_for_shape(&shape.instance_name, &self.sprites)
+            };
+            if let Some(sprite) = sprite_opt {
                 frame.draw_image(Rectangle::new(top_left, Size::new(w_px, h_px)), sprite);
             } else {
                 match shape.kind.as_str() {

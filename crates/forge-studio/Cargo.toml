@@ -91,3 +91,7 @@ path = "tests/plan028_minimal_ui.rs"
 [[test]]
 name = "plan029_tilemap_and_play_loop"
 path = "tests/plan029_tilemap_and_play_loop.rs"
+
+[[test]]
+name = "plan030_sprite_anim"
+path = "tests/plan030_sprite_anim.rs"

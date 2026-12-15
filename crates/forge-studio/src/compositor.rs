@@ -803,6 +803,7 @@ impl StudioCompositor {
             "studio-settings-modal",
             "studio-studios-menu",
             "tileset-studio-modal",
+            "anim-studio-modal",
             "tilemap-brush-bar",
         ];
         ids.iter()
@@ -2169,6 +2170,16 @@ impl ApplicationHandler for WindowedStudioApp {
                             .clamp(0.001, 0.05);
                         self.last_play_tick = Some(now);
                         rt.step_play_frame(dt, &self.pressed_keys);
+                    } else if rt.anim_studio.modal_open && rt.anim_studio.playing {
+                        let now = Instant::now();
+                        let dt = self
+                            .last_play_tick
+                            .map(|prev| now.duration_since(prev).as_secs_f32())
+                            .unwrap_or(1.0 / 60.0)
+                            .clamp(0.001, 0.05);
+                        self.last_play_tick = Some(now);
+                        rt.anim_studio.step_preview(dt);
+                        rt.sync_surfaces();
                     } else {
                         self.last_play_tick = None;
                     }

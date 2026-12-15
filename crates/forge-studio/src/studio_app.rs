@@ -1,5 +1,6 @@
 //! Studio runtime state, Iced SurfaceUIs, and single-receiver interaction routing.
 
+use crate::anim_studio::{sampled_frame_handle, AnimPreviewCanvas, SpriteAnimStudioState};
 use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
@@ -32,6 +33,9 @@ use forge_app::{
 use forge_outputs::OutputBackend;
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
+use forge_runtime::sprite_anim2d::{
+    FacingDir, SpriteAnimGraph, DEFAULT_ANIM_REL, DEFAULT_GENERATED_SHEET_REL,
+};
 use forge_runtime::{
     extract_project_theme_directive, ComponentFieldValue, ForgeTileMapDoc, MotionMode2d,
     Play2dWorld, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape, VerifiedWidgetElement,
@@ -94,6 +98,7 @@ pub struct ProductSurfaceUi {
     pub tilemap: Option<ForgeTileMapDoc>,
     pub tileset: Option<TileSetV2>,
     pub tilemap_paint_active: bool,
+    pub actor_sprite_override: Option<ImageHandle>,
     pub play_hud_line: Option<String>,
     pub scene_shapes: Vec<VerifiedSceneShape>,
     pub viewport: ViewportTransform,
@@ -129,6 +134,7 @@ impl Default for ProductSurfaceUi {
             tilemap: None,
             tileset: None,
             tilemap_paint_active: false,
+            actor_sprite_override: None,
             play_hud_line: None,
             scene_shapes: Vec::new(),
             viewport: ViewportTransform::default(),
@@ -394,6 +400,7 @@ impl SurfaceUi for ProductSurfaceUi {
                     gizmo_preview_pos: self.gizmo_preview_pos.clone(),
                     accent_rgb: self.accent_rgb,
                     sprites: self.sprite_handles.clone(),
+                    actor_sprite_override: self.actor_sprite_override.clone(),
                     tilemap: self.tilemap.clone(),
                     tileset: self.tileset.clone(),
                     show_tile_grid: self.tilemap_paint_active && self.hud_visible,
@@ -686,6 +693,19 @@ pub enum StudioOverlayMsg {
     TileMapRedo,
     SaveTileSet,
     SaveTileMap,
+    OpenAnimStudio,
+    CloseAnimStudio,
+    AnimTogglePlay,
+    AnimPrevFrame,
+    AnimNextFrame,
+    AnimToggleOnion,
+    AnimSetSpeed(f32),
+    AnimSetSliceGrid(u32, u32),
+    AnimSelectClip(usize),
+    AnimSetAiFrames(usize),
+    AnimAiPromptChanged(String),
+    AnimGenerateAiKeyframes,
+    SaveAnimDoc,
 }
 
 /// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
@@ -728,6 +748,7 @@ pub struct StudioOverlayUi {
     pub settings_open: bool,
     pub studios_menu_open: bool,
     pub tilemap: TileMapEditorState,
+    pub anim_studio: SpriteAnimStudioState,
     pub has_selection: bool,
     pub has_pending_preview: bool,
     pub is_view3d: bool,
@@ -754,6 +775,7 @@ impl Default for StudioOverlayUi {
             settings_open: false,
             studios_menu_open: false,
             tilemap: TileMapEditorState::default(),
+            anim_studio: SpriteAnimStudioState::default(),
             has_selection: false,
             has_pending_preview: false,
             is_view3d: false,
@@ -885,6 +907,7 @@ impl SurfaceUi for StudioOverlayUi {
                 StudioOverlayMsg::ToggleStudiosMenu,
                 self.studios_menu_open
                     || self.tilemap.tileset_modal_open
+                    || self.anim_studio.modal_open
                     || self.tilemap.active_paint,
                 "studio-studios-toggle",
             ))
@@ -1559,9 +1582,212 @@ impl SurfaceUi for StudioOverlayUi {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .into()
+        } else if self.anim_studio.modal_open {
+            let am_cls = tokens.clone();
+            let am_play = tokens.clone();
+            let am_prev = tokens.clone();
+            let am_next = tokens.clone();
+            let am_on = tokens.clone();
+            let am_gen = tokens.clone();
+            let am_sv = tokens.clone();
+            let am_pop = tokens.clone();
+
+            let spd_btn = |spd: f32, label: &'static str, id_name: &'static str| {
+                let act = (self.anim_studio.speed - spd).abs() < 0.05;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::AnimSetSpeed(spd))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let grid_btn = |cols: u32, rows: u32, label: &'static str, id_name: &'static str| {
+                let act = self.anim_studio.grid_cols == cols && self.anim_studio.grid_rows == rows;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::AnimSetSliceGrid(cols, rows))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let fc_btn = |n: usize, label: &'static str, id_name: &'static str| {
+                let act = self.anim_studio.ai_frame_count == n;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::AnimSetAiFrames(n))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+
+            let clip_keys = self.anim_studio.doc.clip_keys();
+            let mut clip_row = row![text("Clips:").size(11).color(tokens.muted_foreground)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            for (idx, k) in clip_keys.iter().take(4).enumerate() {
+                let act = *k == self.anim_studio.selected_clip;
+                let tc = tokens.clone();
+                let id_str = format!("anim-clip-{idx}");
+                clip_row = clip_row.push(
+                    container(
+                        button(text(k.clone()).size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::AnimSelectClip(idx))
+                            .style(move |_, status| tc.button_tab_style(act, status)),
+                    )
+                    .id(Id::from(id_str)),
+                );
+            }
+
+            let cur_sample = self.anim_studio.current_sample();
+            let frame_info = match cur_sample {
+                Some(s) => format!(
+                    "{} · Frame {}{}",
+                    self.anim_studio.selected_clip,
+                    s.frame_index + 1,
+                    if s.flip_x { " (MirrorX)" } else { "" }
+                ),
+                None => self.anim_studio.selected_clip.clone(),
+            };
+
+            let mut modal_col = column![
+                row![
+                    text("Sprite Anim Studio").size(15),
+                    container(text(frame_info).size(11).color(tokens.muted_foreground))
+                        .padding([0, 8]),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::CloseAnimStudio)
+                            .style(move |_, status| am_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("anim-close-btn")),
+                ]
+                .align_y(Alignment::Center),
+                canvas::Canvas::new(AnimPreviewCanvas::from_state(&self.anim_studio))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(210.0)),
+                row![
+                    container(
+                        button(
+                            text(if self.anim_studio.playing {
+                                "Pause"
+                            } else {
+                                "Play"
+                            })
+                            .size(11)
+                        )
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::AnimTogglePlay)
+                        .style(move |_, status| am_play
+                            .button_tab_style(self.anim_studio.playing, status)),
+                    )
+                    .id(Id::from("anim-play-toggle")),
+                    container(
+                        button(text("<").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::AnimPrevFrame)
+                            .style(move |_, status| am_prev.button_secondary_style(status)),
+                    )
+                    .id(Id::from("anim-prev-frame")),
+                    container(
+                        button(text(">").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::AnimNextFrame)
+                            .style(move |_, status| am_next.button_secondary_style(status)),
+                    )
+                    .id(Id::from("anim-next-frame")),
+                    container(
+                        button(
+                            text(if self.anim_studio.onion_skin {
+                                "Onion: ON"
+                            } else {
+                                "Onion: OFF"
+                            })
+                            .size(11)
+                        )
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::AnimToggleOnion)
+                        .style(move |_, status| am_on
+                            .button_tab_style(self.anim_studio.onion_skin, status)),
+                    )
+                    .id(Id::from("anim-onion-toggle")),
+                    spd_btn(0.5, "0.5x", "anim-speed-05"),
+                    spd_btn(1.0, "1.0x", "anim-speed-10"),
+                    spd_btn(2.0, "2.0x", "anim-speed-20"),
+                    grid_btn(4, 2, "Slice 4x2", "anim-slice-4x2"),
+                    grid_btn(6, 1, "Slice 6x1", "anim-slice-6x1"),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                clip_row,
+                row![
+                    container(
+                        text_input(
+                            "Action prompt (e.g. Katana Slash 6 frames)",
+                            &self.anim_studio.ai_prompt,
+                        )
+                        .on_input(StudioOverlayMsg::AnimAiPromptChanged)
+                        .padding([5, 8])
+                        .size(12)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .id(Id::from("anim-ai-prompt")),
+                    fc_btn(4, "4f", "anim-frames-4"),
+                    fc_btn(6, "6f", "anim-frames-6"),
+                    fc_btn(8, "8f", "anim-frames-8"),
+                    container(
+                        button(text("AI Generate").size(11))
+                            .padding([5, 10])
+                            .on_press(StudioOverlayMsg::AnimGenerateAiKeyframes)
+                            .style(move |_, status| am_gen.button_primary_style(status)),
+                    )
+                    .id(Id::from("anim-ai-generate")),
+                    container(
+                        button(text("Save").size(11))
+                            .padding([5, 10])
+                            .on_press(StudioOverlayMsg::SaveAnimDoc)
+                            .style(move |_, status| am_sv.button_secondary_style(status)),
+                    )
+                    .id(Id::from("anim-save-btn")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8);
+
+            if !self.anim_studio.status.is_empty() {
+                modal_col = modal_col.push(
+                    text(&self.anim_studio.status)
+                        .size(11)
+                        .color(tokens.muted_foreground),
+                );
+            }
+
+            container(
+                container(modal_col)
+                    .padding(16)
+                    .width(Length::Fixed(680.0))
+                    .style(move |_| am_pop.surface_popover()),
+            )
+            .id(Id::from("anim-studio-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
         } else if self.studios_menu_open {
             let tm_ts = tokens.clone();
             let tm_pt = tokens.clone();
+            let tm_an = tokens.clone();
             let tm_cl = tokens.clone();
             let tm_pop = tokens.clone();
             let menu_col = column![
@@ -1580,7 +1806,7 @@ impl SurfaceUi for StudioOverlayUi {
                 row![
                     container(
                         button(text("TileSet Studio").size(12))
-                            .padding([7, 14])
+                            .padding([7, 12])
                             .on_press(StudioOverlayMsg::OpenTileSetStudio)
                             .style(move |_, status| tm_ts.button_primary_style(status)),
                     )
@@ -1594,12 +1820,19 @@ impl SurfaceUi for StudioOverlayUi {
                             })
                             .size(12)
                         )
-                        .padding([7, 14])
+                        .padding([7, 12])
                         .on_press(StudioOverlayMsg::ToggleTileMapPaint)
                         .style(move |_, status| tm_pt
                             .button_tab_style(self.tilemap.active_paint, status)),
                     )
                     .id(Id::from("toggle-tilemap-paint")),
+                    container(
+                        button(text("Sprite Anim").size(12))
+                            .padding([7, 12])
+                            .on_press(StudioOverlayMsg::OpenAnimStudio)
+                            .style(move |_, status| tm_an.button_secondary_style(status)),
+                    )
+                    .id(Id::from("open-anim-studio")),
                 ]
                 .spacing(8),
             ]
@@ -1608,7 +1841,7 @@ impl SurfaceUi for StudioOverlayUi {
             container(
                 container(menu_col)
                     .padding(16)
-                    .width(Length::Fixed(340.0))
+                    .width(Length::Fixed(420.0))
                     .style(move |_| tm_pop.surface_popover()),
             )
             .id(Id::from("studio-studios-menu"))
@@ -2471,6 +2704,9 @@ impl SurfaceUi for StudioOverlayUi {
             StudioOverlayMsg::ExportDirChanged(val) => {
                 self.export_modal.output_dir = val;
             }
+            StudioOverlayMsg::AnimAiPromptChanged(val) => {
+                self.anim_studio.ai_prompt = val;
+            }
             other => {
                 self.pending_msg = Some(other.clone());
                 self.pending_msgs.push(other);
@@ -2510,7 +2746,10 @@ pub struct StudioRuntime {
     pub workbench: WorkbenchUiState,
     pub export_modal: ExportModalState,
     pub tilemap: TileMapEditorState,
+    pub anim_studio: SpriteAnimStudioState,
     pub play_2d_world: Option<Play2dWorld>,
+    pub play_anim_graph: Option<SpriteAnimGraph>,
+    pub play_actor_frame: Option<ImageHandle>,
     pub play_hud_summary: Option<String>,
     pub jobs: BackgroundJobManager,
     pub audio: AudioEngine,
@@ -2578,6 +2817,8 @@ impl StudioRuntime {
         }
 
         let tilemap = TileMapEditorState::load_for_project(project_root);
+        let anim_studio =
+            SpriteAnimStudioState::load_for_project(project_root, &session.project.asset_files);
         let mut rt = Self {
             session,
             topdown,
@@ -2596,7 +2837,10 @@ impl StudioRuntime {
             workbench: WorkbenchUiState::default(),
             export_modal: ExportModalState::default(),
             tilemap,
+            anim_studio,
             play_2d_world: None,
+            play_anim_graph: None,
+            play_actor_frame: None,
             play_hud_summary: None,
             jobs: BackgroundJobManager::new(),
             audio,
@@ -2767,6 +3011,7 @@ impl StudioRuntime {
         self.overlay_ui.settings_open = false;
         self.overlay_ui.studios_menu_open = false;
         self.tilemap.tileset_modal_open = false;
+        self.anim_studio.modal_open = false;
         self.workbench.rename_preview = None;
         self.sync_surfaces();
     }
@@ -2791,6 +3036,9 @@ impl StudioRuntime {
         if self.play_2d_world.is_none() {
             self.ensure_play_2d_world();
         }
+        if self.play_anim_graph.is_none() {
+            self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
+        }
         let mut ix = 0.0_f32;
         let mut iy = 0.0_f32;
         let mut jump = false;
@@ -2804,6 +3052,23 @@ impl StudioRuntime {
                 _ => {}
             }
         }
+        let moving = ix.abs() > 0.01 || iy.abs() > 0.01;
+        let mut anim_tag = String::new();
+        if let Some(graph) = self.play_anim_graph.as_mut() {
+            if let Some(dir) = FacingDir::from_delta(ix, -iy, false) {
+                graph.facing = dir;
+            }
+            if moving {
+                graph.set_state("walk", None);
+            } else {
+                graph.set_state("idle", None);
+            }
+            let _events = graph.step(dt);
+            if let Some(sample) = graph.sample() {
+                anim_tag = format!(" | Anim {}#{}", sample.state, sample.frame_index + 1);
+            }
+            self.play_actor_frame = sampled_frame_handle(&self.anim_studio.sheet_rgba, graph);
+        }
         let mut audio_cue = false;
         if let Some(world) = self.play_2d_world.as_mut() {
             if let Ok(step) = world.step_fixed(dt, [ix, iy], jump, 160.0) {
@@ -2816,8 +3081,13 @@ impl StudioRuntime {
                     "MOVE"
                 };
                 self.play_hud_summary = Some(format!(
-                    "PLAY 60Hz | Pos ({:.0}, {:.0}) | {} | Steps {} | Hits {}",
-                    step.pos[0], step.pos[1], state_tag, world.steps_total, world.wall_hit_count
+                    "PLAY 60Hz | Pos ({:.0}, {:.0}) | {} | Steps {} | Hits {}{}",
+                    step.pos[0],
+                    step.pos[1],
+                    state_tag,
+                    world.steps_total,
+                    world.wall_hit_count,
+                    anim_tag
                 ));
             }
         }
@@ -3096,6 +3366,8 @@ impl StudioRuntime {
         self.product_ui.sync_from_session(&mut self.session);
         if self.session.dispatcher.mode != InteractionMode::Play {
             self.play_2d_world = None;
+            self.play_anim_graph = None;
+            self.play_actor_frame = None;
             self.play_hud_summary = None;
         }
         if let Some(world) = &self.play_2d_world {
@@ -3126,10 +3398,12 @@ impl StudioRuntime {
         self.product_ui.tilemap = Some(self.tilemap.tilemap.clone());
         self.product_ui.tileset = Some(self.tilemap.tileset.clone());
         self.product_ui.tilemap_paint_active = self.tilemap.active_paint;
+        self.product_ui.actor_sprite_override = self.play_actor_frame.clone();
         self.product_ui.play_hud_line = self.play_hud_summary.clone();
         self.overlay_ui.theme_family = self.settings.theme_family.clone();
         self.overlay_ui.theme_mode = self.settings.theme_mode.clone();
         self.overlay_ui.tilemap = self.tilemap.clone();
+        self.overlay_ui.anim_studio = self.anim_studio.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -3187,6 +3461,7 @@ impl StudioRuntime {
         self.workbench.asset_license = self.overlay_ui.workbench.asset_license.clone();
         self.export_modal.product_name = self.overlay_ui.export_modal.product_name.clone();
         self.export_modal.output_dir = self.overlay_ui.export_modal.output_dir.clone();
+        self.anim_studio.ai_prompt = self.overlay_ui.anim_studio.ai_prompt.clone();
     }
 
     /// Drain widget messages emitted by `IcedSurface` passes while enforcing a
@@ -3251,12 +3526,18 @@ impl StudioRuntime {
                 self.session.set_mode(mode);
                 if mode == InteractionMode::Play {
                     self.play_2d_world = None;
+                    self.play_anim_graph = None;
+                    self.play_actor_frame = None;
+                    self.anim_studio.modal_open = false;
                     if self.session.live.profile == ProjectProfileKind::Scene2D {
                         self.ensure_play_2d_world();
+                        self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
                         self.play_hud_summary = Some("PLAY 60Hz | Ready (WASD/Arrows)".into());
                     }
                 } else {
                     self.play_2d_world = None;
+                    self.play_anim_graph = None;
+                    self.play_actor_frame = None;
                     self.play_hud_summary = None;
                 }
             }
@@ -3287,6 +3568,7 @@ impl StudioRuntime {
                     self.export_modal.open = false;
                     self.overlay_ui.studios_menu_open = false;
                     self.tilemap.tileset_modal_open = false;
+                    self.anim_studio.modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseSettingsModal => {
@@ -3304,6 +3586,7 @@ impl StudioRuntime {
                 self.overlay_ui.settings_open = false;
                 self.overlay_ui.studios_menu_open = false;
                 self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
                 self.overlay_ui.export_status = "Export AC ready via Studio".into();
             }
             StudioOverlayMsg::ExportA2r => {
@@ -3312,6 +3595,7 @@ impl StudioRuntime {
                 self.overlay_ui.settings_open = false;
                 self.overlay_ui.studios_menu_open = false;
                 self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
@@ -3527,6 +3811,7 @@ impl StudioRuntime {
                     self.overlay_ui.settings_open = false;
                     self.overlay_ui.studios_menu_open = false;
                     self.tilemap.tileset_modal_open = false;
+                    self.anim_studio.modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseExportModal => {
@@ -3537,6 +3822,9 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::ExportDirChanged(val) => {
                 self.export_modal.output_dir = val;
+            }
+            StudioOverlayMsg::AnimAiPromptChanged(val) => {
+                self.anim_studio.ai_prompt = val;
             }
             StudioOverlayMsg::BrowseExportDir => {
                 if let Some(folder) = self
@@ -3561,6 +3849,7 @@ impl StudioRuntime {
                     self.overlay_ui.settings_open = false;
                     self.export_modal.open = false;
                     self.tilemap.tileset_modal_open = false;
+                    self.anim_studio.modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseStudiosMenu => {
@@ -3570,6 +3859,7 @@ impl StudioRuntime {
                 self.overlay_ui.studios_menu_open = false;
                 self.overlay_ui.settings_open = false;
                 self.export_modal.open = false;
+                self.anim_studio.modal_open = false;
                 self.tilemap.tileset_modal_open = true;
             }
             StudioOverlayMsg::CloseTileSetStudio => {
@@ -3641,6 +3931,67 @@ impl StudioRuntime {
                     self.tilemap.status = format!("TileMap save failed: {err}");
                 } else {
                     self.sync_tilemap_project_assets();
+                }
+            }
+            StudioOverlayMsg::OpenAnimStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = true;
+                let root = self.session.project.roots.root.clone();
+                self.anim_studio
+                    .reload_sheet(&root, &self.session.project.asset_files);
+            }
+            StudioOverlayMsg::CloseAnimStudio => {
+                self.anim_studio.modal_open = false;
+            }
+            StudioOverlayMsg::AnimTogglePlay => {
+                self.anim_studio.playing = !self.anim_studio.playing;
+            }
+            StudioOverlayMsg::AnimPrevFrame => {
+                self.anim_studio.step_manual(-1);
+            }
+            StudioOverlayMsg::AnimNextFrame => {
+                self.anim_studio.step_manual(1);
+            }
+            StudioOverlayMsg::AnimToggleOnion => {
+                self.anim_studio.onion_skin = !self.anim_studio.onion_skin;
+            }
+            StudioOverlayMsg::AnimSetSpeed(spd) => {
+                self.anim_studio.speed = spd;
+            }
+            StudioOverlayMsg::AnimSetSliceGrid(cols, rows) => {
+                self.anim_studio.set_grid(cols, rows);
+            }
+            StudioOverlayMsg::AnimSelectClip(idx) => {
+                self.anim_studio.select_clip_index(idx);
+            }
+            StudioOverlayMsg::AnimSetAiFrames(n) => {
+                self.anim_studio.ai_frame_count = n;
+            }
+            StudioOverlayMsg::AnimGenerateAiKeyframes => {
+                let root = self.session.project.roots.root.clone();
+                match self.anim_studio.generate_ai_keyframes(&root) {
+                    Ok(()) => {
+                        self.sync_anim_project_assets();
+                        self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
+                    }
+                    Err(err) => {
+                        self.anim_studio.status = format!("AI gen failed: {err}");
+                    }
+                }
+            }
+            StudioOverlayMsg::SaveAnimDoc => {
+                let root = self.session.project.roots.root.clone();
+                match self.anim_studio.save(&root) {
+                    Ok(()) => {
+                        self.sync_anim_project_assets();
+                        self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
+                    }
+                    Err(err) => {
+                        self.anim_studio.status = format!("Anim save failed: {err}");
+                    }
                 }
             }
         }
@@ -4211,6 +4562,23 @@ impl StudioRuntime {
         }
     }
 
+    fn sync_anim_project_assets(&mut self) {
+        let root = self.session.project.roots.root.clone();
+        let sheet_rel = self.anim_studio.doc.spritesheet_path.clone();
+        for rel in [
+            DEFAULT_ANIM_REL,
+            DEFAULT_GENERATED_SHEET_REL,
+            sheet_rel.as_str(),
+        ] {
+            if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                self.session
+                    .project
+                    .asset_files
+                    .insert(rel.to_string(), bytes);
+            }
+        }
+    }
+
     fn start_export_bundle_async(&mut self) {
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             let root = self.session.project.roots.root.clone();
@@ -4218,6 +4586,8 @@ impl StudioRuntime {
                 let _ = self.tilemap.save_all(&root);
             }
             self.sync_tilemap_project_assets();
+            let _ = self.anim_studio.save(&root);
+            self.sync_anim_project_assets();
         }
         self.export_modal.last_error = None;
         match self.export_modal.prepare_bundle_request(&self.session) {
@@ -4931,6 +5301,10 @@ impl StudioRuntime {
                     self.export_modal.output_dir = text.clone();
                     self.overlay_ui.export_modal.output_dir = text.clone();
                     receiver = "studio_overlay".to_string();
+                } else if id == "anim-ai-prompt" {
+                    self.anim_studio.ai_prompt = text.clone();
+                    self.overlay_ui.anim_studio.ai_prompt = text.clone();
+                    receiver = "studio_overlay".to_string();
                 } else if let Some(idx) = id
                     .strip_prefix("inspector-input-")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -4962,6 +5336,14 @@ impl StudioRuntime {
                     self.step_play_frame(step_dt, &held);
                 }
                 receiver = "product".to_string();
+            }
+            StudioScriptAction::StepAnimPreview { frames, dt } => {
+                kind_name = format!("step_anim_preview:{frames}");
+                let step_dt = if *dt > 0.0 { *dt } else { 1.0 / 60.0 };
+                for _ in 0..(*frames).max(1) {
+                    self.anim_studio.step_preview(step_dt);
+                }
+                receiver = "anim_studio".to_string();
             }
             StudioScriptAction::CapturePng { .. }
             | StudioScriptAction::OrbitCamera { .. }
@@ -5236,6 +5618,26 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "tilemap-undo-btn" => Some(StudioOverlayMsg::TileMapUndo),
         "tilemap-redo-btn" => Some(StudioOverlayMsg::TileMapRedo),
         "tilemap-save-btn" => Some(StudioOverlayMsg::SaveTileMap),
+        "open-anim-studio" => Some(StudioOverlayMsg::OpenAnimStudio),
+        "anim-close-btn" => Some(StudioOverlayMsg::CloseAnimStudio),
+        "anim-play-toggle" => Some(StudioOverlayMsg::AnimTogglePlay),
+        "anim-prev-frame" => Some(StudioOverlayMsg::AnimPrevFrame),
+        "anim-next-frame" => Some(StudioOverlayMsg::AnimNextFrame),
+        "anim-onion-toggle" => Some(StudioOverlayMsg::AnimToggleOnion),
+        "anim-speed-05" => Some(StudioOverlayMsg::AnimSetSpeed(0.5)),
+        "anim-speed-10" => Some(StudioOverlayMsg::AnimSetSpeed(1.0)),
+        "anim-speed-20" => Some(StudioOverlayMsg::AnimSetSpeed(2.0)),
+        "anim-slice-4x2" => Some(StudioOverlayMsg::AnimSetSliceGrid(4, 2)),
+        "anim-slice-6x1" => Some(StudioOverlayMsg::AnimSetSliceGrid(6, 1)),
+        "anim-clip-0" => Some(StudioOverlayMsg::AnimSelectClip(0)),
+        "anim-clip-1" => Some(StudioOverlayMsg::AnimSelectClip(1)),
+        "anim-clip-2" => Some(StudioOverlayMsg::AnimSelectClip(2)),
+        "anim-clip-3" => Some(StudioOverlayMsg::AnimSelectClip(3)),
+        "anim-frames-4" => Some(StudioOverlayMsg::AnimSetAiFrames(4)),
+        "anim-frames-6" => Some(StudioOverlayMsg::AnimSetAiFrames(6)),
+        "anim-frames-8" => Some(StudioOverlayMsg::AnimSetAiFrames(8)),
+        "anim-ai-generate" => Some(StudioOverlayMsg::AnimGenerateAiKeyframes),
+        "anim-save-btn" => Some(StudioOverlayMsg::SaveAnimDoc),
         "inspector-toggle" => Some(StudioOverlayMsg::ToggleInspector),
         "studio-settings-toggle" => Some(StudioOverlayMsg::ToggleSettingsModal),
         "studio-settings-close" => Some(StudioOverlayMsg::CloseSettingsModal),

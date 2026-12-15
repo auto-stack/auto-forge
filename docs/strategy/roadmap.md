@@ -96,7 +96,7 @@
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
 > | **PLAN-029** · 2D Real-Time Loop, Physics & TileMap/AutoTile Studio | `PLAN-022`、`PLAN-024`、`PLAN-028` | **已完成并合入 `main`**（`plan029_tilemap_and_play_loop` `3/3` 全绿，`60fps` 固定步长与按键集 `Play2dWorld`、`TileSet Studio` 弹窗、画布内嵌 Brush/`Blob47` AutoTile 工具条、冷包 `BundleTileMap2d`/`forge-player.exe` 同源碰撞及 `SD-TILE2D-01` 规范沉淀，见 [029](../plans/archive/029-2d-realtime-loop-physics-and-tilemap-studio.md)） |
-> | **PLAN-030** · Sprite Animation Previewer & AI Keyframe Generator | `PLAN-029` | 动作预览器（SpriteSheet 切片/洋葱皮/倍速）与人物图+文生关键帧动画生成器（见 [030](../plans/030-sprite-animation-previewer-and-ai-keyframe-gen.md)） |
+> | **PLAN-030** · Sprite Animation Previewer & AI Keyframe Generator | `PLAN-029` | **已完成并合入 `main`**（`plan030_sprite_anim` `3/3` 全绿，`SpriteAnimGraph` 多向镜像与 `AnimNotify`、`Sprite Anim Studio` 洋葱皮/倍速预览器、`KeyframeGenPort` 关键帧合成与冷包 `BundleSpriteAnim2d`/`forge-player.exe` 同源渲染，沉淀 `SD-ANIM2D-01`，见 [030](../plans/archive/030-sprite-animation-previewer-and-ai-keyframe-gen.md)） |
 > | **PLAN-031** · Character Foundry & Wardrobe/Gear Studio | `PLAN-030` | `PaperDollRig` 捏脸与 Seed 随机/批量 NPC 生成器、衣物装备生成与 `ItemRegistry` 属性绑定（见 [031](../plans/031-character-foundry-and-wardrobe-gear-studio.md)） |
 > | **PLAN-032** · Skeleton, Skinning & IK Editor | `PLAN-031` | 2D/3D 骨骼层级树、蒙皮权重绑定与 TwoBone/FABRIK/CCD IK 拖拽编辑（见 [032](../plans/032-skeleton-skinning-and-ik-editor.md)） |
 > | **PLAN-033** · FX, 2D Lighting, InputMap & Play Debug Overlay | `PLAN-029` | 2D/3D 粒子光影调参、`InputMap` 按键映射、事件触发音频 SFX/BGM 与 Play 调试叠层（见 [033](../plans/033-fx-lighting-inputmap-and-play-debug-overlay.md)） |
