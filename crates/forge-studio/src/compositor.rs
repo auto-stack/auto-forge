@@ -2084,7 +2084,12 @@ impl ApplicationHandler for WindowedStudioApp {
                 if pressed {
                     if let Some(shell) = self.shell.as_mut() {
                         if let Some(rt) = shell.runtime.as_mut() {
-                            if rt.session.dispatcher.mode == InteractionMode::Play {
+                            if matches!(event.logical_key, Key::Named(NamedKey::F3)) {
+                                let _ = rt.handle_overlay_msg(
+                                    crate::studio_app::StudioOverlayMsg::TogglePlayDebug,
+                                );
+                                rt.sync_surfaces();
+                            } else if rt.session.dispatcher.mode == InteractionMode::Play {
                                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                                     self.active_left_target = None;
                                     self.right_dragging = false;

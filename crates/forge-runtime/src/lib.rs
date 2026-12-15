@@ -3,6 +3,7 @@
 //! viewport-aware Selection & hit-testing.
 
 pub mod character_gear;
+pub mod fx_input_audio;
 pub mod gltf_asset;
 pub mod language;
 pub mod live;
@@ -22,6 +23,15 @@ pub use character_gear::{
     PaperDollLayer, PaperDollRig, PaperDollSlot, CHAR_DOC_SCHEMA, DEFAULT_CHAR_REL,
     DEFAULT_ITEM_REGISTRY_REL, DEFAULT_PAPERDOLL_ATLAS_REL, EYE_PALETTE, GEAR_REGISTRY_SCHEMA,
     GEAR_TINT_PALETTE, HAIR_PALETTE, SKIN_PALETTE,
+};
+pub use fx_input_audio::{
+    binding_summary_list, ensure_default_sfx_wavs, format_action_bindings,
+    load_audio_map_or_default, load_fx_doc_or_default, load_input_map_or_default,
+    normalize_key_to_input_code, project_has_audio_map, project_has_fx_doc, project_has_input_map,
+    rebind_action_primary, save_audio_map, save_fx_doc, save_input_map,
+    synthesize_default_event_wav, synthesize_wav_pcm16, AudioEventBinding, ForgeAudioEventMapDoc,
+    ForgeFxLightingDoc, ForgePointLightDef, Fx2dPresetKind, AUDIO_MAP_SCHEMA,
+    DEFAULT_AUDIO_MAP_REL, DEFAULT_FX_DOC_REL, DEFAULT_INPUT_MAP_REL, FX_DOC_SCHEMA,
 };
 pub use language::{
     extract_project_theme_directive, LanguagePort, ProjectProfileKind, SourceDiagnostic,

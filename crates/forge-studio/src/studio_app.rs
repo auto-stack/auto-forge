@@ -6,12 +6,13 @@ use crate::authoring::{
 };
 use crate::canvas2d::{
     decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical,
-    screen_to_tile_cell, Canvas2dProgram, Gizmo2dDrag, GizmoAxis,
+    screen_to_tile_cell, Canvas2dProgram, CanvasParticleDot, Gizmo2dDrag, GizmoAxis,
 };
 use crate::character_studio::{CharacterStudioState, PaperDollPreviewCanvas};
 use crate::editor_highlight::{at_highlight_format, AtSyntaxHighlighter};
 use crate::export_modal::ExportModalState;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
+use crate::fx_debug_studio::{FxInputStudioState, FxPreviewCanvas, PlayDebugSnapshot};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::rig_studio::{RigEditorCanvas, RigStudioState, RigTool};
 use crate::script::{ActionTrace, StudioScriptAction};
@@ -21,6 +22,7 @@ use crate::tilemap_studio::{TileMapEditorState, TileTool};
 use crate::workbench::{WorkbenchTab, WorkbenchUiState};
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
+use agp::input2d::InputState2D;
 use agp::render2d::tileset::{AutoTileMode, TileSetV2};
 use forge_agent::{
     AgentOrchestrator, AgentPort, AsyncJobPreparation, CancelToken, JobState, ProviderConfig,
@@ -37,6 +39,11 @@ use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::character_gear::{
     GearSlot, DEFAULT_CHAR_REL, DEFAULT_ITEM_REGISTRY_REL, DEFAULT_PAPERDOLL_ATLAS_REL,
     GEAR_TINT_PALETTE,
+};
+use forge_runtime::fx_input_audio::{
+    binding_summary_list, normalize_key_to_input_code, synthesize_default_event_wav,
+    ForgeFxLightingDoc, Fx2dPresetKind, DEFAULT_AUDIO_MAP_REL, DEFAULT_FX_DOC_REL,
+    DEFAULT_INPUT_MAP_REL,
 };
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::rig_skinning::{RigIkSolver, DEFAULT_BAKED_RIG_SHEET_REL, DEFAULT_RIG_REL};
@@ -107,6 +114,9 @@ pub struct ProductSurfaceUi {
     pub tilemap_paint_active: bool,
     pub actor_sprite_override: Option<ImageHandle>,
     pub play_hud_line: Option<String>,
+    pub fx_lighting: Option<ForgeFxLightingDoc>,
+    pub fx_particles: Vec<CanvasParticleDot>,
+    pub play_debug: Option<PlayDebugSnapshot>,
     pub scene_shapes: Vec<VerifiedSceneShape>,
     pub viewport: ViewportTransform,
     pub selected_node: Option<String>,
@@ -143,6 +153,9 @@ impl Default for ProductSurfaceUi {
             tilemap_paint_active: false,
             actor_sprite_override: None,
             play_hud_line: None,
+            fx_lighting: None,
+            fx_particles: Vec::new(),
+            play_debug: None,
             scene_shapes: Vec::new(),
             viewport: ViewportTransform::default(),
             selected_node: None,
@@ -413,6 +426,13 @@ impl SurfaceUi for ProductSurfaceUi {
                     show_tile_grid: self.tilemap_paint_active && self.hud_visible,
                     play_hud_line: if !self.hud_visible {
                         self.play_hud_line.clone()
+                    } else {
+                        None
+                    },
+                    fx_lighting: self.fx_lighting.clone(),
+                    fx_particles: self.fx_particles.clone(),
+                    debug_overlay: if !self.hud_visible {
+                        self.play_debug.clone()
                     } else {
                         None
                     },
@@ -758,6 +778,25 @@ pub enum StudioOverlayMsg {
     RigStepClip,
     RigBakeToAnim,
     SaveRigStudio,
+    OpenFxStudio,
+    CloseFxStudio,
+    FxSetPreset(Fx2dPresetKind),
+    FxSetTimeOfDay(f32),
+    FxToggleAmbient,
+    FxToggleDayNightAuto,
+    FxAddTorch,
+    FxClearExtraLights,
+    FxStepPreview,
+    SaveFxStudio,
+    OpenInputMapStudio,
+    CloseInputMapStudio,
+    InputSelectAction(String),
+    InputRebindTextChanged(String),
+    InputApplyRebind,
+    AudioToggleMute,
+    AudioTestEvent(String),
+    SaveInputAudioStudio,
+    TogglePlayDebug,
 }
 
 /// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
@@ -803,6 +842,7 @@ pub struct StudioOverlayUi {
     pub anim_studio: SpriteAnimStudioState,
     pub char_studio: CharacterStudioState,
     pub rig_studio: RigStudioState,
+    pub fx_studio: FxInputStudioState,
     pub has_selection: bool,
     pub has_pending_preview: bool,
     pub is_view3d: bool,
@@ -832,6 +872,7 @@ impl Default for StudioOverlayUi {
             anim_studio: SpriteAnimStudioState::default(),
             char_studio: CharacterStudioState::default(),
             rig_studio: RigStudioState::default(),
+            fx_studio: FxInputStudioState::default(),
             has_selection: false,
             has_pending_preview: false,
             is_view3d: false,
@@ -967,6 +1008,8 @@ impl SurfaceUi for StudioOverlayUi {
                     || self.char_studio.foundry_open
                     || self.char_studio.wardrobe_open
                     || self.rig_studio.modal_open
+                    || self.fx_studio.fx_modal_open
+                    || self.fx_studio.input_modal_open
                     || self.tilemap.active_paint,
                 "studio-studios-toggle",
             ))
@@ -2630,6 +2673,332 @@ impl SurfaceUi for StudioOverlayUi {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .into()
+        } else if self.fx_studio.fx_modal_open {
+            let fx_pop = tokens.clone();
+            let fx_sv = tokens.clone();
+            let fx_cls = tokens.clone();
+            let fx_amb = tokens.clone();
+            let fx_auto = tokens.clone();
+            let fx_add = tokens.clone();
+            let fx_clr = tokens.clone();
+            let fx_step = tokens.clone();
+
+            let mut preset_row_1 = row![].spacing(6);
+            let mut preset_row_2 = row![].spacing(6);
+            for (i, preset) in Fx2dPresetKind::all().iter().copied().enumerate() {
+                let act = self.fx_studio.fx_doc.preset == preset;
+                let tb = tokens.clone();
+                let id_str = match preset {
+                    Fx2dPresetKind::Fireflies => "fx-preset-fireflies",
+                    Fx2dPresetKind::Rain => "fx-preset-rain",
+                    Fx2dPresetKind::Snow => "fx-preset-snow",
+                    Fx2dPresetKind::Petals => "fx-preset-petals",
+                    Fx2dPresetKind::SoilBurst => "fx-preset-soil",
+                    Fx2dPresetKind::WaterSplash => "fx-preset-water",
+                    Fx2dPresetKind::None => "fx-preset-none",
+                };
+                let btn = container(
+                    button(text(preset.label()).size(11))
+                        .padding([5, 8])
+                        .on_press(StudioOverlayMsg::FxSetPreset(preset))
+                        .style(move |_, status| tb.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_str));
+                if i < 4 {
+                    preset_row_1 = preset_row_1.push(btn);
+                } else {
+                    preset_row_2 = preset_row_2.push(btn);
+                }
+            }
+
+            let mut tod_row = row![].spacing(6);
+            for (lbl, tod, id_str) in [
+                ("Midnight", 0.0f32, "fx-tod-midnight"),
+                ("Dawn", 0.25, "fx-tod-dawn"),
+                ("Noon", 0.50, "fx-tod-noon"),
+                ("Dusk", 0.78, "fx-tod-dusk"),
+            ] {
+                let act = (self.fx_studio.fx_doc.time_of_day - tod).abs() < 0.08;
+                let tb = tokens.clone();
+                tod_row = tod_row.push(
+                    container(
+                        button(text(lbl).size(11))
+                            .padding([5, 8])
+                            .on_press(StudioOverlayMsg::FxSetTimeOfDay(tod))
+                            .style(move |_, status| tb.button_tab_style(act, status)),
+                    )
+                    .id(Id::from(id_str)),
+                );
+            }
+
+            let amb_on = self.fx_studio.fx_doc.ambient_enabled;
+            let auto_on = self.fx_studio.fx_doc.day_night_auto;
+            let left_col = column![
+                text("Particles Preset").size(12),
+                preset_row_1,
+                preset_row_2,
+                text("Time of Day Lighting").size(12),
+                tod_row,
+                row![
+                    container(
+                        button(
+                            text(if amb_on {
+                                "Ambient: ON"
+                            } else {
+                                "Ambient: OFF"
+                            })
+                            .size(11)
+                        )
+                        .padding([5, 9])
+                        .on_press(StudioOverlayMsg::FxToggleAmbient)
+                        .style(move |_, status| fx_amb.button_tab_style(amb_on, status)),
+                    )
+                    .id(Id::from("fx-toggle-ambient")),
+                    container(
+                        button(
+                            text(if auto_on {
+                                "Cycle: AUTO"
+                            } else {
+                                "Cycle: MANUAL"
+                            })
+                            .size(11)
+                        )
+                        .padding([5, 9])
+                        .on_press(StudioOverlayMsg::FxToggleDayNightAuto)
+                        .style(move |_, status| fx_auto.button_tab_style(auto_on, status)),
+                    )
+                    .id(Id::from("fx-toggle-auto")),
+                ]
+                .spacing(6),
+                text(format!(
+                    "Point Lights ({})",
+                    self.fx_studio.fx_doc.lights.len()
+                ))
+                .size(12),
+                row![
+                    container(
+                        button(text("+ Add Torch").size(11))
+                            .padding([5, 9])
+                            .on_press(StudioOverlayMsg::FxAddTorch)
+                            .style(move |_, status| fx_add.button_secondary_style(status)),
+                    )
+                    .id(Id::from("fx-add-light")),
+                    container(
+                        button(text("Reset Lights").size(11))
+                            .padding([5, 9])
+                            .on_press(StudioOverlayMsg::FxClearExtraLights)
+                            .style(move |_, status| fx_clr.button_secondary_style(status)),
+                    )
+                    .id(Id::from("fx-clear-lights")),
+                    container(
+                        button(text("Step FX").size(11))
+                            .padding([5, 9])
+                            .on_press(StudioOverlayMsg::FxStepPreview)
+                            .style(move |_, status| fx_step.button_secondary_style(status)),
+                    )
+                    .id(Id::from("fx-step-preview")),
+                ]
+                .spacing(6),
+            ]
+            .spacing(8)
+            .width(Length::Fixed(310.0));
+
+            let preview_canvas = canvas::Canvas::new(FxPreviewCanvas {
+                doc: self.fx_studio.fx_doc.clone(),
+                emitter: self.fx_studio.emitter.clone(),
+            })
+            .width(Length::Fixed(370.0))
+            .height(Length::Fixed(250.0));
+
+            let modal_col = column![
+                row![
+                    text("FX & Lighting Studio").size(15),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Save & Apply").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::SaveFxStudio)
+                            .style(move |_, status| fx_sv.button_primary_style(status)),
+                    )
+                    .id(Id::from("fx-save")),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseFxStudio)
+                            .style(move |_, status| fx_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("close-fx-studio")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![left_col, preview_canvas].spacing(12),
+                text(&self.fx_studio.status)
+                    .size(11)
+                    .color(tokens.muted_foreground),
+            ]
+            .spacing(8);
+
+            container(
+                container(modal_col)
+                    .padding(16)
+                    .width(Length::Fixed(730.0))
+                    .style(move |_| fx_pop.surface_popover()),
+            )
+            .id(Id::from("fx-studio-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
+        } else if self.fx_studio.input_modal_open {
+            let in_pop = tokens.clone();
+            let in_sv = tokens.clone();
+            let in_cls = tokens.clone();
+            let in_apply = tokens.clone();
+            let in_mute = tokens.clone();
+            let in_tj = tokens.clone();
+            let in_ti = tokens.clone();
+            let in_th = tokens.clone();
+            let in_ti_box = tokens.clone();
+
+            let mut action_list = column![].spacing(4);
+            for (action, bind_str) in binding_summary_list(&self.fx_studio.input_doc)
+                .into_iter()
+                .take(8)
+            {
+                let is_sel = self.fx_studio.selected_action == action;
+                let tb = tokens.clone();
+                let id_str = format!("input-action-{action}");
+                action_list = action_list.push(
+                    container(
+                        button(
+                            row![
+                                text(action.clone()).size(11).width(Length::Fixed(120.0)),
+                                text(bind_str).size(11),
+                            ]
+                            .spacing(8),
+                        )
+                        .padding([4, 8])
+                        .width(Length::Fill)
+                        .on_press(StudioOverlayMsg::InputSelectAction(action))
+                        .style(move |_, status| tb.button_tab_style(is_sel, status)),
+                    )
+                    .id(Id::from(id_str)),
+                );
+            }
+
+            let muted = self.fx_studio.audio_doc.master_muted;
+            let right_col = column![
+                text(format!(
+                    "Selected Action: {}",
+                    self.fx_studio.selected_action
+                ))
+                .size(12),
+                row![
+                    container(
+                        text_input("e.g. Space, KeyJ, KeyF", &self.fx_studio.rebind_key_input)
+                            .id(Id::from("input-rebind-text"))
+                            .on_input(StudioOverlayMsg::InputRebindTextChanged)
+                            .padding([5, 8])
+                            .size(12)
+                            .style(move |_, status| in_ti_box.text_input_style(status)),
+                    )
+                    .width(Length::Fixed(170.0)),
+                    container(
+                        button(text("Bind Key").size(11))
+                            .padding([5, 10])
+                            .on_press(StudioOverlayMsg::InputApplyRebind)
+                            .style(move |_, status| in_apply.button_primary_style(status)),
+                    )
+                    .id(Id::from("input-apply-rebind")),
+                ]
+                .spacing(6),
+                text("Audio Events & SFX").size(12),
+                row![
+                    container(
+                        button(
+                            text(if muted {
+                                "Audio: MUTED"
+                            } else {
+                                "Audio: ACTIVE"
+                            })
+                            .size(11)
+                        )
+                        .padding([5, 9])
+                        .on_press(StudioOverlayMsg::AudioToggleMute)
+                        .style(move |_, status| in_mute.button_tab_style(!muted, status)),
+                    )
+                    .id(Id::from("audio-toggle-mute")),
+                    container(
+                        button(text("Test Jump").size(11))
+                            .padding([5, 9])
+                            .on_press(StudioOverlayMsg::AudioTestEvent("jump".to_string()))
+                            .style(move |_, status| in_tj.button_secondary_style(status)),
+                    )
+                    .id(Id::from("audio-test-jump")),
+                    container(
+                        button(text("Test Interact").size(11))
+                            .padding([5, 9])
+                            .on_press(StudioOverlayMsg::AudioTestEvent("interact".to_string()))
+                            .style(move |_, status| in_ti.button_secondary_style(status)),
+                    )
+                    .id(Id::from("audio-test-interact")),
+                    container(
+                        button(text("Test Hit").size(11))
+                            .padding([5, 9])
+                            .on_press(StudioOverlayMsg::AudioTestEvent("hit".to_string()))
+                            .style(move |_, status| in_th.button_secondary_style(status)),
+                    )
+                    .id(Id::from("audio-test-hit")),
+                ]
+                .spacing(6),
+            ]
+            .spacing(8);
+
+            let modal_col = column![
+                row![
+                    text("InputMap & Audio Studio").size(15),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Save & Apply").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::SaveInputAudioStudio)
+                            .style(move |_, status| in_sv.button_primary_style(status)),
+                    )
+                    .id(Id::from("input-save")),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseInputMapStudio)
+                            .style(move |_, status| in_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("close-input-studio")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    container(action_list).width(Length::Fixed(310.0)),
+                    right_col,
+                ]
+                .spacing(12),
+                text(&self.fx_studio.status)
+                    .size(11)
+                    .color(tokens.muted_foreground),
+            ]
+            .spacing(8);
+
+            container(
+                container(modal_col)
+                    .padding(16)
+                    .width(Length::Fixed(700.0))
+                    .style(move |_| in_pop.surface_popover()),
+            )
+            .id(Id::from("inputmap-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
         } else if self.studios_menu_open {
             let tm_ts = tokens.clone();
             let tm_pt = tokens.clone();
@@ -2637,6 +3006,8 @@ impl SurfaceUi for StudioOverlayUi {
             let tm_cf = tokens.clone();
             let tm_wd = tokens.clone();
             let tm_rg = tokens.clone();
+            let tm_fx = tokens.clone();
+            let tm_in = tokens.clone();
             let tm_cl = tokens.clone();
             let tm_pop = tokens.clone();
             let menu_col = column![
@@ -2706,6 +3077,23 @@ impl SurfaceUi for StudioOverlayUi {
                             .style(move |_, status| tm_rg.button_secondary_style(status)),
                     )
                     .id(Id::from("open-rig-studio")),
+                ]
+                .spacing(8),
+                row![
+                    container(
+                        button(text("FX & Lighting").size(12))
+                            .padding([7, 12])
+                            .on_press(StudioOverlayMsg::OpenFxStudio)
+                            .style(move |_, status| tm_fx.button_secondary_style(status)),
+                    )
+                    .id(Id::from("open-fx-studio")),
+                    container(
+                        button(text("InputMap & Audio").size(12))
+                            .padding([7, 12])
+                            .on_press(StudioOverlayMsg::OpenInputMapStudio)
+                            .style(move |_, status| tm_in.button_secondary_style(status)),
+                    )
+                    .id(Id::from("open-input-studio")),
                 ]
                 .spacing(8),
             ]
@@ -3625,6 +4013,10 @@ pub struct StudioRuntime {
     pub anim_studio: SpriteAnimStudioState,
     pub char_studio: CharacterStudioState,
     pub rig_studio: RigStudioState,
+    pub fx_studio: FxInputStudioState,
+    pub input_state: InputState2D,
+    pub input_held_codes: BTreeSet<String>,
+    pub play_debug: PlayDebugSnapshot,
     pub play_2d_world: Option<Play2dWorld>,
     pub play_anim_graph: Option<SpriteAnimGraph>,
     pub play_actor_frame: Option<ImageHandle>,
@@ -3699,6 +4091,8 @@ impl StudioRuntime {
             SpriteAnimStudioState::load_for_project(project_root, &session.project.asset_files);
         let char_studio = CharacterStudioState::load_for_project(project_root);
         let rig_studio = RigStudioState::load_for_project(project_root);
+        let fx_studio = FxInputStudioState::load_for_project(project_root);
+        let input_state = InputState2D::new(fx_studio.input_doc.clone());
         let mut rt = Self {
             session,
             topdown,
@@ -3720,6 +4114,10 @@ impl StudioRuntime {
             anim_studio,
             char_studio,
             rig_studio,
+            fx_studio,
+            input_state,
+            input_held_codes: BTreeSet::new(),
+            play_debug: PlayDebugSnapshot::default(),
             play_2d_world: None,
             play_anim_graph: None,
             play_actor_frame: None,
@@ -3897,6 +4295,8 @@ impl StudioRuntime {
         self.char_studio.foundry_open = false;
         self.char_studio.wardrobe_open = false;
         self.rig_studio.modal_open = false;
+        self.fx_studio.fx_modal_open = false;
+        self.fx_studio.input_modal_open = false;
         self.workbench.rename_preview = None;
         self.sync_surfaces();
     }
@@ -3924,27 +4324,52 @@ impl StudioRuntime {
         if self.play_anim_graph.is_none() {
             self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
         }
-        let mut ix = 0.0_f32;
-        let mut iy = 0.0_f32;
-        let mut jump = false;
+        let mut new_codes = BTreeSet::new();
         for raw in pressed_keys {
-            match raw.to_ascii_lowercase().as_str() {
-                "a" | "arrowleft" => ix -= 1.0,
-                "d" | "arrowright" => ix += 1.0,
-                "w" | "arrowup" => iy += 1.0,
-                "s" | "arrowdown" => iy -= 1.0,
-                "space" | " " => jump = true,
-                _ => {}
+            let code = normalize_key_to_input_code(raw);
+            if !code.is_empty() {
+                new_codes.insert(code);
             }
+        }
+        for old in self.input_held_codes.difference(&new_codes) {
+            self.input_state.set_key(old, false);
+        }
+        for cur in &new_codes {
+            self.input_state.set_key(cur, true);
+        }
+        self.input_held_codes = new_codes;
+        self.input_state.step(dt);
+
+        let mv = self
+            .input_state
+            .get_vector("move_left", "move_right", "move_up", "move_down");
+        let ix = mv[0];
+        let iy = -mv[1];
+        let jump =
+            self.input_state.is_action_pressed("jump") || self.input_state.is_buffered("jump");
+        if self.input_state.is_action_just_pressed("jump") {
+            let _ = self.input_state.consume_buffered("jump");
+            self.trigger_audio_event("jump");
+        }
+        if self.input_state.is_action_just_pressed("interact") {
+            self.trigger_audio_event("interact");
+        }
+        if self.fx_studio.has_persisted_fx {
+            self.fx_studio.step_preview(dt);
         }
         let moving = ix.abs() > 0.01 || iy.abs() > 0.01;
         let mut anim_tag = String::new();
+        let mut clip_name = "idle".to_string();
+        let mut facing_name = "Down".to_string();
         if self.rig_studio.has_persisted_rig {
             if moving {
                 self.rig_studio.clip_time += dt;
+                clip_name = "rig_walk".to_string();
             } else {
                 self.rig_studio.clip_time = 0.0;
+                clip_name = "rig_idle".to_string();
             }
+            facing_name = if ix < -0.05 { "Left" } else { "Right" }.to_string();
             self.rig_studio.doc.apply_pose_at(self.rig_studio.clip_time);
             let flip_x = ix < -0.05;
             self.play_actor_frame = Some(self.rig_studio.composite_handle(flip_x));
@@ -3958,14 +4383,17 @@ impl StudioRuntime {
             if let Some(dir) = FacingDir::from_delta(ix, -iy, false) {
                 self.char_studio.preview_facing = dir;
             }
+            facing_name = format!("{:?}", self.char_studio.preview_facing);
             let steps = self
                 .play_2d_world
                 .as_ref()
                 .map(|w| w.steps_total)
                 .unwrap_or(0);
             let frame_idx = if moving {
+                clip_name = "walk".to_string();
                 ((steps / 8) % 4) as usize
             } else {
+                clip_name = "idle".to_string();
                 0
             };
             self.char_studio.preview_frame = frame_idx;
@@ -3989,6 +4417,8 @@ impl StudioRuntime {
             }
             let _events = graph.step(dt);
             if let Some(sample) = graph.sample() {
+                clip_name = sample.state.clone();
+                facing_name = format!("{:?}", graph.facing);
                 anim_tag = format!(" | Anim {}#{}", sample.state, sample.frame_index + 1);
             }
             self.play_actor_frame = sampled_frame_handle(&self.anim_studio.sheet_rgba, graph);
@@ -4013,24 +4443,72 @@ impl StudioRuntime {
                     world.wall_hit_count,
                     anim_tag
                 ));
+                let ts = world.tile_size.max(8.0);
+                let mut boxes = vec![[step.pos[0], step.pos[1], 24.0, 24.0]];
+                for (li, layer) in self.tilemap.tilemap.layers.iter().enumerate() {
+                    if !layer.visible {
+                        continue;
+                    }
+                    for k in layer.cells.keys() {
+                        if boxes.len() >= 64 {
+                            break;
+                        }
+                        if let Some((cx, cy)) = forge_runtime::parse_cell_key(k) {
+                            if self
+                                .tilemap
+                                .tilemap
+                                .is_cell_solid(&self.tilemap.tileset, li, cx, cy)
+                            {
+                                boxes.push([
+                                    (cx as f32 + 0.5) * ts,
+                                    (cy as f32 + 0.5) * ts,
+                                    ts,
+                                    ts,
+                                ]);
+                            }
+                        }
+                    }
+                }
+                self.play_debug.fps = (1.0 / dt.max(0.001)).clamp(1.0, 240.0);
+                self.play_debug.frame_ms = dt * 1000.0;
+                self.play_debug.step_count = world.steps_total;
+                self.play_debug.world_pos = step.pos;
+                self.play_debug.velocity = world.velocity;
+                self.play_debug.move_vec = [ix, iy];
+                self.play_debug.grounded = step.on_floor;
+                self.play_debug.anim_clip = clip_name;
+                self.play_debug.facing = facing_name;
+                self.play_debug.active_particles = self
+                    .fx_studio
+                    .emitter
+                    .as_ref()
+                    .map(|e| e.active_count())
+                    .unwrap_or(0);
+                self.play_debug.time_of_day = self.fx_studio.fx_doc.time_of_day;
+                self.play_debug.ambient_rgb = self.fx_studio.fx_doc.day_night_sample().ambient;
+                self.play_debug.collider_boxes = boxes;
             }
         }
         if audio_cue {
-            let sfx_key = self
-                .session
-                .project
-                .asset_files
-                .keys()
-                .find(|k| {
-                    let l = k.to_ascii_lowercase();
-                    l.ends_with(".wav") || l.ends_with(".ogg")
-                })
-                .cloned();
-            if let Some(k) = sfx_key {
-                let _ = self.audio.play_sfx(&k, 0.5, 1.0);
-            }
+            self.trigger_audio_event("hit");
         }
         self.sync_surfaces();
+    }
+
+    pub fn trigger_audio_event(&mut self, event: &str) {
+        self.play_debug.push_event(format!("sfx:{event}"));
+        if self.fx_studio.audio_doc.master_muted {
+            return;
+        }
+        if let Some(binding) = self.fx_studio.audio_doc.find_event(event).cloned() {
+            if !self.audio.has_sound(&binding.asset_rel) {
+                let bytes = synthesize_default_event_wav(event);
+                let _ = self.audio.load_bytes(&binding.asset_rel, bytes);
+            }
+            let _ = self
+                .audio
+                .play_sfx(&binding.asset_rel, binding.volume, binding.pitch);
+        }
     }
 
     fn ensure_play_2d_world(&mut self) {
@@ -4335,12 +4813,46 @@ impl StudioRuntime {
             None
         };
         self.product_ui.play_hud_line = self.play_hud_summary.clone();
+        if self.fx_studio.has_persisted_fx {
+            self.product_ui.fx_lighting = Some(self.fx_studio.fx_doc.clone());
+            self.product_ui.fx_particles = self
+                .fx_studio
+                .emitter
+                .as_ref()
+                .map(|em| {
+                    em.particles()
+                        .iter()
+                        .map(|p| {
+                            let u = (p.age / p.max_age.max(0.01)).clamp(0.0, 1.0);
+                            let c0 = em.config.color_start;
+                            let c1 = em.config.color_end;
+                            CanvasParticleDot {
+                                pos: [p.pos[0] * 48.0, p.pos[1] * 48.0],
+                                rgba: [
+                                    c0[0] + (c1[0] - c0[0]) * u,
+                                    c0[1] + (c1[1] - c0[1]) * u,
+                                    c0[2] + (c1[2] - c0[2]) * u,
+                                    (c0[3] + (c1[3] - c0[3]) * u).clamp(0.1, 0.98),
+                                ],
+                                radius: (2.5 + (1.0 - u) * 2.5).clamp(1.6, 5.5),
+                                streak: self.fx_studio.fx_doc.preset == Fx2dPresetKind::Rain,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        } else {
+            self.product_ui.fx_lighting = None;
+            self.product_ui.fx_particles.clear();
+        }
+        self.product_ui.play_debug = Some(self.play_debug.clone());
         self.overlay_ui.theme_family = self.settings.theme_family.clone();
         self.overlay_ui.theme_mode = self.settings.theme_mode.clone();
         self.overlay_ui.tilemap = self.tilemap.clone();
         self.overlay_ui.anim_studio = self.anim_studio.clone();
         self.overlay_ui.char_studio = self.char_studio.clone();
         self.overlay_ui.rig_studio = self.rig_studio.clone();
+        self.overlay_ui.fx_studio = self.fx_studio.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -4470,6 +4982,11 @@ impl StudioRuntime {
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
                     self.rig_studio.modal_open = false;
+                    self.fx_studio.fx_modal_open = false;
+                    self.fx_studio.input_modal_open = false;
+                    self.input_held_codes.clear();
+                    self.input_state = InputState2D::new(self.fx_studio.input_doc.clone());
+                    self.play_debug.recent_events.clear();
                     if self.session.live.profile == ProjectProfileKind::Scene2D {
                         self.ensure_play_2d_world();
                         self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
@@ -4521,6 +5038,8 @@ impl StudioRuntime {
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
                     self.rig_studio.modal_open = false;
+                    self.fx_studio.fx_modal_open = false;
+                    self.fx_studio.input_modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseSettingsModal => {
@@ -4542,6 +5061,8 @@ impl StudioRuntime {
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
                 self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.overlay_ui.export_status = "Export AC ready via Studio".into();
             }
             StudioOverlayMsg::ExportA2r => {
@@ -4554,6 +5075,8 @@ impl StudioRuntime {
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
                 self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
@@ -4773,6 +5296,8 @@ impl StudioRuntime {
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
                     self.rig_studio.modal_open = false;
+                    self.fx_studio.fx_modal_open = false;
+                    self.fx_studio.input_modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseExportModal => {
@@ -4817,6 +5342,8 @@ impl StudioRuntime {
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
                     self.rig_studio.modal_open = false;
+                    self.fx_studio.fx_modal_open = false;
+                    self.fx_studio.input_modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseStudiosMenu => {
@@ -4830,6 +5357,8 @@ impl StudioRuntime {
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
                 self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.tilemap.tileset_modal_open = true;
             }
             StudioOverlayMsg::CloseTileSetStudio => {
@@ -4911,6 +5440,8 @@ impl StudioRuntime {
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
                 self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.anim_studio.modal_open = true;
                 let root = self.session.project.roots.root.clone();
                 self.anim_studio
@@ -4975,6 +5506,8 @@ impl StudioRuntime {
                 self.anim_studio.modal_open = false;
                 self.char_studio.wardrobe_open = false;
                 self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.char_studio.foundry_open = true;
             }
             StudioOverlayMsg::CloseCharFoundry => {
@@ -4988,6 +5521,8 @@ impl StudioRuntime {
                 self.anim_studio.modal_open = false;
                 self.char_studio.foundry_open = false;
                 self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.char_studio.wardrobe_open = true;
             }
             StudioOverlayMsg::CloseWardrobeStudio => {
@@ -5084,6 +5619,8 @@ impl StudioRuntime {
                 self.anim_studio.modal_open = false;
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
                 self.rig_studio.modal_open = true;
             }
             StudioOverlayMsg::CloseRigStudio => {
@@ -5163,6 +5700,128 @@ impl StudioRuntime {
                 } else {
                     self.sync_rig_project_assets();
                 }
+            }
+            StudioOverlayMsg::OpenFxStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
+                self.fx_studio.input_modal_open = false;
+                self.fx_studio.fx_modal_open = true;
+            }
+            StudioOverlayMsg::CloseFxStudio => {
+                self.fx_studio.fx_modal_open = false;
+            }
+            StudioOverlayMsg::FxSetPreset(preset) => {
+                self.fx_studio.set_preset(preset);
+            }
+            StudioOverlayMsg::FxSetTimeOfDay(t) => {
+                self.fx_studio.set_time_of_day(t);
+            }
+            StudioOverlayMsg::FxToggleAmbient => {
+                self.fx_studio.fx_doc.ambient_enabled = !self.fx_studio.fx_doc.ambient_enabled;
+                self.fx_studio.status = format!(
+                    "Ambient {}",
+                    if self.fx_studio.fx_doc.ambient_enabled {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+            }
+            StudioOverlayMsg::FxToggleDayNightAuto => {
+                self.fx_studio.fx_doc.day_night_auto = !self.fx_studio.fx_doc.day_night_auto;
+                self.fx_studio.status = format!(
+                    "Day/Night cycle {}",
+                    if self.fx_studio.fx_doc.day_night_auto {
+                        "AUTO"
+                    } else {
+                        "MANUAL"
+                    }
+                );
+            }
+            StudioOverlayMsg::FxAddTorch => {
+                self.fx_studio.add_torch_light();
+            }
+            StudioOverlayMsg::FxClearExtraLights => {
+                self.fx_studio.clear_extra_lights();
+            }
+            StudioOverlayMsg::FxStepPreview => {
+                for _ in 0..8 {
+                    self.fx_studio.step_preview(1.0 / 30.0);
+                }
+            }
+            StudioOverlayMsg::SaveFxStudio => {
+                let root = self.session.project.roots.root.clone();
+                match self.fx_studio.save_fx(&root) {
+                    Ok(_) => self.sync_fx_input_assets(),
+                    Err(err) => self.fx_studio.status = format!("FX save failed: {err}"),
+                }
+            }
+            StudioOverlayMsg::OpenInputMapStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = true;
+            }
+            StudioOverlayMsg::CloseInputMapStudio => {
+                self.fx_studio.input_modal_open = false;
+            }
+            StudioOverlayMsg::InputSelectAction(action) => {
+                self.fx_studio.selected_action = action;
+            }
+            StudioOverlayMsg::InputRebindTextChanged(val) => {
+                self.fx_studio.rebind_key_input = val;
+            }
+            StudioOverlayMsg::InputApplyRebind => {
+                let key = self.fx_studio.rebind_key_input.clone();
+                self.fx_studio.rebind_selected_action(&key);
+                self.input_state
+                    .reload_map(self.fx_studio.input_doc.clone());
+            }
+            StudioOverlayMsg::AudioToggleMute => {
+                self.fx_studio.audio_doc.master_muted = !self.fx_studio.audio_doc.master_muted;
+                if self.audio.is_muted() != self.fx_studio.audio_doc.master_muted {
+                    self.audio.toggle_mute();
+                }
+                self.fx_studio.status = if self.fx_studio.audio_doc.master_muted {
+                    "Audio muted".to_string()
+                } else {
+                    "Audio active".to_string()
+                };
+            }
+            StudioOverlayMsg::AudioTestEvent(ev) => {
+                self.trigger_audio_event(&ev);
+                self.fx_studio.status = format!("Triggered SFX event: {ev}");
+            }
+            StudioOverlayMsg::SaveInputAudioStudio => {
+                let root = self.session.project.roots.root.clone();
+                match self.fx_studio.save_input_and_audio(&root) {
+                    Ok(_) => {
+                        self.sync_fx_input_assets();
+                        self.input_state
+                            .reload_map(self.fx_studio.input_doc.clone());
+                    }
+                    Err(err) => self.fx_studio.status = format!("Input save failed: {err}"),
+                }
+            }
+            StudioOverlayMsg::TogglePlayDebug => {
+                self.play_debug.enabled = !self.play_debug.enabled;
+                self.play_debug.push_event(if self.play_debug.enabled {
+                    "debug_overlay:ON"
+                } else {
+                    "debug_overlay:OFF"
+                });
             }
         }
         self.sync_surfaces();
@@ -5783,6 +6442,40 @@ impl StudioRuntime {
         }
     }
 
+    fn sync_fx_input_assets(&mut self) {
+        let root = self.session.project.roots.root.clone();
+        for rel in [
+            DEFAULT_FX_DOC_REL,
+            DEFAULT_INPUT_MAP_REL,
+            DEFAULT_AUDIO_MAP_REL,
+        ] {
+            if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                self.session
+                    .project
+                    .asset_files
+                    .insert(rel.to_string(), bytes);
+            }
+        }
+        for binding in &self.fx_studio.audio_doc.bindings {
+            if let Ok(bytes) = std::fs::read(root.join(&binding.asset_rel)) {
+                let _ = self.audio.load_bytes(&binding.asset_rel, bytes.clone());
+                self.session
+                    .project
+                    .asset_files
+                    .insert(binding.asset_rel.clone(), bytes);
+            }
+        }
+        if let Ok(bytes) = std::fs::read(root.join(&self.fx_studio.audio_doc.bgm_asset_rel)) {
+            let _ = self
+                .audio
+                .load_bytes(&self.fx_studio.audio_doc.bgm_asset_rel, bytes.clone());
+            self.session
+                .project
+                .asset_files
+                .insert(self.fx_studio.audio_doc.bgm_asset_rel.clone(), bytes);
+        }
+    }
+
     fn start_export_bundle_async(&mut self) {
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             let root = self.session.project.roots.root.clone();
@@ -5800,6 +6493,17 @@ impl StudioRuntime {
                 let _ = self.rig_studio.save_all(&root);
                 self.sync_rig_project_assets();
             }
+            if self.fx_studio.has_persisted_fx || root.join(DEFAULT_FX_DOC_REL).is_file() {
+                let _ = self.fx_studio.save_fx(&root);
+            }
+            if self.fx_studio.has_persisted_input
+                || self.fx_studio.has_persisted_audio
+                || root.join(DEFAULT_INPUT_MAP_REL).is_file()
+                || root.join(DEFAULT_AUDIO_MAP_REL).is_file()
+            {
+                let _ = self.fx_studio.save_input_and_audio(&root);
+            }
+            self.sync_fx_input_assets();
         }
         self.export_modal.last_error = None;
         match self.export_modal.prepare_bundle_request(&self.session) {
@@ -6382,6 +7086,9 @@ impl StudioRuntime {
                     if key.eq_ignore_ascii_case("Escape") && !*ctrl {
                         self.session.set_mode(InteractionMode::Create);
                         receiver = "host_command".to_string();
+                    } else if key.eq_ignore_ascii_case("F3") && !*ctrl {
+                        self.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug)?;
+                        receiver = "studio_overlay".to_string();
                     } else {
                         self.product_keys_received.push(if *ctrl {
                             format!("Ctrl+{key}")
@@ -6409,6 +7116,9 @@ impl StudioRuntime {
                 } else if key.eq_ignore_ascii_case("Escape") {
                     self.dismiss_active_modals();
                     receiver = "host_command".to_string();
+                } else if key.eq_ignore_ascii_case("F3") {
+                    self.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug)?;
+                    receiver = "studio_overlay".to_string();
                 } else {
                     receiver = "studio_overlay".to_string();
                 }
@@ -6521,6 +7231,10 @@ impl StudioRuntime {
                     self.char_studio.gear_prompt = text.clone();
                     self.overlay_ui.char_studio.gear_prompt = text.clone();
                     receiver = "studio_overlay".to_string();
+                } else if id == "input-rebind-text" {
+                    self.fx_studio.rebind_key_input = text.clone();
+                    self.overlay_ui.fx_studio.rebind_key_input = text.clone();
+                    receiver = "studio_overlay".to_string();
                 } else if let Some(idx) = id
                     .strip_prefix("inspector-input-")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -6570,6 +7284,11 @@ impl StudioRuntime {
                 kind_name = format!("paint_rig_wt:{x:.1},{y:.1}");
                 self.rig_studio.paint_at_selected_bone([*x, *y]);
                 receiver = "rig_studio".to_string();
+            }
+            StudioScriptAction::TogglePlayDebug => {
+                kind_name = "toggle_play_debug".to_string();
+                self.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug)?;
+                receiver = "studio_overlay".to_string();
             }
             StudioScriptAction::CapturePng { .. }
             | StudioScriptAction::OrbitCamera { .. }
@@ -6926,6 +7645,36 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "rig-play-toggle" => Some(StudioOverlayMsg::RigTogglePlay),
         "rig-step-clip" => Some(StudioOverlayMsg::RigStepClip),
         "rig-bake-anim" => Some(StudioOverlayMsg::RigBakeToAnim),
+        "open-fx-studio" => Some(StudioOverlayMsg::OpenFxStudio),
+        "close-fx-studio" => Some(StudioOverlayMsg::CloseFxStudio),
+        "fx-save" => Some(StudioOverlayMsg::SaveFxStudio),
+        "fx-preset-fireflies" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::Fireflies)),
+        "fx-preset-rain" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::Rain)),
+        "fx-preset-snow" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::Snow)),
+        "fx-preset-petals" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::Petals)),
+        "fx-preset-soil" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::SoilBurst)),
+        "fx-preset-water" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::WaterSplash)),
+        "fx-preset-none" => Some(StudioOverlayMsg::FxSetPreset(Fx2dPresetKind::None)),
+        "fx-tod-midnight" => Some(StudioOverlayMsg::FxSetTimeOfDay(0.0)),
+        "fx-tod-dawn" => Some(StudioOverlayMsg::FxSetTimeOfDay(0.25)),
+        "fx-tod-noon" => Some(StudioOverlayMsg::FxSetTimeOfDay(0.50)),
+        "fx-tod-dusk" => Some(StudioOverlayMsg::FxSetTimeOfDay(0.78)),
+        "fx-toggle-ambient" => Some(StudioOverlayMsg::FxToggleAmbient),
+        "fx-toggle-auto" => Some(StudioOverlayMsg::FxToggleDayNightAuto),
+        "fx-add-light" => Some(StudioOverlayMsg::FxAddTorch),
+        "fx-clear-lights" => Some(StudioOverlayMsg::FxClearExtraLights),
+        "fx-step-preview" => Some(StudioOverlayMsg::FxStepPreview),
+        "open-input-studio" => Some(StudioOverlayMsg::OpenInputMapStudio),
+        "close-input-studio" => Some(StudioOverlayMsg::CloseInputMapStudio),
+        "input-save" => Some(StudioOverlayMsg::SaveInputAudioStudio),
+        "input-apply-rebind" => Some(StudioOverlayMsg::InputApplyRebind),
+        "audio-toggle-mute" => Some(StudioOverlayMsg::AudioToggleMute),
+        "audio-test-jump" => Some(StudioOverlayMsg::AudioTestEvent("jump".to_string())),
+        "audio-test-interact" => Some(StudioOverlayMsg::AudioTestEvent("interact".to_string())),
+        "audio-test-hit" => Some(StudioOverlayMsg::AudioTestEvent("hit".to_string())),
+        other if other.starts_with("input-action-") => Some(StudioOverlayMsg::InputSelectAction(
+            other.trim_start_matches("input-action-").to_string(),
+        )),
         other if other.starts_with("rig-bone-") => other
             .trim_start_matches("rig-bone-")
             .parse::<usize>()

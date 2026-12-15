@@ -87,6 +87,16 @@ pub struct BundleRig2d {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleFxConfig2d {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputmap_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_map_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -135,6 +145,8 @@ pub struct StandaloneBundleManifest {
     pub character_2d: Option<BundleCharacter2d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig_2d: Option<BundleRig2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_config: Option<BundleFxConfig2d>,
 }
 
 fn sync_bundle_asset_ext(
@@ -296,6 +308,48 @@ fn copy_and_detect_rig_2d(
     Ok(rig_path.map(|rig_path| BundleRig2d { rig_path }))
 }
 
+fn copy_and_detect_fx_config(
+    source_pkg_dir: &Path,
+    stage_dir: &Path,
+) -> Result<Option<BundleFxConfig2d>, OutputError> {
+    let fx_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "fx",
+        "json",
+        "assets/fx/default.fx2d.json",
+    )?;
+    let inputmap_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "input",
+        "json",
+        "assets/input/default.inputmap.json",
+    )?;
+    let audio_map_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "audio",
+        "json",
+        "assets/audio/sfx_events.json",
+    )?;
+    let _wavs = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "audio",
+        "wav",
+        "assets/audio/jump.wav",
+    )?;
+    if fx_path.is_none() && inputmap_path.is_none() && audio_map_path.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(BundleFxConfig2d {
+        fx_path,
+        inputmap_path,
+        audio_map_path,
+    }))
+}
+
 fn validate_product_name(name: &str) -> Result<(), OutputError> {
     if name.trim().is_empty()
         || name.contains('/')
@@ -406,16 +460,17 @@ pub fn build_standalone_bundle(
         } else {
             None
         };
-        let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d) =
+        let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d, fx_config) =
             if output_manifest.shape == ProductShape::Topdown2d {
                 (
                     copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_sprite_anim_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_character_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_rig_2d(&inner_req.source_package_dir, &stage_dir)?,
+                    copy_and_detect_fx_config(&inner_req.source_package_dir, &stage_dir)?,
                 )
             } else {
-                (None, None, None, None)
+                (None, None, None, None, None)
             };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
@@ -431,6 +486,7 @@ pub fn build_standalone_bundle(
             sprite_anim_2d,
             character_2d,
             rig_2d,
+            fx_config,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),
