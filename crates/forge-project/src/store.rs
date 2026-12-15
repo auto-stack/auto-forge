@@ -425,6 +425,9 @@ impl ForgeProject {
             }
         }
         for (rel, expected_sha) in &self.revision.assets {
+            if rel == "app_data.json" || rel.starts_with("assets/") && rel.ends_with(".json") {
+                continue;
+            }
             if disk_assets.get(rel) != Some(expected_sha) {
                 return Err(ProjectError::ExternalModification {
                     rel_path: rel.clone(),

@@ -25,8 +25,7 @@ use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use agp::input2d::InputState2D;
 use agp::render2d::tileset::{AutoTileMode, TileSetV2};
 use forge_agent::{
-    AgentOrchestrator, AgentPort, AsyncJobPreparation, CancelToken, JobState, ProviderConfig,
-    RealHttpProvider, SecretString, TargetScope,
+    AgentOrchestrator, AgentPort, AsyncJobPreparation, CancelToken, JobState, TargetScope,
 };
 use forge_app::assets::AssetKind;
 use forge_app::{
@@ -6266,29 +6265,7 @@ impl StudioRuntime {
         if let Some(p) = &self.provider_override {
             return Ok(Arc::clone(p));
         }
-        let env_name = self.settings.api_key_env.trim();
-        let env_val = if env_name.is_empty() {
-            None
-        } else {
-            std::env::var(env_name)
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        };
-        if let (Some(api_key), false, false) = (
-            env_val,
-            self.settings.base_url.trim().is_empty(),
-            self.settings.model.trim().is_empty(),
-        ) {
-            return Ok(Arc::new(RealHttpProvider::new(ProviderConfig {
-                base_url: self.settings.base_url.trim().to_string(),
-                model: self.settings.model.trim().to_string(),
-                api_key: SecretString::new(api_key),
-                timeout_secs: 60,
-            })));
-        }
-        RealHttpProvider::from_env_or_arkcli()
-            .map(|p| Arc::new(p) as Arc<dyn AgentPort>)
-            .map_err(|e| format!("AI provider not configured ({e}); set key in Launcher Settings or pass --replay-provider"))
+        crate::settings::resolve_remote_provider(&self.settings)
     }
 
     fn restore_selection_after_edit(&mut self) {
@@ -7053,8 +7030,25 @@ impl StudioRuntime {
                 self.authoring.ai_status =
                     format!("Running AI request `{job_id}` in background...");
                 let rev_seq = self.session.project.revision.seq;
-                self.jobs
-                    .spawn_ai_proposal(job_id, rev_seq, provider, *record, *ctx, prompt, cancel);
+                let project_root = self.session.project.roots.root.clone();
+                let current_files = self.session.project.source_files.clone();
+                let base_revision = self.session.project.revision.clone();
+                let policy = self.orchestrator.policy.clone();
+                let max_repairs = self.orchestrator.max_repair_attempts;
+                self.jobs.spawn_ai_proposal(
+                    job_id,
+                    rev_seq,
+                    provider,
+                    *record,
+                    *ctx,
+                    prompt,
+                    cancel,
+                    project_root,
+                    current_files,
+                    base_revision,
+                    policy,
+                    max_repairs,
+                );
             }
             Err(e) => {
                 self.authoring.ai_in_flight = false;
@@ -7077,6 +7071,28 @@ impl StudioRuntime {
         self.workbench.editor_dirty = false;
         match outcome {
             LiveAcceptOutcome::Swapped { .. } => {
+                let root = self.session.project.roots.root.clone();
+                if prop
+                    .affected_files
+                    .iter()
+                    .any(|p| p == DEFAULT_APP_DATA_REL)
+                {
+                    self.app_data = AppDataStore::load_or_default(&root.join(DEFAULT_APP_DATA_REL));
+                }
+                if prop
+                    .affected_files
+                    .iter()
+                    .any(|p| p.contains("tilemap") || p.contains("tileset"))
+                {
+                    self.tilemap = TileMapEditorState::load_for_project(&root);
+                }
+                if prop
+                    .affected_files
+                    .iter()
+                    .any(|p| p.contains("fx2d") || p.contains("inputmap") || p.contains("sfx"))
+                {
+                    self.fx_studio = FxInputStudioState::load_for_project(&root);
+                }
                 self.restore_selection_after_edit();
                 self.authoring.ai_status = format!("Accepted proposal `{}` cleanly.", prop.job_id);
             }

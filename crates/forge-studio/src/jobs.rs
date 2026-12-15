@@ -2,12 +2,15 @@
 //! and standalone `.exe` bundle exports with real [`CancelToken`] cancellation.
 
 use forge_agent::{
-    AgentError, AgentPort, CancelToken, ContentBlockDelta, ContextSnapshot, JobRecord,
-    ProviderReply, StreamEvent,
+    validate_proposal, AgentError, AgentPort, CancelToken, ContentBlockDelta, ContextSnapshot,
+    JobRecord, ProposalPolicy, ProviderReply, StreamEvent,
 };
-use forge_app::prototype::PrototypeAsyncPrep;
+use forge_app::prototype::{PrototypeAsyncPrep, PrototypeCoordinator};
 use forge_app::PrototypeKind;
 use forge_outputs::{build_standalone_bundle, StandaloneBundleManifest, StandaloneBundleRequest};
+use forge_project::{Changeset, ProjectRevision, SourceIndex};
+use forge_runtime::{LanguagePort, SourceDiagnostic};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -156,10 +159,15 @@ impl BackgroundJobManager {
         job_id: String,
         submitted_revision_seq: u64,
         provider: Arc<dyn AgentPort>,
-        record: JobRecord,
+        mut record: JobRecord,
         ctx: ContextSnapshot,
         prompt: String,
         cancel: CancelToken,
+        project_root: PathBuf,
+        current_files: BTreeMap<String, String>,
+        base_revision: ProjectRevision,
+        policy: ProposalPolicy,
+        max_repair_attempts: u32,
     ) -> String {
         // Supersede any stale in-flight AI proposal automatically.
         let _ = self.cancel_kind(BackgroundJobKind::AiProposal);
@@ -170,41 +178,203 @@ impl BackgroundJobManager {
             .name(format!("autoforge-ai-{job_id}"))
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
-                let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
-                    job_id: jid.clone(),
-                    kind: BackgroundJobKind::AiProposal,
-                    stage: format!("Contacting {}", provider.name()),
-                    stream_chars: 0,
-                    preview_text: String::new(),
-                }));
-
+                let base_index =
+                    SourceIndex::build(&ctx.project_id, base_revision.seq, &current_files).ok();
                 let mut stream_events = Vec::new();
                 let mut stream_chars = 0usize;
                 let mut preview_text = String::new();
-                let reply = provider.propose(&jid, &ctx, &prompt, &worker_cancel, &mut |ev| {
-                    update_stream_metrics(&ev, &mut stream_chars, &mut preview_text);
-                    stream_events.push(ev.clone());
-                    let stage = match &ev {
-                        StreamEvent::MessageStart { .. } => "Streaming response".to_string(),
-                        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
-                            ContentBlockDelta::ThinkingDelta { .. } => "Thinking...".to_string(),
-                            ContentBlockDelta::TextDelta { .. }
-                            | ContentBlockDelta::InputJsonDelta { .. } => {
-                                format!("Streaming ({stream_chars} chars)")
-                            }
-                        },
-                        StreamEvent::MessageDelta { .. } => "Finishing response".to_string(),
-                        StreamEvent::MessageStop => "Validating proposal".to_string(),
-                        StreamEvent::Error { message } => format!("Stream error: {message}"),
+                let mut current_diags: Vec<SourceDiagnostic> = Vec::new();
+                let mut final_ctx = ctx.clone();
+                let mut final_reply: Result<ProviderReply, AgentError> =
+                    Err(AgentError::Cancelled("not executed".into()));
+
+                for attempt in 0..=max_repair_attempts {
+                    if worker_cancel.is_cancelled() {
+                        final_reply = Ok(ProviderReply::Cancelled);
+                        break;
+                    }
+                    record.repair_attempts = attempt;
+                    let attempt_ctx = if attempt == 0 {
+                        ctx.clone()
+                    } else {
+                        ContextSnapshot::build(
+                            &ctx.project_id,
+                            base_revision.clone(),
+                            &jid,
+                            &ctx.page_or_scene,
+                            ctx.selection.clone(),
+                            ctx.scope.clone(),
+                            &ctx.authorized_files,
+                            current_diags.clone(),
+                            ctx.confirmed_preferences.clone(),
+                        )
+                    };
+                    final_ctx = attempt_ctx.clone();
+                    let initial_stage = if attempt == 0 {
+                        format!("Contacting {}", provider.name())
+                    } else {
+                        format!("Auto-repairing ({attempt}/{max_repair_attempts})...")
                     };
                     let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
                         job_id: jid.clone(),
                         kind: BackgroundJobKind::AiProposal,
-                        stage,
+                        stage: initial_stage,
                         stream_chars,
                         preview_text: preview_text.clone(),
                     }));
-                });
+
+                    let reply = provider.propose(
+                        &jid,
+                        &attempt_ctx,
+                        &prompt,
+                        &worker_cancel,
+                        &mut |ev| {
+                            update_stream_metrics(&ev, &mut stream_chars, &mut preview_text);
+                            stream_events.push(ev.clone());
+                            let stage = match &ev {
+                                StreamEvent::MessageStart { .. } => {
+                                    if attempt == 0 {
+                                        "Streaming response".to_string()
+                                    } else {
+                                        format!(
+                                            "Auto-repairing {attempt}/{max_repair_attempts}"
+                                        )
+                                    }
+                                }
+                                StreamEvent::ContentBlockDelta { delta, .. } => match delta {
+                                    ContentBlockDelta::ThinkingDelta { .. } => {
+                                        "Thinking...".to_string()
+                                    }
+                                    ContentBlockDelta::TextDelta { .. }
+                                    | ContentBlockDelta::InputJsonDelta { .. } => {
+                                        if attempt == 0 {
+                                            format!("Streaming ({stream_chars} chars)")
+                                        } else {
+                                            format!(
+                                                "Auto-repairing {attempt}/{max_repair_attempts} ({stream_chars} chars)"
+                                            )
+                                        }
+                                    }
+                                },
+                                StreamEvent::MessageDelta { .. } => {
+                                    "Finishing response".to_string()
+                                }
+                                StreamEvent::MessageStop => "Verifying syntax".to_string(),
+                                StreamEvent::Error { message } => {
+                                    format!("Stream error: {message}")
+                                }
+                            };
+                            let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                                job_id: jid.clone(),
+                                kind: BackgroundJobKind::AiProposal,
+                                stage,
+                                stream_chars,
+                                preview_text: preview_text.clone(),
+                            }));
+                        },
+                    );
+
+                    if worker_cancel.is_cancelled() {
+                        final_reply = Ok(ProviderReply::Cancelled);
+                        break;
+                    }
+
+                    let mut prop = match reply {
+                        Ok(ProviderReply::Proposed(p)) => p,
+                        Ok(other) => {
+                            final_reply = Ok(other);
+                            break;
+                        }
+                        Err(AgentError::ProviderError(msg))
+                            if attempt < max_repair_attempts
+                                && (msg.contains("JSON") || msg.contains("json")) =>
+                        {
+                            current_diags = vec![SourceDiagnostic {
+                                rel_path: "src/front/app.at".into(),
+                                stage: "json".into(),
+                                code: "forge.invalid-json".into(),
+                                start: 0,
+                                end: 0,
+                                message: format!(
+                                    "Return ONLY one valid JSON object matching the schema: {msg}"
+                                ),
+                            }];
+                            continue;
+                        }
+                        Err(e) => {
+                            final_reply = Err(e);
+                            break;
+                        }
+                    };
+
+                    if attempt > 0 {
+                        prop.base_revision = base_revision.clone();
+                        prop.context_hash = attempt_ctx.context_hash.clone();
+                    }
+
+                    let Some(ref idx) = base_index else {
+                        final_reply = Ok(ProviderReply::Proposed(prop));
+                        break;
+                    };
+                    let cs: Changeset = match validate_proposal(
+                        &project_root,
+                        &base_revision,
+                        &current_files,
+                        idx,
+                        &attempt_ctx,
+                        &prop,
+                        &policy,
+                    ) {
+                        Ok(cs) => cs,
+                        Err(AgentError::ScopeViolation(msg)) if attempt < max_repair_attempts => {
+                            current_diags = vec![SourceDiagnostic {
+                                rel_path: "src/front/app.at".into(),
+                                stage: "scope".into(),
+                                code: "forge.scope".into(),
+                                start: 0,
+                                end: 0,
+                                message: msg,
+                            }];
+                            continue;
+                        }
+                        Err(e) => {
+                            final_reply = Err(e);
+                            break;
+                        }
+                    };
+
+                    let mut merged = current_files.clone();
+                    for edit in &cs.edits {
+                        if edit.rel_path.ends_with(".at") {
+                            if let Ok(text) = std::str::from_utf8(&edit.new_bytes) {
+                                merged.insert(edit.rel_path.clone(), text.to_string());
+                            }
+                        }
+                    }
+
+                    let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
+                        job_id: jid.clone(),
+                        kind: BackgroundJobKind::AiProposal,
+                        stage: format!("Compiling check (attempt {})", attempt + 1),
+                        stream_chars,
+                        preview_text: preview_text.clone(),
+                    }));
+
+                    match LanguagePort::verify_project(&merged) {
+                        Ok(_) => {
+                            final_reply = Ok(ProviderReply::Proposed(prop));
+                            break;
+                        }
+                        Err(diags) if attempt < max_repair_attempts => {
+                            current_diags = diags;
+                            continue;
+                        }
+                        Err(_) => {
+                            final_reply = Ok(ProviderReply::Proposed(prop));
+                            break;
+                        }
+                    }
+                }
 
                 let _ = tx.send(RawWorkerMsg::AiProposalFinished(Box::new(
                     AiProposalFinished {
@@ -212,9 +382,9 @@ impl BackgroundJobManager {
                         submitted_revision_seq,
                         provider_name: provider.name().to_string(),
                         record,
-                        ctx,
+                        ctx: final_ctx,
                         cancel: worker_cancel,
-                        reply,
+                        reply: final_reply,
                         stream_events,
                     },
                 )));
@@ -259,21 +429,17 @@ impl BackgroundJobManager {
                     preview_text: String::new(),
                 }));
 
-                let mut stream_chars = 0usize;
-                let mut preview_text = String::new();
-                let reply = prov_clone.propose(
-                    &prep.req.request_id,
-                    &prep.ctx,
-                    &prep.prompt_for_model,
+                let reply = PrototypeCoordinator::run_offthread_propose_with_repair(
+                    &prep,
+                    prov_clone.as_ref(),
                     &worker_cancel,
-                    &mut |ev| {
-                        update_stream_metrics(&ev, &mut stream_chars, &mut preview_text);
+                    &mut |stage, stream_chars, preview_text| {
                         let _ = tx.send(RawWorkerMsg::Progress(JobProgress {
                             job_id: jid.clone(),
                             kind: BackgroundJobKind::CreatePrototypeTrial,
-                            stage: format!("Staging trial ({stream_chars} chars)"),
+                            stage,
                             stream_chars,
-                            preview_text: preview_text.clone(),
+                            preview_text,
                         }));
                     },
                 );

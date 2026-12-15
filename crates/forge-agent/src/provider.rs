@@ -180,7 +180,7 @@ impl ProviderConfig {
             base_url,
             model,
             api_key: SecretString::new(key),
-            timeout_secs: 90,
+            timeout_secs: 120,
         })
     }
 }
@@ -214,49 +214,29 @@ impl RealHttpProvider {
         Ok(Self::new(ProviderConfig::from_env_or_arkcli()?))
     }
 
-    fn build_system_prompt() -> &'static str {
-        r#"You are AutoForge V2, a precise Auto Language (.at) code editor.
-Return ONLY a single JSON object (no extra prose outside JSON) with this exact schema:
-{
-  "explanation": "short summary of changes",
-  "clarify": null,
-  "edits": [
-    {
-      "rel_path": "src/front/app.at",
-      "kind": "Modify",
-      "new_content": "...full valid .at file content..."
+    pub fn build_system_prompt() -> &'static str {
+        APP_SYSTEM_PROMPT
     }
-  ]
-}
 
-CRITICAL Auto Language (.at) syntax rules you MUST follow:
-1. A UI component uses:
-   widget App {
-       msg { Inc, Dec, Reset }
-       model {
-           var count int = 0
-       }
-       view {
-           col {
-               text `Counter: ${.count}`
-               row {
-                   button "-" { onclick: .Dec }
-                   button "Reset" { onclick: .Reset }
-                   button "+" { onclick: .Inc }
-               }
-           }
-       }
-       on {
-           .Inc -> { .count += 1 }
-           .Dec -> { .count -= 1 }
-           .Reset -> { .count = 0 }
-       }
-   }
-2. Every message variant referenced in `onclick: .MsgName` or `on { .MsgName -> { ... } }` MUST be declared in `msg { ... }`.
-3. Every model field read or mutated inside `on` or `view` MUST use `.field` syntax (e.g. `.count += 2`, `${.count}`) and be declared in `model { var ... }`.
-4. `kind` must be `"Modify"` or `"Create"`. `new_content` must be the complete updated `.at` source file, preserving existing comments and existing buttons/handlers unless asked to remove them.
-5. Never request external files, network access, or unauthorized tools.
-6. Handler conditionals use `if .flag { ... } else { ... }` or `if .count > 0 { ... }` (only scalar `str`, `int`, `bool` fields; do not use `List`, arrays, `&&`, or `||`—use nested `if` statements instead)."#
+    /// Build a profile-aware system prompt tailored to App (`UiWidget`), 2D Game (`Scene2D`),
+    /// or 3D Scene (`View3d`) projects, including Wave 4 DSL and `assets/*.json` contracts.
+    pub fn build_system_prompt_for(ctx: &ContextSnapshot) -> String {
+        let mut is_2d = ctx.authorized_files.values().any(|s| s.contains("view-2d"));
+        let mut is_3d = ctx.authorized_files.values().any(|s| s.contains("view-3d"));
+        if let crate::protocol::TargetScope::EmptyBaseline { project_kind } = &ctx.scope {
+            match project_kind.as_str() {
+                "game-2d" => is_2d = true,
+                "game-3d" => is_3d = true,
+                _ => {}
+            }
+        }
+        if is_3d {
+            VIEW3D_SYSTEM_PROMPT.to_string()
+        } else if is_2d {
+            SCENE2D_SYSTEM_PROMPT.to_string()
+        } else {
+            APP_SYSTEM_PROMPT.to_string()
+        }
     }
 
     fn build_user_prompt(ctx: &ContextSnapshot, user_prompt: &str) -> String {
@@ -315,7 +295,7 @@ impl AgentPort for RealHttpProvider {
             "stream": true,
             "temperature": 0.2,
             "messages": [
-                { "role": "system", "content": Self::build_system_prompt() },
+                { "role": "system", "content": Self::build_system_prompt_for(ctx) },
                 { "role": "user", "content": Self::build_user_prompt(ctx, user_prompt) }
             ]
         });
@@ -376,6 +356,19 @@ impl AgentPort for RealHttpProvider {
                 break;
             }
             if let Ok(chunk) = serde_json::from_str::<serde_json::Value>(data) {
+                if let Some(thinking) = chunk
+                    .pointer("/choices/0/delta/reasoning_content")
+                    .and_then(|v| v.as_str())
+                {
+                    if !thinking.is_empty() {
+                        on_event(StreamEvent::ContentBlockDelta {
+                            index: 0,
+                            delta: ContentBlockDelta::ThinkingDelta {
+                                thinking: thinking.to_string(),
+                            },
+                        });
+                    }
+                }
                 if let Some(text) = chunk
                     .pointer("/choices/0/delta/content")
                     .and_then(|v| v.as_str())
@@ -441,7 +434,16 @@ fn default_modify() -> String {
 }
 
 pub fn extract_json_object(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.starts_with("```") {
+        if let Some(newline_pos) = trimmed.find('\n') {
+            trimmed = &trimmed[newline_pos + 1..];
+        }
+        if let Some(fence_end) = trimmed.rfind("```") {
+            trimmed = &trimmed[..fence_end];
+        }
+        trimmed = trimmed.trim();
+    }
     if let Some(start) = trimmed.find('{') {
         if let Some(end) = trimmed.rfind('}') {
             if end >= start {
@@ -451,6 +453,75 @@ pub fn extract_json_object(raw: &str) -> Option<&str> {
     }
     None
 }
+
+const APP_SYSTEM_PROMPT: &str = r#"You are AutoForge V2, a precise Auto Language (.at) & AutoUI application builder.
+Return ONLY a single JSON object (no prose outside JSON) matching this schema:
+{
+  "explanation": "short summary of changes",
+  "clarify": null,
+  "edits": [
+    {
+      "rel_path": "src/front/app.at",
+      "kind": "Modify",
+      "new_content": "...complete valid .at or .json file content..."
+    }
+  ]
+}
+
+CRITICAL Auto Language (.at) & Wave 4 AutoUI rules you MUST follow:
+1. UI components use `widget App { msg { ... } model { var ... } view { ... } on { ... } }`, optionally prefixed with a theme directive comment such as `// @theme Solarized dark` (families: `stella`, `Auto`, `Solarized`, `scaffold`, `zinc`; modes: `dark`, `light`).
+2. `view { ... }` supports:
+   - Containers: `col { ... }`, `row { ... }`, `card { ... }`, `scrollable { ... }`, `tabs { options: "tasks|settings" page "Tasks" { id: "tasks" ... } }`, `list { source: "todos" }`, plus `style: "gap-3 p-3 text-lg text-primary"` and conditional visibility `when: "compact_mode == true"` inside any text/card/control.
+   - Controls: `text "..."`, `image "Logo" { src: "assets/logo.png" }`, `input "Placeholder..." { bind: "new_task" }` or `{ value: .draft }`, `button "Add" { onclick: "@list:add:todos:new_task" }` or `{ onclick: .MyMsg }`, `checkbox "Label" { bind: "compact_mode" }`, `switch "Label" { bind: "notify_enabled" }`, `select "Filter" { bind: "filter" options: "All|Active|Done" }`, `slider "Font" { bind: "font_scale" min: 12 max: 24 }`, `progress "Done" { bind: "@todos.ratio" min: 0 max: 1 }`.
+3. Declarative App actions (`onclick: "@..."`): `@page:<id>`, `@list:add:<list>:<input_key>`, `@list:toggle:<list>:<id>`, `@list:delete:<list>:<id>`, `@list:clear_done:<list>`, `@kv:set:<key>=<val>`, `@kv:toggle:<key>`.
+4. STRING INTERPOLATION GUARDRAIL (strict compiler rule):
+   - Use plain double-quoted strings with `#{kv.<key>}` or `#{<list>.done|total|pct}` for runtime `app_data.json` interpolation (e.g. `text "Tasks · #{todos.done}/#{todos.total} (#{todos.pct})"`).
+   - ONLY use backtick template strings `` `${.field}` `` for scalar fields declared directly in `model { var ... }` (e.g. `var title str = "..."`). Never put `${foo}` without a declared `.field`!
+5. Every `onclick: .MsgName` or `on { .MsgName -> { ... } }` MUST declare `MsgName` in `msg { ... }`. Handler `on { ... }` supports scalar `str`, `int`, `bool` fields with `.field` syntax and nested `if` blocks (do NOT use `List`, arrays, `&&`, or `||` in `on`).
+6. You may also update or create `"app_data.json"` (`{"schema":"forge.app_data.v1","kv":{...},"lists":{"todos":[{"id":"1","title":"...","done":false,"tag":"Task"}]}}`) in `edits`.
+7. `kind` must be `"Modify"` or `"Create"`. Always return complete file contents, preserving existing handlers/controls unless asked to remove them."#;
+
+const SCENE2D_SYSTEM_PROMPT: &str = r#"You are AutoForge V2, a precise Auto Language (.at) 2D Game (`Scene2D`) builder.
+Return ONLY a single JSON object (no prose outside JSON) matching this schema:
+{
+  "explanation": "short summary of changes",
+  "clarify": null,
+  "edits": [
+    {
+      "rel_path": "src/front/app.at",
+      "kind": "Modify",
+      "new_content": "...complete valid .at or .json file content..."
+    }
+  ]
+}
+
+CRITICAL `Scene2D` & Wave 4 2D asset rules:
+1. A 2D game module defines a `node <Name> { ... view-2d { ... } }` (e.g. `src/front/app.at` or `src/main.at`), optionally importing `use resources: atlas, idle_south` and `use target: Lantern`.
+2. Inside `view-2d { ... }`:
+   - Ground/walls/props/player use `shape2d <id> { kind: quad position: (x, y) size: (w, h) visible: true layer: render-only }` (omit `layer: render-only` for solid obstacles or actors; player can reference `image: atlas` `frame: idle_south`).
+   - Interactive node instances use `<NodeType> <instance_id> { position: (x, y) size: (w, h) }`.
+   - Use pixel coordinates aligned cleanly to a `32.0` grid (e.g. `position: (64.0, 96.0)`, `size: (32.0, 32.0)`).
+3. Inside `on Life.Tick { ... }`: use valid Auto typed `let` declarations (`let ix f32 = input.x()`, `let px f32 = row.world(1, 0)`), `query2d.sweep`, `row.place`, `render2d.spawn`/`frame`. Avoid unsupported operators (`&&`, `||`) and preserve helper signatures when updating an existing `Scene2D` module.
+4. You may also emit or refine `assets/maps/default.tilemap.json` (`schema: "autoforge.tilemap.v1"`) and `assets/fx/default.fx2d.json` (`schema: "forge.fx2d.v1"`) in `edits` when asked to customize terrain, lighting, or particles.
+5. `kind` must be `"Modify"` or `"Create"`. Always return complete file contents."#;
+
+const VIEW3D_SYSTEM_PROMPT: &str = r#"You are AutoForge V2, a precise Auto Language (.at) 3D Scene (`view-3d`) builder.
+Return ONLY a single JSON object (no prose outside JSON) matching this schema:
+{
+  "explanation": "short summary of changes",
+  "clarify": null,
+  "edits": [
+    {
+      "rel_path": "src/main.at",
+      "kind": "Modify",
+      "new_content": "...complete valid .at file content..."
+    }
+  ]
+}
+
+CRITICAL `view-3d` syntax rules:
+1. Define `node <SceneName> { msg { ... } model { var ... } on { ... } view-3d { camera3d cam { eye: (x, y, z) target: (x, y, z) fov: 45.0 } directionalLight sun { direction: (x, y, z) color: (r, g, b) energy: 1.5 } primitive3d <id> { kind: "box"|"cylinder"|"sphere" position: (x, y, z) size: (x, y, z) color: (r, g, b) } } }`.
+2. Preserve valid `.field` declarations and `msg` variants, use complete file contents, and avoid `&&`/`||`."#;
 
 fn parse_model_json_reply(
     job_id: &str,

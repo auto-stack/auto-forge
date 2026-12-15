@@ -105,6 +105,8 @@ impl SourceIndex {
             }
             let entry_module = if module_to_rel.contains_key("main") {
                 "main".to_string()
+            } else if module_to_rel.contains_key("app") {
+                "app".to_string()
             } else {
                 inputs
                     .first()

@@ -500,8 +500,11 @@ impl StudioShell {
                     self.settings.base_url = self.launcher_ui.base_url.trim().to_string();
                     self.settings.model = self.launcher_ui.model.trim().to_string();
                     self.settings.api_key_env = self.launcher_ui.api_key_env.trim().to_string();
+                    self.settings.prefer_remote_provider = self.launcher_ui.prefer_remote_provider;
                     self.settings.theme_family = self.launcher_ui.theme_family.clone();
                     self.settings.theme_mode = self.launcher_ui.theme_mode.clone();
+                    self.launcher_ui.remote_available =
+                        crate::settings::detect_live_provider_available(&self.settings);
                     match save_settings(&self.home_dir, &self.settings) {
                         Ok(()) => {
                             self.launcher_ui.status_message =
@@ -575,34 +578,44 @@ impl StudioShell {
                         let req_id = trial_meta.request_id.clone();
                         let is_app = trial_meta.kind == PrototypeKind::App;
                         if is_app {
-                            let msg = self
-                                .prototype_coordinator
-                                .active_candidates
-                                .get(&req_id)
-                                .and_then(|c| {
-                                    c.preview
-                                        .hit_elements()
-                                        .into_iter()
-                                        .find_map(|h| h.action_msg)
-                                })
-                                .unwrap_or_else(|| "Pulse".to_string());
-                            match self.prototype_coordinator.dispatch_candidate_event(
-                                &req_id,
-                                &msg,
-                                &[],
-                            ) {
-                                Ok(obs) => {
-                                    if let Some(t) = self.launcher_ui.trial.as_mut() {
-                                        t.interactions += 1;
-                                        t.observation_summary = summarize_observation(&obs);
+                            let ace_msg =
+                                self.prototype_coordinator
+                                    .active_candidates
+                                    .get(&req_id)
+                                    .and_then(|c| {
+                                        c.preview.hit_elements().into_iter().find_map(|h| {
+                                            h.action_msg.filter(|m| !m.starts_with('@'))
+                                        })
+                                    });
+                            if let Some(msg) = ace_msg {
+                                match self.prototype_coordinator.dispatch_candidate_event(
+                                    &req_id,
+                                    &msg,
+                                    &[],
+                                ) {
+                                    Ok(obs) => {
+                                        if let Some(t) = self.launcher_ui.trial.as_mut() {
+                                            t.interactions += 1;
+                                            t.observation_summary = summarize_observation(&obs);
+                                        }
+                                        self.launcher_ui.status_message =
+                                            format!("Interacted with trial `{req_id}` (`{msg}`).");
                                     }
-                                    self.launcher_ui.status_message =
-                                        format!("Interacted with trial `{req_id}` (`{msg}`).");
+                                    Err(e) => {
+                                        self.launcher_ui.status_message =
+                                            format!("Trial interaction failed: {e}");
+                                    }
                                 }
-                                Err(e) => {
-                                    self.launcher_ui.status_message =
-                                        format!("Trial interaction failed: {e}");
+                            } else if let Some(cand) =
+                                self.prototype_coordinator.active_candidates.get(&req_id)
+                            {
+                                let summary = summarize_observation(&cand.initial_observation);
+                                if let Some(t) = self.launcher_ui.trial.as_mut() {
+                                    t.interactions += 1;
+                                    t.observation_summary = summary;
                                 }
+                                self.launcher_ui.status_message =
+                                    format!("Trial `{req_id}` declarative controls ready.");
                             }
                         } else {
                             match self.prototype_coordinator.trigger_enter_game(&req_id) {
@@ -1396,6 +1409,9 @@ fn execute_launcher_script_step(
                     "launcher-settings-toggle" => {
                         shell.launcher_ui.update(LauncherMsg::ToggleSettings)
                     }
+                    "settings-prefer-remote" => {
+                        shell.launcher_ui.update(LauncherMsg::TogglePreferRemote)
+                    }
                     "settings-save" => shell.launcher_ui.update(LauncherMsg::SaveSettings),
                     other if other.starts_with("launcher-theme-family-") => {
                         let fam = other.trim_start_matches("launcher-theme-family-");
@@ -1606,6 +1622,17 @@ fn write_report(path: &Path, report: &SmokeReport) -> Result<(), StudioError> {
 
 /// Interactive desktop `winit` host for `auto-forge.exe`.
 pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
+    if args.smoke_frames.is_none() && args.script.is_none() {
+        let home_dir = resolve_studio_home(args.home.as_deref());
+        let sp = crate::settings::settings_path(&home_dir);
+        if !sp.exists() {
+            let mut s = load_settings(&home_dir);
+            if crate::settings::detect_live_provider_available(&s) {
+                s.prefer_remote_provider = true;
+                let _ = save_settings(&home_dir, &s);
+            }
+        }
+    }
     let shell = StudioShell::open_from_args(args)?;
     let mut app = WindowedStudioApp {
         width: args.width,
