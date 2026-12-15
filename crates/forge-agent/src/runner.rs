@@ -96,6 +96,16 @@ impl AgentOrchestrator {
         diagnostics: Vec<SourceDiagnostic>,
         confirmed_preferences: Vec<String>,
     ) -> ContextSnapshot {
+        let mut combined_files = project.source_files.clone();
+        for (rel, bytes) in &project.asset_files {
+            if (rel == "app_data.json" || (rel.starts_with("assets/") && rel.ends_with(".json")))
+                && !combined_files.contains_key(rel)
+            {
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    combined_files.insert(rel.clone(), text.to_string());
+                }
+            }
+        }
         ContextSnapshot::build(
             &project.revision.project_id,
             project.revision.clone(),
@@ -103,7 +113,7 @@ impl AgentOrchestrator {
             page_or_scene,
             selection,
             scope,
-            &project.source_files,
+            &combined_files,
             diagnostics,
             confirmed_preferences,
         )
@@ -572,12 +582,16 @@ impl AgentOrchestrator {
             return Err(AgentError::Cancelled("cancelled before preview".into()));
         }
 
+        let mut candidate_assets = project.asset_files.clone();
+        for asset in &changeset.assets {
+            candidate_assets.insert(asset.rel_path.clone(), asset.new_bytes.clone());
+        }
         let mut preview = PreviewSession::start(
             PreviewRequest {
                 project_id: project.revision.project_id.clone(),
                 revision_seq: project.revision.seq,
                 candidate_files,
-                candidate_assets: project.asset_files.clone(),
+                candidate_assets,
                 grants: PreviewGrants::default_minimal(),
                 viewport: ViewportTransform::default(),
             },

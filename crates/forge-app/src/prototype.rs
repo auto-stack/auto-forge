@@ -116,7 +116,9 @@ impl TemplateRegistry {
         let mut reg = Self::default();
         for spec in [
             builtin_app_template(),
+            builtin_app_workbench_template(),
             builtin_game_2d_template(),
+            builtin_game_2d_adventure_template(),
             builtin_game_3d_template(),
         ] {
             reg.templates.insert(spec.id.clone(), spec);
@@ -136,6 +138,15 @@ impl TemplateRegistry {
         match kind {
             PrototypeKind::App => "app-notes-mit",
             PrototypeKind::Game2D => "game-2d-home-mit",
+            PrototypeKind::Game3D => "game-3d-home-mit",
+        }
+    }
+
+    /// Production-grade starter template ID used by the Desktop Launcher UI.
+    pub fn launcher_default_id_for(kind: PrototypeKind) -> &'static str {
+        match kind {
+            PrototypeKind::App => "app-workbench-mit",
+            PrototypeKind::Game2D => "game-2d-adventure-mit",
             PrototypeKind::Game3D => "game-3d-home-mit",
         }
     }
@@ -359,6 +370,9 @@ pub struct PrototypeAsyncPrep {
     pub ctx: ContextSnapshot,
     pub prompt_for_model: String,
     pub template_id: String,
+    pub template_files: BTreeMap<String, String>,
+    pub template_assets: BTreeMap<String, Vec<u8>>,
+    pub max_repair_attempts: u32,
 }
 
 pub struct PrototypeCoordinator {
@@ -440,6 +454,7 @@ impl PrototypeCoordinator {
         }
         let project_id = derive_project_id(&req.target_root);
         let base_rev = baseline_revision(&project_id, &template.files);
+        let ctx_files = combine_context_files(&template.files, &template.assets);
         let ctx = ContextSnapshot::build(
             &project_id,
             base_rev,
@@ -449,7 +464,7 @@ impl PrototypeCoordinator {
             TargetScope::EmptyBaseline {
                 project_kind: req.kind.as_str().into(),
             },
-            &template.files,
+            &ctx_files,
             Vec::new(),
             Vec::new(),
         );
@@ -464,7 +479,199 @@ impl PrototypeCoordinator {
             ctx,
             prompt_for_model,
             template_id: template.id,
+            template_files: template.files,
+            template_assets: template.assets,
+            max_repair_attempts: self.max_repair_attempts,
         })
+    }
+
+    /// Runs `AgentPort::propose` plus bounded `ace-core` compile verification & diagnostic
+    /// feedback self-repair off the UI thread so the main window never blocks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_offthread_propose_with_repair(
+        prep: &PrototypeAsyncPrep,
+        provider: &dyn AgentPort,
+        cancel: &CancelToken,
+        on_stage: &mut dyn FnMut(String, usize, String),
+    ) -> Result<ProviderReply, AgentError> {
+        let project_id = prep.ctx.project_id.clone();
+        let base_rev = prep.ctx.base_revision.clone();
+        let Ok(base_index) = SourceIndex::build(&project_id, base_rev.seq, &prep.template_files)
+        else {
+            return provider.propose(
+                &prep.req.request_id,
+                &prep.ctx,
+                &prep.prompt_for_model,
+                cancel,
+                &mut |_| {},
+            );
+        };
+        let policy = ProposalPolicy::default();
+        let ctx_files = combine_context_files(&prep.template_files, &prep.template_assets);
+        let mut diagnostics: Vec<SourceDiagnostic> = Vec::new();
+        let max_attempts = prep.max_repair_attempts;
+
+        for attempt in 0..=max_attempts {
+            if cancel.is_cancelled() {
+                return Ok(ProviderReply::Cancelled);
+            }
+            let stage_prefix = if attempt == 0 {
+                format!("Generating {} prototype", prep.req.kind.as_str())
+            } else {
+                format!("Auto-repairing ({attempt}/{max_attempts})")
+            };
+            on_stage(stage_prefix.clone(), 0, String::new());
+
+            let ctx = ContextSnapshot::build(
+                &project_id,
+                base_rev.clone(),
+                &prep.req.request_id,
+                "src/front/app.at",
+                None,
+                TargetScope::EmptyBaseline {
+                    project_kind: prep.req.kind.as_str().into(),
+                },
+                &ctx_files,
+                diagnostics.clone(),
+                Vec::new(),
+            );
+
+            let mut stream_chars = 0usize;
+            let mut preview_text = String::new();
+            let reply_res = provider.propose(
+                &prep.req.request_id,
+                &ctx,
+                &prep.prompt_for_model,
+                cancel,
+                &mut |ev| {
+                    let delta = match &ev {
+                        forge_agent::StreamEvent::ContentBlockDelta { delta, .. } => match delta {
+                            forge_agent::ContentBlockDelta::TextDelta { text } => text.as_str(),
+                            forge_agent::ContentBlockDelta::InputJsonDelta { partial_json } => {
+                                partial_json.as_str()
+                            }
+                            forge_agent::ContentBlockDelta::ThinkingDelta { thinking } => {
+                                thinking.as_str()
+                            }
+                        },
+                        _ => "",
+                    };
+                    if !delta.is_empty() {
+                        stream_chars += delta.chars().count();
+                        preview_text.push_str(delta);
+                        if preview_text.len() > 96 {
+                            let mut s = preview_text.len() - 96;
+                            while s < preview_text.len() && !preview_text.is_char_boundary(s) {
+                                s += 1;
+                            }
+                            preview_text = format!("...{}", &preview_text[s..]);
+                        }
+                        let st = if attempt == 0 {
+                            format!("Staging trial ({stream_chars} chars)")
+                        } else {
+                            format!(
+                                "Auto-repairing {attempt}/{max_attempts} ({stream_chars} chars)"
+                            )
+                        };
+                        on_stage(st, stream_chars, preview_text.clone());
+                    }
+                },
+            );
+
+            if cancel.is_cancelled() {
+                return Ok(ProviderReply::Cancelled);
+            }
+
+            let mut prop = match reply_res {
+                Ok(ProviderReply::Cancelled) => return Ok(ProviderReply::Cancelled),
+                Ok(ProviderReply::Clarify(q)) => return Ok(ProviderReply::Clarify(q)),
+                Ok(ProviderReply::Proposed(p)) => p,
+                Err(AgentError::ProviderError(msg))
+                    if attempt < max_attempts && (msg.contains("JSON") || msg.contains("json")) =>
+                {
+                    diagnostics = vec![SourceDiagnostic {
+                        rel_path: "src/front/app.at".into(),
+                        stage: "json".into(),
+                        code: "forge.invalid-json".into(),
+                        start: 0,
+                        end: 0,
+                        message: format!(
+                            "Return ONLY one valid JSON object matching the schema: {msg}"
+                        ),
+                    }];
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+
+            if prop.base_revision.seq == 0 && prop.context_hash.is_empty() {
+                prop.base_revision = base_rev.clone();
+                prop.context_hash = ctx.context_hash.clone();
+            } else {
+                // Keep replay hooks aligned with the current repair attempt context hash.
+                prop.base_revision = base_rev.clone();
+                prop.context_hash = ctx.context_hash.clone();
+            }
+
+            let changeset = match validate_proposal(
+                &prep.req.authorized_workspace_root,
+                &base_rev,
+                &prep.template_files,
+                &base_index,
+                &ctx,
+                &prop,
+                &policy,
+            ) {
+                Ok(cs) => cs,
+                Err(e) if attempt < max_attempts => {
+                    diagnostics = vec![SourceDiagnostic {
+                        rel_path: "src/front/app.at".into(),
+                        stage: "policy".into(),
+                        code: "forge.policy".into(),
+                        start: 0,
+                        end: 0,
+                        message: e.to_string(),
+                    }];
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+
+            let mut merged_files = prep.template_files.clone();
+            apply_changeset_in_memory(&mut merged_files, &changeset);
+            if merged_files == prep.template_files
+                && changeset.assets.is_empty()
+                && attempt < max_attempts
+            {
+                diagnostics = vec![SourceDiagnostic {
+                    rel_path: "src/front/app.at".into(),
+                    stage: "proposal".into(),
+                    code: "forge.no-change".into(),
+                    start: 0,
+                    end: 0,
+                    message:
+                        "Modify visible title, theme, widgets, or scene entities to match the user prompt."
+                            .into(),
+                }];
+                continue;
+            }
+
+            on_stage(
+                format!("Verifying Auto syntax (attempt {})", attempt + 1),
+                stream_chars,
+                preview_text.clone(),
+            );
+            match LanguagePort::verify_project(&merged_files) {
+                Ok(_) => return Ok(ProviderReply::Proposed(prop)),
+                Err(diags) if attempt < max_attempts => {
+                    diagnostics = diags;
+                    continue;
+                }
+                Err(_) => return Ok(ProviderReply::Proposed(prop)),
+            }
+        }
+
+        unreachable!("loop returns before exhausting")
     }
 
     /// Finish prototype validation and isolated `PreviewSession` startup on the main thread
@@ -527,6 +734,7 @@ impl PrototypeCoordinator {
 
         let base_rev = baseline_revision(&project_id, &template.files);
         let base_index = SourceIndex::build(&project_id, base_rev.seq, &template.files)?;
+        let ctx_files = combine_context_files(&template.files, &template.assets);
 
         let mut diagnostics: Vec<SourceDiagnostic> = Vec::new();
         let mut attempt = 0_u32;
@@ -548,7 +756,7 @@ impl PrototypeCoordinator {
                 TargetScope::EmptyBaseline {
                     project_kind: req.kind.as_str().into(),
                 },
-                &template.files,
+                &ctx_files,
                 diagnostics.clone(),
                 Vec::new(),
             );
@@ -591,6 +799,10 @@ impl PrototypeCoordinator {
             };
 
             if prop.base_revision.seq == 0 && prop.context_hash.is_empty() {
+                prop.base_revision = base_rev.clone();
+                prop.context_hash = ctx.context_hash.clone();
+            } else if attempt == 0 {
+                // Accept pre-validated reply whose context_hash may correspond to an earlier self-repair round.
                 prop.base_revision = base_rev.clone();
                 prop.context_hash = ctx.context_hash.clone();
             }
@@ -651,7 +863,12 @@ impl PrototypeCoordinator {
                     let obs = session.observe()?;
                     let _preview_elapsed = preview_start.elapsed();
 
-                    if obs.texts == template_obs.texts && obs.states == template_obs.states {
+                    if obs.texts == template_obs.texts
+                        && obs.states == template_obs.states
+                        && obs.scene_shapes == template_obs.scene_shapes
+                        && obs.framebuffer_hash == template_obs.framebuffer_hash
+                        && merged_assets == template.assets
+                    {
                         drop_session(session);
                         if attempt < self.max_repair_attempts {
                             attempt += 1;
@@ -764,22 +981,38 @@ impl PrototypeCoordinator {
             .clone()
             .ok_or(PrototypeError::NoGameEntrySlot(cand.request.kind))?;
 
-        let obs = cand.preview.dispatch_event("EnterGame", &[])?;
-        let entry_count = obs
-            .states
-            .get("entry_count")
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(1);
-        let capability_status = obs
-            .states
-            .get("capability_status")
-            .cloned()
-            .unwrap_or_else(|| format!("Slot {} pending 006", slot.target_kind));
+        let obs = if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
+            let _ = cand.preview.dispatch_event("RouteTouch", &[]);
+            cand.preview.observe()?
+        } else {
+            cand.preview.dispatch_event("EnterGame", &[])?
+        };
+        let entry_count = if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
+            cand.slot_events.len() as i64 + 1
+        } else {
+            obs.states
+                .get("entry_count")
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(1)
+        };
+        let capability_status =
+            if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
+                format!("2D Scene live ({} shapes)", obs.scene_shapes.len())
+            } else {
+                obs.states
+                    .get("capability_status")
+                    .cloned()
+                    .unwrap_or_else(|| format!("Slot {} pending 006", slot.target_kind))
+            };
 
         let event = GameEntryEvent {
             project_id: cand.project_id.clone(),
             kind: cand.request.kind,
-            slot_action: slot.action,
+            slot_action: if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
+                "RouteTouch".into()
+            } else {
+                slot.action
+            },
             target_kind: slot.target_kind,
             revision_seq: obs.revision_seq,
             entry_count,
@@ -1104,6 +1337,23 @@ fn observe_raw_template(
     Ok(obs)
 }
 
+fn combine_context_files(
+    files: &BTreeMap<String, String>,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, String> {
+    let mut combined = files.clone();
+    for (rel, bytes) in assets {
+        if (rel == "app_data.json" || (rel.starts_with("assets/") && rel.ends_with(".json")))
+            && !combined.contains_key(rel)
+        {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                combined.insert(rel.clone(), text.to_string());
+            }
+        }
+    }
+    combined
+}
+
 fn build_prototype_model_prompt(
     kind: PrototypeKind,
     template_id: &str,
@@ -1111,6 +1361,13 @@ fn build_prototype_model_prompt(
     user_prompt: &str,
 ) -> String {
     match kind {
+        PrototypeKind::App if template_id == "app-workbench-mit" => format!(
+            "Build a real desktop application for project `{project_id}` matching the user's request: \"{user_prompt}\".\n\
+            Requirements:\n\
+            1. Customize `src/front/app.at` (`widget App`) and `app_data.json` so tabs, controls (`input`, `button`, `select`, `checkbox`, `switch`, `slider`, `progress`, `scrollable {{ list {{ source: \"todos\" }} }}`), headings, and initial seeded tasks directly reflect \"{user_prompt}\".\n\
+            2. Keep valid AutoUI syntax: use plain double-quoted strings with `#{{todos.done}}`/`#{{todos.total}}`/`#{{todos.pct}}`/`#{{kv.filter}}` for runtime `app_data.json` interpolation, and backtick `${{.field}}` ONLY for scalar fields declared in `model {{ var ... }}`.\n\
+            3. Keep `assets/logo.png` reference and `var synced int = 1` + `button ... {{ onclick: .SyncNow }}` or equivalent interactive handlers so live preview remains interactive."
+        ),
         PrototypeKind::App if template_id == "app-notes-mit" => format!(
             "Customize the MIT starter app template `src/front/app.at` for project `{project_id}` according to the user request: \"{user_prompt}\".\n\
             Requirements:\n\
@@ -1124,6 +1381,13 @@ fn build_prototype_model_prompt(
             1. Keep `widget App` and preserve ALL existing `msg` variants, buttons, `var filter_bound bool = false` / `pending 006` placeholders, and `on` handlers from the starter template.\n\
             2. Change `var title str` and `var theme str` so they match \"{user_prompt}\".\n\
             3. Keep valid Auto syntax (`var name type = value`, `.field` reads/writes, `text `...${{.field}}``)."
+        ),
+        PrototypeKind::Game2D if template_id == "game-2d-adventure-mit" => format!(
+            "Build an interactive 2D game starter project (`{project_id}`) matching the user request: \"{user_prompt}\".\n\
+            Requirements:\n\
+            1. Customize `src/front/app.at` (`node Hero` with `view-2d` shapes, player `hero`, obstacles, and `Lantern` props on a `32.0`px grid) plus optionally `assets/maps/default.tilemap.json` and `assets/fx/default.fx2d.json` to match the theme and mechanics of \"{user_prompt}\".\n\
+            2. Keep valid `use resources: atlas, idle_south` and `use target: Lantern`, plus valid `on Life.Tick` and `on RouteTouch` handlers in Auto syntax.\n\
+            3. Place player/props inside `(32.0..=288.0, 32.0..=224.0)` with meaningful names and positions."
         ),
         PrototypeKind::Game2D => format!(
             "Customize the MIT starter 2D Game Home template `src/front/app.at` for project `{project_id}` according to the user request: \"{user_prompt}\".\n\
@@ -1323,4 +1587,386 @@ widget App {
         assets,
         content_sha256,
     }
+}
+
+fn builtin_app_workbench_template() -> TemplateSpec {
+    let mut files = BTreeMap::new();
+    files.insert(
+        "src/front/app.at".into(),
+        r#"// @theme Solarized dark
+// AutoForge Production Workbench App Template (MIT)
+widget App {
+    msg {
+        SyncNow
+    }
+    model {
+        var title str = "Untitled App"
+        var theme str = "Solarized dark"
+        var synced int = 1
+    }
+    on {
+        .SyncNow -> { .synced += 1 }
+    }
+    view {
+        col {
+            style: "gap-3 p-2"
+            row {
+                style: "gap-3"
+                image "Logo" {
+                    src: "assets/logo.png"
+                }
+                text "Untitled App · #{todos.done}/#{todos.total} Done (#{todos.pct}) · Filter: #{kv.filter}" {
+                    style: "text-lg text-primary"
+                }
+                progress "Completion" {
+                    bind: "@todos.ratio"
+                    min: 0
+                    max: 1
+                }
+            }
+            tabs {
+                options: "tasks|settings"
+                page "Tasks" {
+                    id: "tasks"
+                    card {
+                        row {
+                            style: "gap-2"
+                            input "Add item..." {
+                                bind: "new_task"
+                                placeholder: "Write a task or note..."
+                            }
+                            button "Add" {
+                                style: "bg-primary text-primary-foreground px-3 py-1 rounded-md"
+                                onclick: "@list:add:todos:new_task"
+                            }
+                            button "Sync" {
+                                onclick: .SyncNow
+                            }
+                        }
+                        select "Show" {
+                            bind: "filter"
+                            options: "All|Active|Done"
+                        }
+                        scrollable {
+                            list {
+                                source: "todos"
+                            }
+                        }
+                    }
+                }
+                page "Settings" {
+                    id: "settings"
+                    card {
+                        text "Workspace Preferences" {
+                            style: "text-lg text-primary"
+                        }
+                        checkbox "Compact Layout" {
+                            bind: "compact_mode"
+                        }
+                        switch "Notifications" {
+                            bind: "notify_enabled"
+                        }
+                        slider "Font Scale" {
+                            bind: "font_scale"
+                            min: 12
+                            max: 24
+                        }
+                        text "Compact Mode Active: dense rows enabled." {
+                            when: "compact_mode == true"
+                            style: "text-sm text-accent-foreground"
+                        }
+                    }
+                }
+            }
+            text "Tab: #{kv.active_page} | Scale: #{kv.font_scale} | Theme: #{kv.filter}" {
+                style: "text-muted"
+            }
+        }
+    }
+}
+"#
+        .into(),
+    );
+
+    let mut assets = BTreeMap::new();
+    let app_data_json =
+        serde_json::to_vec_pretty(&forge_runtime::AppDataStore::default()).unwrap_or_default();
+    assets.insert(forge_runtime::DEFAULT_APP_DATA_REL.into(), app_data_json);
+    assets.insert("assets/logo.png".into(), encode_badge_png_32x32());
+
+    let content_sha256 = TemplateSpec::compute_sha256(&files, &assets);
+    TemplateSpec {
+        id: "app-workbench-mit".into(),
+        kind: PrototypeKind::App,
+        license: "MIT".into(),
+        files,
+        assets,
+        content_sha256,
+    }
+}
+
+fn builtin_game_2d_adventure_template() -> TemplateSpec {
+    let mut files = BTreeMap::new();
+    files.insert(
+        "src/resources.at".into(),
+        r#"// Starter 2D sprite atlas & directional frames (MIT)
+let atlas = image2d.png("assets/atlas.png")
+let idle_south = frame2d.at(atlas, 0, 0, 32, 32)
+let idle_east = frame2d.at(atlas, 32, 0, 32, 32)
+let idle_north = frame2d.at(atlas, 64, 0, 32, 32)
+let idle_west = frame2d.at(atlas, 96, 0, 32, 32)
+let walk_south = frame2d.at(atlas, 0, 32, 32, 32)
+let walk_east = frame2d.at(atlas, 32, 32, 32, 32)
+let walk_north = frame2d.at(atlas, 64, 32, 32, 32)
+let walk_west = frame2d.at(atlas, 96, 32, 32, 32)
+"#
+        .into(),
+    );
+    files.insert(
+        "src/target.at".into(),
+        r#"// Reusable 2D interactive lantern/chest target node (MIT)
+node Lantern {
+    model {
+        hits int = 0
+    }
+    msg {
+        Touch
+    }
+    on {
+        .Touch -> {
+            .hits += 1
+        }
+    }
+    view-2d {
+        shape2d body {
+            kind: quad
+            size: (24.0, 24.0)
+            visible: true
+        }
+    }
+}
+"#
+        .into(),
+    );
+    files.insert(
+        "src/front/app.at".into(),
+        r#"// Untitled 2D Game — Starter Adventure Scene2D (MIT)
+use resources: atlas, idle_south
+use target: Lantern
+
+node Hero {
+    model {
+        last_node i32 = -1
+        vx f32 = 0.0
+        vy f32 = 0.0
+        speed f32 = 120.0
+        facing i32 = 0
+        frame_y i32 = 0
+        touches i32 = 0
+    }
+    msg {
+        RouteTouch
+    }
+    on RouteTouch {
+        let px f32 = row.world(1, 0)
+        let py f32 = row.world(1, 1)
+        let s Cast2D = query2d.segment(1, true, px, py, px, py + 40.0)
+        if s.node >= 0 {
+            let sent i32 = instance.dispatch(s.node, "Touch")
+            touches = touches + sent
+        }
+    }
+    on Life.Tick {
+        let ix f32 = input.x()
+        let iy f32 = input.y()
+        vx = ix
+        vy = iy
+        if ix != 0.0 {
+            if iy != 0.0 {
+                vx = ix * 0.70710677
+                vy = iy * 0.70710677
+            }
+        }
+        let dt f32 = tick.dt()
+        let dx f32 = vx * speed * dt
+        let dy f32 = vy * speed * dt
+        let px f32 = row.world(1, 0)
+        let py f32 = row.world(1, 1)
+        let q Sweep2D = query2d.sweep(1, true, dx, dy)
+        let nx f32 = px + dx * q.t
+        let ny f32 = py + dy * q.t
+        let placed i32 = row.place(1, nx, ny)
+        let s Cast2D = query2d.segment(1, true, nx, ny, nx, ny + 40.0)
+        facing = 0
+        if ix > 0.0 {
+            facing = 1
+        } else {
+            if ix < 0.0 {
+                facing = 3
+            } else {
+                if iy > 0.0 {
+                    facing = 2
+                } else {
+                    if iy < 0.0 {
+                        facing = 0
+                    }
+                }
+            }
+        }
+        frame_y = 0
+        if nx != px {
+            frame_y = 4
+        }
+        if ny != py {
+            frame_y = 4
+        }
+        let frame_ord i32 = facing + frame_y
+        let token i32 = render2d.spawn("hero", nx, ny)
+        let framed i32 = render2d.frame(token, "assets/atlas.png", frame_ord, 0)
+        vx = nx - px
+        vy = ny - py
+        last_node = s.node
+    }
+    view-2d {
+        shape2d ground {
+            kind: quad
+            position: (160.0, 128.0)
+            size: (320.0, 256.0)
+            visible: true
+            layer: render-only
+        }
+        shape2d hero {
+            kind: quad
+            position: (64.0, 96.0)
+            size: (32.0, 32.0)
+            image: atlas
+            frame: idle_south
+        }
+        shape2d wall_east {
+            kind: quad
+            position: (288.0, 128.0)
+            size: (32.0, 192.0)
+        }
+        shape2d wall_north {
+            kind: quad
+            position: (160.0, 224.0)
+            size: (192.0, 32.0)
+        }
+        Lantern lantern_a {
+            position: (128.0, 144.0)
+            size: (24.0, 24.0)
+        }
+        Lantern lantern_b {
+            position: (208.0, 144.0)
+            size: (24.0, 24.0)
+        }
+    }
+}
+"#
+        .into(),
+    );
+
+    let mut assets = BTreeMap::new();
+    assets.insert(
+        "assets/atlas.png".into(),
+        include_bytes!("../../../fixtures/plan003/topdown-2d/assets/atlas.png").to_vec(),
+    );
+    let mut tilemap = forge_runtime::ForgeTileMapDoc::default();
+    for x in 0..10 {
+        for y in 0..8 {
+            tilemap.paint_tile(0, x, y, 0, None);
+            if x == 0 || x == 9 || y == 0 || y == 7 {
+                tilemap.paint_tile(1, x, y, 4, Some(2));
+            }
+        }
+    }
+    if let Ok(tm_bytes) = serde_json::to_vec_pretty(&tilemap) {
+        assets.insert(forge_runtime::DEFAULT_TILEMAP_REL.into(), tm_bytes);
+    }
+    if let Ok(fx_bytes) = serde_json::to_vec_pretty(&forge_runtime::ForgeFxLightingDoc::default()) {
+        assets.insert(forge_runtime::DEFAULT_FX_DOC_REL.into(), fx_bytes);
+    }
+
+    let content_sha256 = TemplateSpec::compute_sha256(&files, &assets);
+    TemplateSpec {
+        id: "game-2d-adventure-mit".into(),
+        kind: PrototypeKind::Game2D,
+        license: "MIT".into(),
+        files,
+        assets,
+        content_sha256,
+    }
+}
+
+fn encode_badge_png_32x32() -> Vec<u8> {
+    let width = 32u32;
+    let height = 32u32;
+    let mut raw = Vec::with_capacity((height * (1 + width * 4)) as usize);
+    for y in 0..height {
+        raw.push(0); // filter 0
+        for x in 0..width {
+            let dx = x as i32 - 16;
+            let dy = y as i32 - 16;
+            let dist2 = dx * dx + dy * dy;
+            let px = if dist2 <= 100 {
+                [0x2a, 0xa1, 0x98, 0xff]
+            } else if dist2 <= 196 {
+                [0x26, 0x8b, 0xd2, 0xff]
+            } else {
+                [0x07, 0x36, 0x42, 0xff]
+            };
+            raw.extend_from_slice(&px);
+        }
+    }
+    encode_rgba_png(width, height, &raw)
+}
+
+fn encode_rgba_png(width: u32, height: u32, filtered_raw: &[u8]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+    fn adler32(data: &[u8]) -> u32 {
+        let mut s1 = 1u32;
+        let mut s2 = 0u32;
+        for &b in data {
+            s1 = (s1 + u32::from(b)) % 65521;
+            s2 = (s2 + s1) % 65521;
+        }
+        (s2 << 16) | s1
+    }
+    fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    let mut zlib = Vec::with_capacity(filtered_raw.len() + 11);
+    zlib.extend_from_slice(&[0x78, 0x01, 0x01]);
+    let len = filtered_raw.len() as u16;
+    zlib.extend_from_slice(&len.to_le_bytes());
+    zlib.extend_from_slice(&(!len).to_le_bytes());
+    zlib.extend_from_slice(filtered_raw);
+    zlib.extend_from_slice(&adler32(filtered_raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    push_chunk(&mut png, b"IHDR", &ihdr);
+    push_chunk(&mut png, b"IDAT", &zlib);
+    push_chunk(&mut png, b"IEND", &[]);
+    png
 }

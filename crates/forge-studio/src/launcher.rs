@@ -1,11 +1,11 @@
 //! Desktop Launcher UI, starter prototype agent fallback, and provider configuration panel.
 
-use crate::settings::LauncherSettings;
+use crate::settings::{detect_live_provider_available, resolve_remote_provider, LauncherSettings};
 use crate::theme::{ResolvedThemeTokens, ThemeFamily, ThemeMode};
 use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use forge_agent::{
     AgentError, AgentPort, CancelToken, ContextSnapshot, Proposal, ProposalFilePatch,
-    ProviderConfig, ProviderReply, RealHttpProvider, SecretString, StreamEvent,
+    ProviderReply, StreamEvent,
 };
 use forge_app::{
     CreationRequest, ForgeAppSession, PrototypeCoordinator, PrototypeError, PrototypeKind,
@@ -15,6 +15,7 @@ use forge_project::FileEditKind;
 use iced::widget::{button, column, container, row, scrollable, text, text_input, themer};
 use iced::{Alignment, Color, Length};
 use iced_wgpu::core::widget::Id;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -46,6 +47,7 @@ pub enum LauncherMsg {
     BaseUrlChanged(String),
     ModelChanged(String),
     ApiKeyEnvChanged(String),
+    TogglePreferRemote,
     SelectThemeFamily(String),
     SelectThemeMode(String),
     SaveSettings,
@@ -83,6 +85,8 @@ pub struct LauncherSurfaceUi {
     pub base_url: String,
     pub model: String,
     pub api_key_env: String,
+    pub prefer_remote_provider: bool,
+    pub remote_available: bool,
     pub theme_family: String,
     pub theme_mode: String,
     pub status_message: String,
@@ -105,6 +109,8 @@ impl LauncherSurfaceUi {
             base_url: settings.base_url.clone(),
             model: settings.model.clone(),
             api_key_env: settings.api_key_env.clone(),
+            prefer_remote_provider: settings.prefer_remote_provider,
+            remote_available: detect_live_provider_available(settings),
             theme_family: settings.theme_family.clone(),
             theme_mode: settings.theme_mode.clone(),
             status_message: String::new(),
@@ -124,9 +130,32 @@ impl LauncherSurfaceUi {
         self.base_url = settings.base_url.clone();
         self.model = settings.model.clone();
         self.api_key_env = settings.api_key_env.clone();
+        self.prefer_remote_provider = settings.prefer_remote_provider;
+        self.remote_available = detect_live_provider_available(settings);
         self.theme_family = settings.theme_family.clone();
         self.theme_mode = settings.theme_mode.clone();
         self.recent_entries = recents.to_vec();
+    }
+
+    pub fn derived_display_title(&self) -> String {
+        let explicit = self.project_name.trim();
+        if !explicit.is_empty() {
+            return explicit.to_string();
+        }
+        let raw = self.prompt_draft.trim();
+        let cleaned = strip_leading_prompt_fillers(raw);
+        let candidate = if cleaned.is_empty() { raw } else { cleaned };
+        let clipped: String = candidate.chars().take(24).collect();
+        let trimmed = clipped.trim();
+        if trimmed.is_empty() {
+            match self.selected_kind {
+                PrototypeKind::App => "Starter App".to_string(),
+                PrototypeKind::Game2D => "Starter 2D Game".to_string(),
+                PrototypeKind::Game3D => "Starter 3D Game".to_string(),
+            }
+        } else {
+            trimmed.to_string()
+        }
     }
 
     pub fn sanitized_project_slug(&self) -> String {
@@ -142,16 +171,30 @@ impl LauncherSurfaceUi {
                 }
             })
             .collect();
-        if slug.is_empty() {
-            let prompt_slug: String = self
+        if slug.trim_matches('_').is_empty() {
+            let words: Vec<String> = self
                 .prompt_draft
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .filter(|w| !w.is_empty())
                 .take(4)
                 .map(|w| w.to_ascii_lowercase())
-                .collect::<Vec<_>>()
-                .join("_");
-            slug = prompt_slug.chars().take(32).collect();
+                .collect();
+            let non_trivial = words.iter().any(|w| {
+                !matches!(w.as_str(), "app" | "2d" | "3d" | "game" | "ui") && w.len() >= 2
+            });
+            if non_trivial {
+                slug = words.join("_").chars().take(32).collect();
+            } else if !self.prompt_draft.trim().is_empty() {
+                let prefix = match self.selected_kind {
+                    PrototypeKind::App => "app",
+                    PrototypeKind::Game2D => "game2d",
+                    PrototypeKind::Game3D => "game3d",
+                };
+                let short_hex = short_prompt_hash(&self.prompt_draft);
+                slug = format!("{prefix}_{short_hex}");
+            } else {
+                slug.clear();
+            }
         }
         if slug.is_empty() {
             slug = match self.selected_kind {
@@ -162,6 +205,40 @@ impl LauncherSurfaceUi {
         }
         slug
     }
+}
+
+fn strip_leading_prompt_fillers(s: &str) -> &str {
+    const PREFIXES: &[&str] = &[
+        "请帮我做一个",
+        "帮我做一个",
+        "请做一个",
+        "做一个",
+        "生成一个",
+        "创建一个",
+        "制作一个",
+        "build a ",
+        "create a ",
+        "make a ",
+    ];
+    let trimmed = s.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for p in PREFIXES {
+        if p.is_ascii() {
+            if lower.starts_with(p) && trimmed.is_char_boundary(p.len()) {
+                return trimmed[p.len()..].trim_start();
+            }
+        } else if let Some(rest) = trimmed.strip_prefix(p) {
+            return rest.trim_start();
+        }
+    }
+    trimmed
+}
+
+fn short_prompt_hash(prompt: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(prompt.trim().as_bytes());
+    let digest = hasher.finalize();
+    format!("{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2])
 }
 
 impl SurfaceUi for LauncherSurfaceUi {
@@ -178,9 +255,18 @@ impl SurfaceUi for LauncherSurfaceUi {
             format!("Projects ({})", self.recent_entries.len())
         };
 
+        let ai_badge = if self.prefer_remote_provider && self.remote_available {
+            format!("Live AI: {}", self.model)
+        } else if self.prefer_remote_provider {
+            "Live AI: Key missing (Offline fallback)".to_string()
+        } else {
+            "AI: Offline Starter".to_string()
+        };
+
         let header = container(
             row![
                 text("AutoForge").size(18).color(tokens.foreground),
+                text(ai_badge).size(11).color(tokens.muted_foreground),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text(projects_label).size(12))
@@ -451,6 +537,35 @@ impl SurfaceUi for LauncherSurfaceUi {
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
+                    {
+                        let t_pref = tokens.clone();
+                        let active = self.prefer_remote_provider;
+                        let label = if active {
+                            if self.remote_available {
+                                "Prefer Remote AI: ON (Live Ready)"
+                            } else {
+                                "Prefer Remote AI: ON (No Key Found)"
+                            }
+                        } else {
+                            "Prefer Remote AI: OFF (Offline Starter)"
+                        };
+                        row![
+                                text("AI Provider")
+                                    .size(12)
+                                    .color(tokens.muted_foreground)
+                                    .width(96),
+                                container(
+                                    button(text(label).size(12))
+                                        .padding([6, 12])
+                                        .on_press(LauncherMsg::TogglePreferRemote)
+                                        .style(move |_, status| t_pref
+                                            .button_tab_style(active, status)),
+                                )
+                                .id(Id::from("settings-prefer-remote")),
+                            ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                    },
                     row![
                         container(
                             button(text("Save Settings").size(12))
@@ -700,6 +815,9 @@ impl SurfaceUi for LauncherSurfaceUi {
             LauncherMsg::BaseUrlChanged(v) => self.base_url = v,
             LauncherMsg::ModelChanged(v) => self.model = v,
             LauncherMsg::ApiKeyEnvChanged(v) => self.api_key_env = v,
+            LauncherMsg::TogglePreferRemote => {
+                self.prefer_remote_provider = !self.prefer_remote_provider;
+            }
             LauncherMsg::SelectThemeFamily(fam) => {
                 self.theme_family = ThemeFamily::from_name(&fam).as_str().to_string();
                 self.pending_cmd = Some(LauncherCommand::ThemeChanged);
@@ -750,19 +868,30 @@ impl SurfaceUi for LauncherSurfaceUi {
 pub struct StarterTemplateAgent {
     pub title: String,
     pub theme: String,
+    pub prompt: String,
+    pub kind: PrototypeKind,
 }
 
 impl StarterTemplateAgent {
     pub fn from_prompt(kind: PrototypeKind, project_name: &str, prompt: &str) -> Self {
         let lower = prompt.to_ascii_lowercase();
-        let theme = if lower.contains("amber") || lower.contains("sunset") || lower.contains("gold")
+        let theme = if lower.contains("amber")
+            || lower.contains("sunset")
+            || lower.contains("gold")
+            || prompt.contains("火把")
+            || prompt.contains("地牢")
         {
             "amber"
-        } else if lower.contains("forest") || lower.contains("green") || lower.contains("village") {
+        } else if lower.contains("forest")
+            || lower.contains("green")
+            || lower.contains("village")
+            || prompt.contains("森林")
+            || prompt.contains("村庄")
+        {
             "green"
-        } else if lower.contains("crimson") || lower.contains("red") {
+        } else if lower.contains("crimson") || lower.contains("red") || prompt.contains("红") {
             "red"
-        } else if lower.contains("purple") || lower.contains("violet") {
+        } else if lower.contains("purple") || lower.contains("violet") || prompt.contains("紫") {
             "purple"
         } else {
             "ocean"
@@ -781,6 +910,8 @@ impl StarterTemplateAgent {
         Self {
             title,
             theme: theme.to_string(),
+            prompt: prompt.to_string(),
+            kind,
         }
     }
 }
@@ -802,7 +933,16 @@ impl AgentPort for StarterTemplateAgent {
         let orig = ctx.authorized_files.get(rel).cloned().ok_or_else(|| {
             AgentError::ProviderError(format!("missing `{rel}` in template snapshot"))
         })?;
-        let patched = orig
+        let lower = self.prompt.to_ascii_lowercase();
+        let autoui_directive = if lower.contains("light") || self.prompt.contains("浅色") {
+            "// @theme Auto light"
+        } else if lower.contains("stella") {
+            "// @theme stella dark"
+        } else {
+            "// @theme Solarized dark"
+        };
+
+        let mut patched = orig
             .replace("Untitled App", &self.title)
             .replace("Untitled 2D Game", &self.title)
             .replace("Untitled 3D Game", &self.title)
@@ -810,6 +950,121 @@ impl AgentPort for StarterTemplateAgent {
             .replace("warm-village", &self.theme)
             .replace("sunlit-island", &self.theme)
             .replace("App prototype ready", &format!("{} ready", self.title));
+        if patched.contains("// @theme Solarized dark")
+            && autoui_directive != "// @theme Solarized dark"
+        {
+            patched = patched.replace("// @theme Solarized dark", autoui_directive);
+        }
+
+        let mut edits = vec![ProposalFilePatch {
+            rel_path: rel.to_string(),
+            kind: FileEditKind::Modify,
+            new_content: patched,
+        }];
+
+        // Customize seeded AppDataStore tasks for App workbench template.
+        if orig.contains("tabs {") && ctx.authorized_files.contains_key("app_data.json") {
+            let mut store = forge_runtime::AppDataStore::default();
+            let seeded: Vec<forge_runtime::AppListItem> = if lower.contains("pomodoro")
+                || lower.contains("focus")
+                || self.prompt.contains("番茄")
+                || self.prompt.contains("专注")
+            {
+                vec![
+                    forge_runtime::AppListItem {
+                        id: "1".into(),
+                        title: "25分钟深度专注".into(),
+                        done: false,
+                        tag: "Focus".into(),
+                    },
+                    forge_runtime::AppListItem {
+                        id: "2".into(),
+                        title: "梳理今日待办事项".into(),
+                        done: true,
+                        tag: "Plan".into(),
+                    },
+                ]
+            } else if lower.contains("expense")
+                || lower.contains("budget")
+                || self.prompt.contains("记账")
+                || self.prompt.contains("预算")
+            {
+                vec![
+                    forge_runtime::AppListItem {
+                        id: "1".into(),
+                        title: "核对本周日常开销".into(),
+                        done: false,
+                        tag: "Budget".into(),
+                    },
+                    forge_runtime::AppListItem {
+                        id: "2".into(),
+                        title: "分类餐饮与交通账目".into(),
+                        done: false,
+                        tag: "Cost".into(),
+                    },
+                ]
+            } else {
+                vec![
+                    forge_runtime::AppListItem {
+                        id: "1".into(),
+                        title: format!("{} · 初始任务", self.title),
+                        done: false,
+                        tag: "App".into(),
+                    },
+                    forge_runtime::AppListItem {
+                        id: "2".into(),
+                        title: "在 Studio 微调界面并导出".into(),
+                        done: true,
+                        tag: "Ready".into(),
+                    },
+                ]
+            };
+            store.lists.insert("todos".into(), seeded);
+            if let Ok(json_text) = serde_json::to_string_pretty(&store) {
+                edits.push(ProposalFilePatch {
+                    rel_path: forge_runtime::DEFAULT_APP_DATA_REL.into(),
+                    kind: FileEditKind::Modify,
+                    new_content: json_text,
+                });
+            }
+        }
+
+        // Customize 2D FX / Lighting mood for Scene2D adventure starter.
+        if orig.contains("view-2d")
+            && ctx
+                .authorized_files
+                .contains_key(forge_runtime::DEFAULT_FX_DOC_REL)
+        {
+            let mut fx = forge_runtime::ForgeFxLightingDoc::default();
+            if lower.contains("rain") || self.prompt.contains("雨") {
+                fx.preset = forge_runtime::Fx2dPresetKind::Rain;
+                fx.time_of_day = 0.72;
+            } else if lower.contains("snow") || self.prompt.contains("雪") {
+                fx.preset = forge_runtime::Fx2dPresetKind::Snow;
+                fx.time_of_day = 0.60;
+            } else if lower.contains("petal")
+                || lower.contains("forest")
+                || self.prompt.contains("森林")
+                || self.prompt.contains("花")
+            {
+                fx.preset = forge_runtime::Fx2dPresetKind::Petals;
+                fx.time_of_day = 0.48;
+            } else if lower.contains("dungeon")
+                || lower.contains("torch")
+                || self.prompt.contains("地牢")
+                || self.prompt.contains("火把")
+            {
+                fx.preset = forge_runtime::Fx2dPresetKind::Fireflies;
+                fx.time_of_day = 0.86;
+            }
+            if let Ok(fx_json) = serde_json::to_string_pretty(&fx) {
+                edits.push(ProposalFilePatch {
+                    rel_path: forge_runtime::DEFAULT_FX_DOC_REL.into(),
+                    kind: FileEditKind::Modify,
+                    new_content: fx_json,
+                });
+            }
+        }
 
         on_event(StreamEvent::MessageStart {
             id: job_id.to_string(),
@@ -821,11 +1076,7 @@ impl AgentPort for StarterTemplateAgent {
             base_revision: ctx.base_revision.clone(),
             context_hash: ctx.context_hash.clone(),
             scope: ctx.scope.clone(),
-            edits: vec![ProposalFilePatch {
-                rel_path: rel.to_string(),
-                kind: FileEditKind::Modify,
-                new_content: patched,
-            }],
+            edits,
             assets: Vec::new(),
             explanation: format!(
                 "Customized starter template title=`{}` theme=`{}`",
@@ -896,27 +1147,19 @@ pub fn prepare_launcher_prototype(
         prompt_draft: prompt.clone(),
         target_root,
         authorized_workspace_root: settings.workspace_root.clone(),
-        template_id: TemplateRegistry::default_id_for(ui.selected_kind).to_string(),
+        template_id: TemplateRegistry::launcher_default_id_for(ui.selected_kind).to_string(),
     };
 
-    let starter = StarterTemplateAgent::from_prompt(ui.selected_kind, &slug, &prompt);
+    let display_title = ui.derived_display_title();
+    let starter = StarterTemplateAgent::from_prompt(ui.selected_kind, &display_title, &prompt);
     let theme = starter.theme.clone();
+    let force_live = std::env::var("AUTOFORGE_LIVE_AI").ok().as_deref() == Some("1");
     let provider: Arc<dyn AgentPort> = if let Some(p) = provider_override {
         p
-    } else if settings.prefer_remote_provider {
-        if let Ok(key) = std::env::var(&settings.api_key_env) {
-            if !key.trim().is_empty() {
-                Arc::new(RealHttpProvider::new(ProviderConfig {
-                    base_url: settings.base_url.clone(),
-                    model: settings.model.clone(),
-                    api_key: SecretString::new(key),
-                    timeout_secs: 60,
-                }))
-            } else {
-                Arc::new(starter)
-            }
-        } else {
-            Arc::new(starter)
+    } else if settings.prefer_remote_provider || force_live {
+        match resolve_remote_provider(settings) {
+            Ok(p) => p,
+            Err(_) => Arc::new(starter),
         }
     } else {
         Arc::new(starter)

@@ -125,8 +125,40 @@ pub fn validate_proposal(
     }
 
     let mut file_edits = Vec::with_capacity(proposal.edits.len());
+    let mut asset_edits = Vec::with_capacity(proposal.assets.len());
     for patch in &proposal.edits {
         check_path_within_root(root, &patch.rel_path)?;
+        if patch.rel_path.starts_with(".forge/") || patch.rel_path.contains("/.forge/") {
+            return Err(AgentError::ScopeViolation(format!(
+                "proposals cannot modify internal metadata `{}`",
+                patch.rel_path
+            )));
+        }
+
+        let is_source = patch.rel_path.ends_with(".at") || patch.rel_path == "pac.at";
+        if !is_source {
+            let allow_asset_patch = match &ctx.scope {
+                TargetScope::EmptyBaseline { .. }
+                | TargetScope::ProjectWide { .. }
+                | TargetScope::GeneratorRule { .. } => true,
+                TargetScope::SingleInstance { .. } => {
+                    patch.rel_path == "app_data.json" || patch.rel_path.starts_with("assets/")
+                }
+                TargetScope::ExplicitCollection { .. } => false,
+            };
+            if !allow_asset_patch {
+                return Err(AgentError::ScopeViolation(format!(
+                    "scope does not permit modifying non-source file `{}`",
+                    patch.rel_path
+                )));
+            }
+            asset_edits.push(AssetEdit {
+                rel_path: patch.rel_path.clone(),
+                new_bytes: patch.new_content.as_bytes().to_vec(),
+                license: "MIT".to_string(),
+            });
+            continue;
+        }
 
         // Enforce scope boundaries per tier.
         match &ctx.scope {
@@ -192,7 +224,6 @@ pub fn validate_proposal(
         });
     }
 
-    let mut asset_edits = Vec::with_capacity(proposal.assets.len());
     for asset in &proposal.assets {
         check_path_within_root(root, &asset.rel_path)?;
         asset_edits.push(AssetEdit {

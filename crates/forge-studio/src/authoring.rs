@@ -192,10 +192,15 @@ pub fn build_proposal_diffs(
     patches
         .iter()
         .map(|patch| {
+            let asset_text = project
+                .asset_files
+                .get(&patch.rel_path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok());
             let old_text = project
                 .source_files
                 .get(&patch.rel_path)
                 .map(String::as_str)
+                .or(asset_text)
                 .unwrap_or("");
             let mut lines = Vec::new();
             match patch.kind {

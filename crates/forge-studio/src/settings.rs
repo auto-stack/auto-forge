@@ -4,9 +4,11 @@
 //! strictly under the Studio user home directory (or `--home <dir>`), never inside `.at`
 //! sources, project directories, `.forge/`, or product export bundles.
 
+use forge_agent::{AgentPort, ProviderConfig, RealHttpProvider, SecretString};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn default_theme_family() -> String {
     "stella".to_string()
@@ -81,4 +83,46 @@ pub fn save_settings(home: &Path, settings: &LauncherSettings) -> std::io::Resul
     let bytes = serde_json::to_vec_pretty(settings)?;
     fs::write(settings_path(home), bytes)?;
     Ok(())
+}
+
+/// Check if either configured env vars or `~/.arkcli/config.yaml` can provide a live AI key.
+pub fn detect_live_provider_available(settings: &LauncherSettings) -> bool {
+    resolve_remote_provider(settings).is_ok()
+}
+
+/// Single authoritative remote provider resolution chain across Launcher & Studio:
+/// explicit `settings.api_key_env` + `base_url`/`model` -> `RealHttpProvider::from_env_or_arkcli()`.
+pub fn resolve_remote_provider(settings: &LauncherSettings) -> Result<Arc<dyn AgentPort>, String> {
+    let env_name = settings.api_key_env.trim();
+    let env_val = if env_name.is_empty() {
+        None
+    } else {
+        std::env::var(env_name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    };
+    if let (Some(api_key), false, false) = (
+        env_val,
+        settings.base_url.trim().is_empty(),
+        settings.model.trim().is_empty(),
+    ) {
+        return Ok(Arc::new(RealHttpProvider::new(ProviderConfig {
+            base_url: settings.base_url.trim().to_string(),
+            model: settings.model.trim().to_string(),
+            api_key: SecretString::new(api_key),
+            timeout_secs: 120,
+        })));
+    }
+    RealHttpProvider::from_env_or_arkcli()
+        .map(|p| Arc::new(p) as Arc<dyn AgentPort>)
+        .map_err(|e| {
+            format!(
+                "AI provider not configured ({e}); set `{}` or configure ~/.arkcli/config.yaml",
+                if env_name.is_empty() {
+                    "AUTOFORGE_API_KEY"
+                } else {
+                    env_name
+                }
+            )
+        })
 }
