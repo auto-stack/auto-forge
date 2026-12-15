@@ -102,4 +102,13 @@
 > | **PLAN-033** · FX, 2D Lighting, InputMap & Play Debug Overlay | `PLAN-029` | **已完成并合入 `main`**（`plan033_fx_and_debug` `3/3` 全绿，`ParticleEmitter2d` + `DayNightCurve2D`/`PointLight2d` `FX & Lighting Studio`、`InputMap` 动作重绑定 + `AudioEngine` SFX 事件触发、`F3` Play Debug 叠层、冷包 `BundleFxConfig2d`/`forge-player --debug-overlay` 同源运行与 `SD-FXDBG-01` 规范沉淀，见 [033](../plans/archive/033-fx-lighting-inputmap-and-play-debug-overlay.md)） |
 > | **PLAN-034** · Production App Controls, Lists & Persistence | `PLAN-027`、`PLAN-028` | **已完成并合入 `main`**（`plan034_app_controls_persistence` `2/2` 全绿，`VerifiedWidgetElement` + `BundleWidgetNode` 扩展 `scrollable`/`tabs`/`page`/`checkbox`/`switch`/`select`/`slider`/`progress`/`image`/`if`/`for`、`AppDataStore` `app_data.json` KV/列表持久化、TaskFlow 待办清单 Studio 与 `forge-player.exe` 冷启动跨进程同源验证与 `SD-APPUI-01` 规范沉淀，见 [034](../plans/archive/034-production-app-controls-lists-and-persistence.md)） |
 >
+> **第 4.5 波（Wave 4.5 · 035–038 · 真实成品实战与 AI 生成 Windows 体验收官）**：按 `035 → 036 → 037 → 038` 顺序实施 — **已起草规划（`planned`）**，设计见 [Wave 4.5 设计](../design/wave4_5-real-products-and-ai-polish.md)。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-035** · One-Sentence AI Pipeline, Wave 4 DSL & Async Self-Repair | `PLAN-028`、`PLAN-033`、`PLAN-034` | **已起草（`0/7`）**（按画像注入 Wave 4 完整 DSL System Prompt、打通 `~/.arkcli` 与中文标题/Slug、生产级默认模板 `app-workbench-mit`/`game-2d-adventure-mit`、后台 `0..=2` 次异步编译自修，见 [035](../plans/035-one-sentence-ai-pipeline-wave4-dsl-and-async-repair.md)） |
+> | **PLAN-036** · Real 2D Gameplay Loop & TorchKeep Showcase | `PLAN-029`、`PLAN-031`、`PLAN-033`、`PLAN-035` | **已起草（`0/7`）**（`Gameplay2dState` 收集/巡逻伤害/终点通关/重开、Play 平滑相机跟随与 HUD、端到端打造 2D 小游戏 `torchkeep.exe` 通关及同源冷启动验证，见 [036](../plans/036-real-2d-game-loop-and-torchkeep-showcase.md)） |
+> | **PLAN-037** · Real Desktop App Timers, Ergonomics & FocusFlow Showcase | `PLAN-034`、`PLAN-035` | **已起草（`0/7`）**（`app_data` 实时倒计时 `@timer:*`、回车提交、搜索过滤、标签循环、独立包继承标题/主题/种子数据，端到端打造桌面 App `focusflow.exe` 并跨重启持久化验证，见 [037](../plans/037-real-desktop-app-timers-ergonomics-and-focusflow-showcase.md)） |
+> | **PLAN-038** · Windows UX Polish, CJK Hardening & Real Acceptance | `PLAN-036`、`PLAN-037` | **已起草（`0/7`）**（移除 Launcher 调试串优化 Trial 摘要、断网/缺 Key 引导、中文 CJK 与含中文/空格路径加固、快捷键与多分辨率自适应、双成品综合视觉验收，见 [038](../plans/038-windows-ux-polish-cjk-hardening-and-real-acceptance.md)） |
+>
 > **第五波（Wave 5 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；继续保持具名 `NOT_RUN`。

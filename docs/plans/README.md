@@ -38,5 +38,9 @@
 | [032](archive/032-skeleton-skinning-and-ik-editor.md) | AutoForge Skeleton, Skinning & IK · 2D/3D骨骼、蒙皮与IK编辑器 | r1 | completed 7/7 (archived) |
 | [033](archive/033-fx-lighting-inputmap-and-play-debug-overlay.md) | AutoForge FX, InputMap & Debug · 粒子光影、键位映射与Play调试叠层 | r1 | completed 7/7 (archived) |
 | [034](archive/034-production-app-controls-lists-and-persistence.md) | AutoForge Production App Controls · 实用App动态控件、列表渲染与本地持久化 | r1 | completed 7/7 (archived) |
+| [035](035-one-sentence-ai-pipeline-wave4-dsl-and-async-repair.md) | AutoForge One-Sentence AI Pipeline · 一句话 AI 生成链路、Wave 4 DSL 提示词与后台自动修错 | r1 | planned (0/7) |
+| [036](036-real-2d-game-loop-and-torchkeep-showcase.md) | AutoForge Real 2D Gameplay & TorchKeep · 2D 完整玩法闭环与 TorchKeep 小游戏实战 | r1 | planned (0/7) |
+| [037](037-real-desktop-app-timers-ergonomics-and-focusflow-showcase.md) | AutoForge Desktop App Timers & FocusFlow · 实用桌面 App 计时器/检索手感与 FocusFlow 实战 | r1 | planned (0/7) |
+| [038](038-windows-ux-polish-cjk-hardening-and-real-acceptance.md) | AutoForge Windows UX & Real Acceptance · Windows 边界体验收官、中文加固与综合验收 | r1 | planned (0/7) |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。
