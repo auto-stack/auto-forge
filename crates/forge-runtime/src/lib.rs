@@ -2,6 +2,7 @@
 //! PreviewSession, deterministic AV-driven observation/frame oracle, and
 //! viewport-aware Selection & hit-testing.
 
+pub mod character_gear;
 pub mod gltf_asset;
 pub mod language;
 pub mod live;
@@ -14,6 +15,13 @@ pub mod view3d_gpu;
 pub mod world3d;
 
 pub use ace_av::age_component::ComponentFieldValue;
+pub use character_gear::{
+    composite_paperdoll_frame, synthesize_paperdoll_atlas, CharacterAppearance, ForgeCharacterDoc,
+    ForgeItemRegistryDoc, GearItemDef, GearSlot, GearStats, ItemDef, ItemQuality, ItemRegistry,
+    PaperDollLayer, PaperDollRig, PaperDollSlot, CHAR_DOC_SCHEMA, DEFAULT_CHAR_REL,
+    DEFAULT_ITEM_REGISTRY_REL, DEFAULT_PAPERDOLL_ATLAS_REL, EYE_PALETTE, GEAR_REGISTRY_SCHEMA,
+    GEAR_TINT_PALETTE, HAIR_PALETTE, SKIN_PALETTE,
+};
 pub use language::{
     extract_project_theme_directive, LanguagePort, ProjectProfileKind, SourceDiagnostic,
     VerifiedKind, VerifiedProject, VerifiedSceneShape, VerifiedWidgetElement,

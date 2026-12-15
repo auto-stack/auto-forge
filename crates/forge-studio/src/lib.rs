@@ -8,6 +8,7 @@
 pub mod anim_studio;
 pub mod authoring;
 pub mod canvas2d;
+pub mod character_studio;
 pub mod cli;
 pub mod compositor;
 pub mod editor_highlight;

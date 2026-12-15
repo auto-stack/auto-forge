@@ -75,6 +75,13 @@ pub struct BundleSpriteAnim2d {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleCharacter2d {
+    pub char_path: String,
+    pub registry_path: String,
+    pub layers_atlas_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -119,6 +126,8 @@ pub struct StandaloneBundleManifest {
     pub tilemap_2d: Option<BundleTileMap2d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprite_anim_2d: Option<BundleSpriteAnim2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_2d: Option<BundleCharacter2d>,
 }
 
 fn sync_bundle_asset_ext(
@@ -220,6 +229,49 @@ fn copy_and_detect_sprite_anim_2d(
             anim_path,
             spritesheet_path: sheet_from_json,
         }
+    }))
+}
+
+fn copy_and_detect_character_2d(
+    source_pkg_dir: &Path,
+    stage_dir: &Path,
+) -> Result<Option<BundleCharacter2d>, OutputError> {
+    let char_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "characters",
+        "json",
+        "assets/characters/hero.char.json",
+    )?;
+    let registry_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "items",
+        "json",
+        "assets/items/registry.json",
+    )?;
+    let _sprites = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "sprites",
+        "png",
+        "assets/sprites/paperdoll_layers.png",
+    )?;
+    let Some(char_path) = char_path else {
+        return Ok(None);
+    };
+    let layers_atlas_path = if stage_dir
+        .join("assets/sprites/paperdoll_layers.png")
+        .is_file()
+    {
+        "assets/sprites/paperdoll_layers.png".to_string()
+    } else {
+        "assets/atlas.png".to_string()
+    };
+    Ok(Some(BundleCharacter2d {
+        char_path,
+        registry_path: registry_path.unwrap_or_else(|| "assets/items/registry.json".to_string()),
+        layers_atlas_path,
     }))
 }
 
@@ -333,14 +385,16 @@ pub fn build_standalone_bundle(
         } else {
             None
         };
-        let (tilemap_2d, sprite_anim_2d) = if output_manifest.shape == ProductShape::Topdown2d {
-            (
-                copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
-                copy_and_detect_sprite_anim_2d(&inner_req.source_package_dir, &stage_dir)?,
-            )
-        } else {
-            (None, None)
-        };
+        let (tilemap_2d, sprite_anim_2d, character_2d) =
+            if output_manifest.shape == ProductShape::Topdown2d {
+                (
+                    copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
+                    copy_and_detect_sprite_anim_2d(&inner_req.source_package_dir, &stage_dir)?,
+                    copy_and_detect_character_2d(&inner_req.source_package_dir, &stage_dir)?,
+                )
+            } else {
+                (None, None, None)
+            };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
             product_name: req.product_name.clone(),
@@ -353,6 +407,7 @@ pub fn build_standalone_bundle(
             ui_presentation,
             tilemap_2d,
             sprite_anim_2d,
+            character_2d,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),

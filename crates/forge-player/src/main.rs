@@ -22,9 +22,11 @@ use ace_core::source::age_package::{
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::AcmodEntryKind;
 use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule, Receipt};
+use agp::gameplay2d::inventory::{ItemDef, ItemRegistry};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::physics2d::world::{BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, PhysicsWorld2d};
-use agp::render2d::anim2d::{AnimClipDef, FacingDir, SpriteAnimGraph};
+use agp::render2d::anim2d::{AnimClipDef, AnimSample, FacingDir, PaperDollRig, SpriteAnimGraph};
+use agp::render2d::sprite_fx::SpriteEffect;
 use agp::render2d::tileset::TileSetV2;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
@@ -119,6 +121,13 @@ pub(crate) struct BundleSpriteAnim2d {
     pub spritesheet_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleCharacter2d {
+    pub char_path: String,
+    pub registry_path: String,
+    pub layers_atlas_path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -135,6 +144,8 @@ struct StandaloneBundleManifest {
     tilemap_2d: Option<BundleTileMap2d>,
     #[serde(default)]
     sprite_anim_2d: Option<BundleSpriteAnim2d>,
+    #[serde(default)]
+    character_2d: Option<BundleCharacter2d>,
 }
 
 fn default_true() -> bool {
@@ -1126,6 +1137,205 @@ impl ColdSpriteAnim {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerCharAppearanceDoc {
+    name: String,
+    #[serde(default)]
+    body_build: u8,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerCharDoc {
+    appearance: PlayerCharAppearanceDoc,
+    #[serde(default)]
+    equipped: BTreeMap<String, String>,
+    rig: PaperDollRig,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct PlayerGearStatsDoc {
+    #[serde(default)]
+    atk: i32,
+    #[serde(default)]
+    def: i32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerGearItemDoc {
+    item: ItemDef,
+    #[serde(default)]
+    stats: PlayerGearStatsDoc,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerItemRegistryDoc {
+    #[serde(default)]
+    items: Vec<PlayerGearItemDoc>,
+}
+
+pub(crate) struct ColdPaperDoll {
+    pub name: String,
+    pub rig: PaperDollRig,
+    pub atlas: image::RgbaImage,
+    pub atlas_key: String,
+    pub item_registry: ItemRegistry,
+    pub atk: i32,
+    pub def: i32,
+    pub equipped_count: usize,
+    pub facing: FacingDir,
+    pub elapsed: f32,
+    pub cur_frame: Option<(u32, u32, Vec<u8>)>,
+    pub hud_tag: Option<String>,
+}
+
+fn load_cold_paperdoll(bundle_dir: &Path) -> Option<ColdPaperDoll> {
+    let cfg = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())
+        .and_then(|bm| bm.character_2d)?;
+
+    let char_raw = fs::read_to_string(bundle_dir.join(&cfg.char_path)).ok()?;
+    let char_doc: PlayerCharDoc = serde_json::from_str(&char_raw).ok()?;
+
+    let mut item_registry = ItemRegistry::new();
+    let mut atk = 8 + (char_doc.appearance.body_build as i32 % 3) * 2;
+    let mut def = 6 + (char_doc.appearance.body_build as i32 % 3) * 3;
+    if let Ok(reg_raw) = fs::read_to_string(bundle_dir.join(&cfg.registry_path)) {
+        if let Ok(reg_doc) = serde_json::from_str::<PlayerItemRegistryDoc>(&reg_raw) {
+            let mut by_id = BTreeMap::new();
+            for entry in reg_doc.items {
+                item_registry.register(entry.item.clone());
+                by_id.insert(entry.item.id.clone(), entry.stats);
+            }
+            for eq_id in char_doc.equipped.values() {
+                if let Some(st) = by_id.get(eq_id) {
+                    atk += st.atk;
+                    def += st.def;
+                }
+            }
+        }
+    }
+
+    let atlas_bytes = fs::read(bundle_dir.join(&cfg.layers_atlas_path)).ok()?;
+    let atlas = image::load_from_memory(&atlas_bytes).ok()?.to_rgba8();
+    let atlas_key = char_doc
+        .rig
+        .layers
+        .first()
+        .map(|l| l.atlas.clone())
+        .unwrap_or_else(|| cfg.layers_atlas_path.clone());
+
+    let mut pd = ColdPaperDoll {
+        name: char_doc.appearance.name,
+        rig: char_doc.rig,
+        atlas,
+        atlas_key,
+        item_registry,
+        atk,
+        def,
+        equipped_count: char_doc.equipped.len(),
+        facing: FacingDir::South,
+        elapsed: 0.0,
+        cur_frame: None,
+        hud_tag: None,
+    };
+    pd.step(0.0, 0.0, 0.0);
+    Some(pd)
+}
+
+impl ColdPaperDoll {
+    fn step(&mut self, dx: f32, dy: f32, dt: f32) {
+        let moving = dx.abs() > 0.01 || dy.abs() > 0.01;
+        if let Some(dir) = FacingDir::from_delta(dx, -dy, false) {
+            self.facing = dir;
+        }
+        if moving && dt > 0.0 {
+            self.elapsed += dt.min(0.1);
+        }
+        let col = if moving {
+            ((self.elapsed * 6.0).floor() as usize) % 4
+        } else {
+            0
+        };
+        let (_src, flip_x) = self.facing.mirrored_source();
+        let sample = AnimSample {
+            state: if moving { "walk" } else { "idle" }.to_string(),
+            facing: self.facing,
+            frame_index: col,
+            rect: [(col as u32) * 64, 0, 64, 64],
+            flip_x,
+            finished: false,
+        };
+        let mut sizes = BTreeMap::new();
+        let dims = [self.atlas.width(), self.atlas.height()];
+        sizes.insert(self.atlas_key.clone(), dims);
+        for layer in &self.rig.layers {
+            sizes.entry(layer.atlas.clone()).or_insert(dims);
+        }
+
+        let mut out = vec![0u8; 64 * 64 * 4];
+        if let Ok(cmds) = self.rig.compose(
+            &sample,
+            [0.0, 0.0],
+            [64.0, 64.0],
+            0.0,
+            1.0,
+            SpriteEffect::None,
+            &sizes,
+        ) {
+            let aw = self.atlas.width() as f32;
+            let ah = self.atlas.height() as f32;
+            for cmd in cmds {
+                let [u0, v0, u1, v1] = cmd.uv;
+                for py in 0..64u32 {
+                    let ty = (py as f32 + 0.5) / 64.0;
+                    let sy = ((v0 + ty * (v1 - v0)) * ah).floor() as i32;
+                    if sy < 0 || sy >= self.atlas.height() as i32 {
+                        continue;
+                    }
+                    for px in 0..64u32 {
+                        let tx = (px as f32 + 0.5) / 64.0;
+                        let sx = ((u0 + tx * (u1 - u0)) * aw).floor() as i32;
+                        if sx < 0 || sx >= self.atlas.width() as i32 {
+                            continue;
+                        }
+                        let src = self.atlas.get_pixel(sx as u32, sy as u32).0;
+                        if src[3] == 0 {
+                            continue;
+                        }
+                        let idx = ((py * 64 + px) * 4) as usize;
+                        let tr = ((src[0] as f32) * cmd.color[0]).clamp(0.0, 255.0);
+                        let tg = ((src[1] as f32) * cmd.color[1]).clamp(0.0, 255.0);
+                        let tb = ((src[2] as f32) * cmd.color[2]).clamp(0.0, 255.0);
+                        let sa = ((src[3] as f32) / 255.0) * cmd.color[3].clamp(0.0, 1.0);
+                        let da = (out[idx + 3] as f32) / 255.0;
+                        let out_a = sa + da * (1.0 - sa);
+                        if out_a <= 1e-5 {
+                            continue;
+                        }
+                        let inv = da * (1.0 - sa);
+                        out[idx] =
+                            ((tr * sa + (out[idx] as f32) * inv) / out_a).clamp(0.0, 255.0) as u8;
+                        out[idx + 1] = ((tg * sa + (out[idx + 1] as f32) * inv) / out_a)
+                            .clamp(0.0, 255.0) as u8;
+                        out[idx + 2] = ((tb * sa + (out[idx + 2] as f32) * inv) / out_a)
+                            .clamp(0.0, 255.0) as u8;
+                        out[idx + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        self.cur_frame = Some((64, 64, out));
+        let registered = self.item_registry.max_stack("_") > 0;
+        if registered {
+            self.hud_tag = Some(format!(
+                "Char {} | Gear {} | ATK {} DEF {}",
+                self.name, self.equipped_count, self.atk, self.def
+            ));
+        }
+    }
+}
+
 pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
     scene_node: String,
@@ -1136,6 +1346,7 @@ pub(crate) struct TopdownBackend {
     tileset: Option<TileSetV2>,
     physics: Option<ColdPhysicsWorld>,
     sprite_anim: Option<ColdSpriteAnim>,
+    paperdoll: Option<ColdPaperDoll>,
 }
 
 impl TopdownBackend {
@@ -1251,6 +1462,7 @@ impl TopdownBackend {
         };
 
         let sprite_anim = load_cold_sprite_anim(bundle_dir);
+        let paperdoll = load_cold_paperdoll(bundle_dir);
 
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
@@ -1262,6 +1474,7 @@ impl TopdownBackend {
             tileset,
             physics,
             sprite_anim,
+            paperdoll,
         })
     }
 
@@ -1290,7 +1503,9 @@ impl TopdownBackend {
                 actor.world = phys.player_pos;
             }
         }
-        if let Some(anim) = self.sprite_anim.as_mut() {
+        if let Some(pd) = self.paperdoll.as_mut() {
+            pd.step(dx, dy, dt);
+        } else if let Some(anim) = self.sprite_anim.as_mut() {
             anim.step(dx, dy, dt);
         }
         Ok(())
@@ -1319,11 +1534,17 @@ impl TopdownBackend {
     }
 
     pub fn actor_frame_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
-        self.sprite_anim.as_ref().and_then(|a| a.cur_frame.clone())
+        self.paperdoll
+            .as_ref()
+            .and_then(|p| p.cur_frame.clone())
+            .or_else(|| self.sprite_anim.as_ref().and_then(|a| a.cur_frame.clone()))
     }
 
     pub fn anim_hud(&self) -> Option<String> {
-        self.sprite_anim.as_ref().and_then(|a| a.hud_tag.clone())
+        self.paperdoll
+            .as_ref()
+            .and_then(|p| p.hud_tag.clone())
+            .or_else(|| self.sprite_anim.as_ref().and_then(|a| a.hud_tag.clone()))
     }
 
     pub fn physics_hud(&self) -> Option<String> {

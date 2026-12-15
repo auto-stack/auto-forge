@@ -8,6 +8,7 @@ use crate::canvas2d::{
     decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical,
     screen_to_tile_cell, Canvas2dProgram, Gizmo2dDrag, GizmoAxis,
 };
+use crate::character_studio::{CharacterStudioState, PaperDollPreviewCanvas};
 use crate::editor_highlight::{at_highlight_format, AtSyntaxHighlighter};
 use crate::export_modal::ExportModalState;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
@@ -32,6 +33,10 @@ use forge_app::{
 };
 use forge_outputs::OutputBackend;
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
+use forge_runtime::character_gear::{
+    GearSlot, DEFAULT_CHAR_REL, DEFAULT_ITEM_REGISTRY_REL, DEFAULT_PAPERDOLL_ATLAS_REL,
+    GEAR_TINT_PALETTE,
+};
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::sprite_anim2d::{
     FacingDir, SpriteAnimGraph, DEFAULT_ANIM_REL, DEFAULT_GENERATED_SHEET_REL,
@@ -706,6 +711,33 @@ pub enum StudioOverlayMsg {
     AnimAiPromptChanged(String),
     AnimGenerateAiKeyframes,
     SaveAnimDoc,
+    OpenCharFoundry,
+    CloseCharFoundry,
+    OpenWardrobeStudio,
+    CloseWardrobeStudio,
+    CharRandomize,
+    CharStepSeed(i64),
+    CharCycleFace,
+    CharCycleHair,
+    CharSetSkin(u8),
+    CharSetHairColor(u8),
+    CharSetEyeColor(u8),
+    CharSetBodyBuild(u8),
+    CharAdjustHeight(f32),
+    CharCycleFacing,
+    CharStepFrame,
+    CharBatchNpcs,
+    CharSelectChar(String),
+    SaveCharStudio,
+    GearSelectSlot(GearSlot),
+    GearEquipIndex(usize),
+    GearUnequipSlot,
+    GearPromptChanged(String),
+    GearGenerate,
+    GearSetTint(usize),
+    GearAdjustStat(&'static str, i32),
+    GearCycleQuality,
+    SaveWardrobeStudio,
 }
 
 /// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
@@ -749,6 +781,7 @@ pub struct StudioOverlayUi {
     pub studios_menu_open: bool,
     pub tilemap: TileMapEditorState,
     pub anim_studio: SpriteAnimStudioState,
+    pub char_studio: CharacterStudioState,
     pub has_selection: bool,
     pub has_pending_preview: bool,
     pub is_view3d: bool,
@@ -776,6 +809,7 @@ impl Default for StudioOverlayUi {
             studios_menu_open: false,
             tilemap: TileMapEditorState::default(),
             anim_studio: SpriteAnimStudioState::default(),
+            char_studio: CharacterStudioState::default(),
             has_selection: false,
             has_pending_preview: false,
             is_view3d: false,
@@ -908,6 +942,8 @@ impl SurfaceUi for StudioOverlayUi {
                 self.studios_menu_open
                     || self.tilemap.tileset_modal_open
                     || self.anim_studio.modal_open
+                    || self.char_studio.foundry_open
+                    || self.char_studio.wardrobe_open
                     || self.tilemap.active_paint,
                 "studio-studios-toggle",
             ))
@@ -1784,10 +1820,511 @@ impl SurfaceUi for StudioOverlayUi {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .into()
+        } else if self.char_studio.foundry_open {
+            let cf_pop = tokens.clone();
+            let cf_cls = tokens.clone();
+            let cf_wd = tokens.clone();
+            let cf_turn = tokens.clone();
+            let cf_step = tokens.clone();
+            let cf_rand = tokens.clone();
+            let cf_sp = tokens.clone();
+            let cf_sn = tokens.clone();
+            let cf_sv = tokens.clone();
+            let cf_fc = tokens.clone();
+            let cf_hr = tokens.clone();
+            let cf_hd = tokens.clone();
+            let cf_hi = tokens.clone();
+            let cf_npc = tokens.clone();
+
+            let app = &self.char_studio.char_doc.appearance;
+            let header_info = format!(
+                "{} | Seed #{} | {:?}",
+                app.name, app.seed, self.char_studio.preview_facing
+            );
+
+            let skin_btn = |idx: u8| {
+                let act = app.skin_tone == idx;
+                let tc = tokens.clone();
+                container(
+                    button(text(format!("S{}", idx + 1)).size(10))
+                        .padding([4, 7])
+                        .on_press(StudioOverlayMsg::CharSetSkin(idx))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(format!("char-skin-{idx}")))
+            };
+            let hairc_btn = |idx: u8| {
+                let act = app.hair_color == idx;
+                let tc = tokens.clone();
+                container(
+                    button(text(format!("H{}", idx + 1)).size(10))
+                        .padding([4, 7])
+                        .on_press(StudioOverlayMsg::CharSetHairColor(idx))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(format!("char-hair-color-{idx}")))
+            };
+            let eye_btn = |idx: u8| {
+                let act = app.eye_color == idx;
+                let tc = tokens.clone();
+                container(
+                    button(text(format!("E{}", idx + 1)).size(10))
+                        .padding([4, 7])
+                        .on_press(StudioOverlayMsg::CharSetEyeColor(idx))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(format!("char-eye-{idx}")))
+            };
+            let build_btn = |idx: u8, label: &'static str| {
+                let act = app.body_build == idx;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(10))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::CharSetBodyBuild(idx))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(format!("char-build-{idx}")))
+            };
+
+            let mut npc_row = row![
+                container(
+                    button(text("Batch 4 NPCs").size(11))
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::CharBatchNpcs)
+                        .style(move |_, status| cf_npc.button_primary_style(status)),
+                )
+                .id(Id::from("char-batch-npcs")),
+                {
+                    let act = self.char_studio.active_char_id == "hero";
+                    let tc = tokens.clone();
+                    container(
+                        button(text("Hero").size(10))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::CharSelectChar("hero".into()))
+                            .style(move |_, status| tc.button_tab_style(act, status)),
+                    )
+                    .id(Id::from("char-select-hero"))
+                },
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+
+            for (idx, npc) in self.char_studio.npcs.iter().take(4).enumerate() {
+                let act = self.char_studio.active_char_id == npc.id;
+                let tc = tokens.clone();
+                let nid = npc.id.clone();
+                npc_row = npc_row.push(
+                    container(
+                        button(text(nid.clone()).size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::CharSelectChar(nid))
+                            .style(move |_, status| tc.button_tab_style(act, status)),
+                    )
+                    .id(Id::from(format!("char-select-npc-{idx}"))),
+                );
+            }
+
+            let left_col = column![
+                canvas::Canvas::new(PaperDollPreviewCanvas::from_state(&self.char_studio))
+                    .width(Length::Fixed(195.0))
+                    .height(Length::Fixed(195.0)),
+                row![
+                    container(
+                        button(text("Turn").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::CharCycleFacing)
+                            .style(move |_, status| cf_turn.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-turn")),
+                    container(
+                        button(text("Step").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::CharStepFrame)
+                            .style(move |_, status| cf_step.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-step-frame")),
+                    container(
+                        button(text("Randomize").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CharRandomize)
+                            .style(move |_, status| cf_rand.button_primary_style(status)),
+                    )
+                    .id(Id::from("char-randomize")),
+                ]
+                .spacing(5),
+            ]
+            .spacing(8);
+
+            let right_col = column![
+                row![
+                    container(
+                        button(text("Seed -").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CharStepSeed(-1))
+                            .style(move |_, status| cf_sp.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-seed-prev")),
+                    container(
+                        button(text("Seed +").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CharStepSeed(1))
+                            .style(move |_, status| cf_sn.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-seed-next")),
+                    container(
+                        button(text("Save & Apply").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::SaveCharStudio)
+                            .style(move |_, status| cf_sv.button_primary_style(status)),
+                    )
+                    .id(Id::from("char-save")),
+                ]
+                .spacing(6),
+                row![
+                    container(
+                        button(text(format!("Face: {}", app.face_label())).size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CharCycleFace)
+                            .style(move |_, status| cf_fc.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-face-next")),
+                    container(
+                        button(text(format!("Hair: {}", app.hair_label())).size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CharCycleHair)
+                            .style(move |_, status| cf_hr.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-hair-next")),
+                    build_btn(0, "Slim"),
+                    build_btn(1, "Std"),
+                    build_btn(2, "Stout"),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                row![
+                    text("Skin:").size(11).color(tokens.muted_foreground),
+                    skin_btn(0),
+                    skin_btn(1),
+                    skin_btn(2),
+                    skin_btn(3),
+                    skin_btn(4),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                row![
+                    text("HairC:").size(11).color(tokens.muted_foreground),
+                    hairc_btn(0),
+                    hairc_btn(1),
+                    hairc_btn(2),
+                    hairc_btn(3),
+                    hairc_btn(4),
+                    hairc_btn(5),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                row![
+                    text("Eyes:").size(11).color(tokens.muted_foreground),
+                    eye_btn(0),
+                    eye_btn(1),
+                    eye_btn(2),
+                    eye_btn(3),
+                    eye_btn(4),
+                    container(
+                        button(text("H-").size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::CharAdjustHeight(-0.05))
+                            .style(move |_, status| cf_hd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-height-dec")),
+                    container(
+                        button(text("H+").size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::CharAdjustHeight(0.05))
+                            .style(move |_, status| cf_hi.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-height-inc")),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                npc_row,
+            ]
+            .spacing(8)
+            .width(Length::Fill);
+
+            let modal_col = column![
+                row![
+                    text("Character Foundry").size(15),
+                    container(text(header_info).size(11).color(tokens.muted_foreground))
+                        .padding([0, 8]),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Wardrobe").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::OpenWardrobeStudio)
+                            .style(move |_, status| cf_wd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("char-to-wardrobe")),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseCharFoundry)
+                            .style(move |_, status| cf_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("close-char-foundry")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![left_col, right_col].spacing(14),
+                text(&self.char_studio.status)
+                    .size(11)
+                    .color(tokens.muted_foreground),
+            ]
+            .spacing(10);
+
+            container(
+                container(modal_col)
+                    .padding(16)
+                    .width(Length::Fixed(650.0))
+                    .style(move |_| cf_pop.surface_popover()),
+            )
+            .id(Id::from("char-foundry-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
+        } else if self.char_studio.wardrobe_open {
+            let wd_pop = tokens.clone();
+            let wd_cls = tokens.clone();
+            let wd_fd = tokens.clone();
+            let wd_un = tokens.clone();
+            let wd_gen = tokens.clone();
+            let wd_sv = tokens.clone();
+            let wd_q = tokens.clone();
+            let wd_ad = tokens.clone();
+            let wd_ai = tokens.clone();
+            let wd_dd = tokens.clone();
+            let wd_di = tokens.clone();
+
+            let totals = self.char_studio.total_stats();
+            let stats_line = format!(
+                "ATK {} | DEF {} | SPD {} | HP {} | CRIT {}%",
+                totals.atk, totals.def, totals.spd, totals.hp, totals.crit_pct
+            );
+
+            let slot_btn = |slot: GearSlot, id_name: &'static str| {
+                let act = self.char_studio.selected_slot == slot;
+                let tc = tokens.clone();
+                container(
+                    button(text(slot.label()).size(11))
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::GearSelectSlot(slot))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+
+            let equipped_id = self
+                .char_studio
+                .char_doc
+                .equipped
+                .get(&self.char_studio.selected_slot)
+                .cloned();
+            let slot_items = self
+                .char_studio
+                .registry
+                .items_for_slot(self.char_studio.selected_slot);
+            let mut items_col = column![].spacing(4);
+            for (idx, item) in slot_items.iter().take(6).enumerate() {
+                let is_eq = equipped_id.as_deref() == Some(item.item.id.as_str());
+                let tc = tokens.clone();
+                let label = format!(
+                    "{} (ATK+{} DEF+{} SPD+{})",
+                    item.item.name, item.stats.atk, item.stats.def, item.stats.spd
+                );
+                items_col = items_col.push(
+                    container(
+                        button(text(label).size(11))
+                            .width(Length::Fill)
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::GearEquipIndex(idx))
+                            .style(move |_, status| tc.button_tab_style(is_eq, status)),
+                    )
+                    .id(Id::from(format!("gear-item-{idx}"))),
+                );
+            }
+
+            let mut tint_row = row![text("Tint:").size(11).color(tokens.muted_foreground)]
+                .spacing(5)
+                .align_y(Alignment::Center);
+            for (idx, (tname, _rgba)) in GEAR_TINT_PALETTE.iter().enumerate() {
+                let tc = tokens.clone();
+                tint_row = tint_row.push(
+                    container(
+                        button(text(*tname).size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::GearSetTint(idx))
+                            .style(move |_, status| tc.button_secondary_style(status)),
+                    )
+                    .id(Id::from(format!("gear-tint-{idx}"))),
+                );
+            }
+
+            let eq_summary = self
+                .char_studio
+                .equipped_for_selected()
+                .map(|it| format!("{} [{:?}]", it.item.name, it.quality))
+                .unwrap_or_else(|| "Empty slot".to_string());
+
+            let left_col = column![
+                canvas::Canvas::new(PaperDollPreviewCanvas::from_state(&self.char_studio))
+                    .width(Length::Fixed(185.0))
+                    .height(Length::Fixed(185.0)),
+                text(eq_summary).size(11).color(tokens.muted_foreground),
+                row![
+                    container(
+                        button(text("ATK-").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::GearAdjustStat("atk", -2))
+                            .style(move |_, status| wd_ad.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-atk-dec")),
+                    container(
+                        button(text("ATK+").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::GearAdjustStat("atk", 2))
+                            .style(move |_, status| wd_ai.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-atk-inc")),
+                    container(
+                        button(text("DEF-").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::GearAdjustStat("def", -2))
+                            .style(move |_, status| wd_dd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-def-dec")),
+                    container(
+                        button(text("DEF+").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::GearAdjustStat("def", 2))
+                            .style(move |_, status| wd_di.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-def-inc")),
+                    container(
+                        button(text("Tier").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::GearCycleQuality)
+                            .style(move |_, status| wd_q.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-quality-next")),
+                ]
+                .spacing(4),
+            ]
+            .spacing(6);
+
+            let right_col = column![
+                items_col,
+                tint_row,
+                row![
+                    container(
+                        text_input(
+                            "Gear prompt (e.g. Frost Knight Helm)",
+                            &self.char_studio.gear_prompt,
+                        )
+                        .on_input(StudioOverlayMsg::GearPromptChanged)
+                        .padding([5, 8])
+                        .size(12)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .id(Id::from("gear-gen-prompt")),
+                    container(
+                        button(text("Generate").size(11))
+                            .padding([5, 10])
+                            .on_press(StudioOverlayMsg::GearGenerate)
+                            .style(move |_, status| wd_gen.button_primary_style(status)),
+                    )
+                    .id(Id::from("gear-generate")),
+                    container(
+                        button(text("Save & Apply").size(11))
+                            .padding([5, 10])
+                            .on_press(StudioOverlayMsg::SaveWardrobeStudio)
+                            .style(move |_, status| wd_sv.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-save")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8)
+            .width(Length::Fill);
+
+            let modal_col = column![
+                row![
+                    text("Wardrobe & Gear Studio").size(15),
+                    container(text(stats_line).size(11).color(tokens.muted_foreground))
+                        .padding([0, 8]),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Foundry").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::OpenCharFoundry)
+                            .style(move |_, status| wd_fd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("wardrobe-to-foundry")),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseWardrobeStudio)
+                            .style(move |_, status| wd_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("close-wardrobe-studio")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    slot_btn(GearSlot::Head, "gear-slot-head"),
+                    slot_btn(GearSlot::Armor, "gear-slot-armor"),
+                    slot_btn(GearSlot::Cape, "gear-slot-cape"),
+                    slot_btn(GearSlot::MainHand, "gear-slot-mainhand"),
+                    slot_btn(GearSlot::OffHand, "gear-slot-offhand"),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Unequip").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::GearUnequipSlot)
+                            .style(move |_, status| wd_un.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gear-unequip-slot")),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+                row![left_col, right_col].spacing(14),
+                text(&self.char_studio.status)
+                    .size(11)
+                    .color(tokens.muted_foreground),
+            ]
+            .spacing(8);
+
+            container(
+                container(modal_col)
+                    .padding(16)
+                    .width(Length::Fixed(700.0))
+                    .style(move |_| wd_pop.surface_popover()),
+            )
+            .id(Id::from("wardrobe-studio-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
         } else if self.studios_menu_open {
             let tm_ts = tokens.clone();
             let tm_pt = tokens.clone();
             let tm_an = tokens.clone();
+            let tm_cf = tokens.clone();
+            let tm_wd = tokens.clone();
             let tm_cl = tokens.clone();
             let tm_pop = tokens.clone();
             let menu_col = column![
@@ -1835,13 +2372,30 @@ impl SurfaceUi for StudioOverlayUi {
                     .id(Id::from("open-anim-studio")),
                 ]
                 .spacing(8),
+                row![
+                    container(
+                        button(text("Character Foundry").size(12))
+                            .padding([7, 12])
+                            .on_press(StudioOverlayMsg::OpenCharFoundry)
+                            .style(move |_, status| tm_cf.button_secondary_style(status)),
+                    )
+                    .id(Id::from("open-char-foundry")),
+                    container(
+                        button(text("Wardrobe & Gear").size(12))
+                            .padding([7, 12])
+                            .on_press(StudioOverlayMsg::OpenWardrobeStudio)
+                            .style(move |_, status| tm_wd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("open-wardrobe-studio")),
+                ]
+                .spacing(8),
             ]
             .spacing(10);
 
             container(
                 container(menu_col)
                     .padding(16)
-                    .width(Length::Fixed(420.0))
+                    .width(Length::Fixed(520.0))
                     .style(move |_| tm_pop.surface_popover()),
             )
             .id(Id::from("studio-studios-menu"))
@@ -2707,6 +3261,9 @@ impl SurfaceUi for StudioOverlayUi {
             StudioOverlayMsg::AnimAiPromptChanged(val) => {
                 self.anim_studio.ai_prompt = val;
             }
+            StudioOverlayMsg::GearPromptChanged(val) => {
+                self.char_studio.gear_prompt = val;
+            }
             other => {
                 self.pending_msg = Some(other.clone());
                 self.pending_msgs.push(other);
@@ -2747,6 +3304,7 @@ pub struct StudioRuntime {
     pub export_modal: ExportModalState,
     pub tilemap: TileMapEditorState,
     pub anim_studio: SpriteAnimStudioState,
+    pub char_studio: CharacterStudioState,
     pub play_2d_world: Option<Play2dWorld>,
     pub play_anim_graph: Option<SpriteAnimGraph>,
     pub play_actor_frame: Option<ImageHandle>,
@@ -2819,6 +3377,7 @@ impl StudioRuntime {
         let tilemap = TileMapEditorState::load_for_project(project_root);
         let anim_studio =
             SpriteAnimStudioState::load_for_project(project_root, &session.project.asset_files);
+        let char_studio = CharacterStudioState::load_for_project(project_root);
         let mut rt = Self {
             session,
             topdown,
@@ -2838,6 +3397,7 @@ impl StudioRuntime {
             export_modal: ExportModalState::default(),
             tilemap,
             anim_studio,
+            char_studio,
             play_2d_world: None,
             play_anim_graph: None,
             play_actor_frame: None,
@@ -3012,6 +3572,8 @@ impl StudioRuntime {
         self.overlay_ui.studios_menu_open = false;
         self.tilemap.tileset_modal_open = false;
         self.anim_studio.modal_open = false;
+        self.char_studio.foundry_open = false;
+        self.char_studio.wardrobe_open = false;
         self.workbench.rename_preview = None;
         self.sync_surfaces();
     }
@@ -3054,7 +3616,31 @@ impl StudioRuntime {
         }
         let moving = ix.abs() > 0.01 || iy.abs() > 0.01;
         let mut anim_tag = String::new();
-        if let Some(graph) = self.play_anim_graph.as_mut() {
+        if self.char_studio.has_persisted_character {
+            if let Some(dir) = FacingDir::from_delta(ix, -iy, false) {
+                self.char_studio.preview_facing = dir;
+            }
+            let steps = self
+                .play_2d_world
+                .as_ref()
+                .map(|w| w.steps_total)
+                .unwrap_or(0);
+            let frame_idx = if moving {
+                ((steps / 8) % 4) as usize
+            } else {
+                0
+            };
+            self.char_studio.preview_frame = frame_idx;
+            self.play_actor_frame = Some(
+                self.char_studio
+                    .composite_handle(frame_idx, self.char_studio.preview_facing),
+            );
+            let st = self.char_studio.total_stats();
+            anim_tag = format!(
+                " | Char {} ATK:{} DEF:{}",
+                self.char_studio.char_doc.appearance.name, st.atk, st.def
+            );
+        } else if let Some(graph) = self.play_anim_graph.as_mut() {
             if let Some(dir) = FacingDir::from_delta(ix, -iy, false) {
                 graph.facing = dir;
             }
@@ -3398,12 +3984,22 @@ impl StudioRuntime {
         self.product_ui.tilemap = Some(self.tilemap.tilemap.clone());
         self.product_ui.tileset = Some(self.tilemap.tileset.clone());
         self.product_ui.tilemap_paint_active = self.tilemap.active_paint;
-        self.product_ui.actor_sprite_override = self.play_actor_frame.clone();
+        self.product_ui.actor_sprite_override = if self.play_actor_frame.is_some() {
+            self.play_actor_frame.clone()
+        } else if self.char_studio.has_persisted_character {
+            Some(self.char_studio.composite_handle(
+                self.char_studio.preview_frame,
+                self.char_studio.preview_facing,
+            ))
+        } else {
+            None
+        };
         self.product_ui.play_hud_line = self.play_hud_summary.clone();
         self.overlay_ui.theme_family = self.settings.theme_family.clone();
         self.overlay_ui.theme_mode = self.settings.theme_mode.clone();
         self.overlay_ui.tilemap = self.tilemap.clone();
         self.overlay_ui.anim_studio = self.anim_studio.clone();
+        self.overlay_ui.char_studio = self.char_studio.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -3462,6 +4058,7 @@ impl StudioRuntime {
         self.export_modal.product_name = self.overlay_ui.export_modal.product_name.clone();
         self.export_modal.output_dir = self.overlay_ui.export_modal.output_dir.clone();
         self.anim_studio.ai_prompt = self.overlay_ui.anim_studio.ai_prompt.clone();
+        self.char_studio.gear_prompt = self.overlay_ui.char_studio.gear_prompt.clone();
     }
 
     /// Drain widget messages emitted by `IcedSurface` passes while enforcing a
@@ -3529,9 +4126,17 @@ impl StudioRuntime {
                     self.play_anim_graph = None;
                     self.play_actor_frame = None;
                     self.anim_studio.modal_open = false;
+                    self.char_studio.foundry_open = false;
+                    self.char_studio.wardrobe_open = false;
                     if self.session.live.profile == ProjectProfileKind::Scene2D {
                         self.ensure_play_2d_world();
                         self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
+                        if self.char_studio.has_persisted_character {
+                            self.play_actor_frame = Some(self.char_studio.composite_handle(
+                                self.char_studio.preview_frame,
+                                self.char_studio.preview_facing,
+                            ));
+                        }
                         self.play_hud_summary = Some("PLAY 60Hz | Ready (WASD/Arrows)".into());
                     }
                 } else {
@@ -3569,6 +4174,8 @@ impl StudioRuntime {
                     self.overlay_ui.studios_menu_open = false;
                     self.tilemap.tileset_modal_open = false;
                     self.anim_studio.modal_open = false;
+                    self.char_studio.foundry_open = false;
+                    self.char_studio.wardrobe_open = false;
                 }
             }
             StudioOverlayMsg::CloseSettingsModal => {
@@ -3587,6 +4194,8 @@ impl StudioRuntime {
                 self.overlay_ui.studios_menu_open = false;
                 self.tilemap.tileset_modal_open = false;
                 self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
                 self.overlay_ui.export_status = "Export AC ready via Studio".into();
             }
             StudioOverlayMsg::ExportA2r => {
@@ -3596,6 +4205,8 @@ impl StudioRuntime {
                 self.overlay_ui.studios_menu_open = false;
                 self.tilemap.tileset_modal_open = false;
                 self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
@@ -3812,6 +4423,8 @@ impl StudioRuntime {
                     self.overlay_ui.studios_menu_open = false;
                     self.tilemap.tileset_modal_open = false;
                     self.anim_studio.modal_open = false;
+                    self.char_studio.foundry_open = false;
+                    self.char_studio.wardrobe_open = false;
                 }
             }
             StudioOverlayMsg::CloseExportModal => {
@@ -3825,6 +4438,9 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::AnimAiPromptChanged(val) => {
                 self.anim_studio.ai_prompt = val;
+            }
+            StudioOverlayMsg::GearPromptChanged(val) => {
+                self.char_studio.gear_prompt = val;
             }
             StudioOverlayMsg::BrowseExportDir => {
                 if let Some(folder) = self
@@ -3850,6 +4466,8 @@ impl StudioRuntime {
                     self.export_modal.open = false;
                     self.tilemap.tileset_modal_open = false;
                     self.anim_studio.modal_open = false;
+                    self.char_studio.foundry_open = false;
+                    self.char_studio.wardrobe_open = false;
                 }
             }
             StudioOverlayMsg::CloseStudiosMenu => {
@@ -3860,6 +4478,8 @@ impl StudioRuntime {
                 self.overlay_ui.settings_open = false;
                 self.export_modal.open = false;
                 self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
                 self.tilemap.tileset_modal_open = true;
             }
             StudioOverlayMsg::CloseTileSetStudio => {
@@ -3938,6 +4558,8 @@ impl StudioRuntime {
                 self.overlay_ui.settings_open = false;
                 self.export_modal.open = false;
                 self.tilemap.tileset_modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
                 self.anim_studio.modal_open = true;
                 let root = self.session.project.roots.root.clone();
                 self.anim_studio
@@ -3993,6 +4615,113 @@ impl StudioRuntime {
                         self.anim_studio.status = format!("Anim save failed: {err}");
                     }
                 }
+            }
+            StudioOverlayMsg::OpenCharFoundry => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
+                self.char_studio.wardrobe_open = false;
+                self.char_studio.foundry_open = true;
+            }
+            StudioOverlayMsg::CloseCharFoundry => {
+                self.char_studio.foundry_open = false;
+            }
+            StudioOverlayMsg::OpenWardrobeStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = true;
+            }
+            StudioOverlayMsg::CloseWardrobeStudio => {
+                self.char_studio.wardrobe_open = false;
+            }
+            StudioOverlayMsg::CharRandomize => {
+                self.char_studio.randomize_next();
+            }
+            StudioOverlayMsg::CharStepSeed(delta) => {
+                self.char_studio.step_seed(delta);
+            }
+            StudioOverlayMsg::CharCycleFace => {
+                self.char_studio.cycle_face(1);
+            }
+            StudioOverlayMsg::CharCycleHair => {
+                self.char_studio.cycle_hair(1);
+            }
+            StudioOverlayMsg::CharSetSkin(idx) => {
+                self.char_studio.set_skin(idx);
+            }
+            StudioOverlayMsg::CharSetHairColor(idx) => {
+                self.char_studio.set_hair_color(idx);
+            }
+            StudioOverlayMsg::CharSetEyeColor(idx) => {
+                self.char_studio.set_eye_color(idx);
+            }
+            StudioOverlayMsg::CharSetBodyBuild(idx) => {
+                self.char_studio.set_body_build(idx);
+            }
+            StudioOverlayMsg::CharAdjustHeight(delta) => {
+                self.char_studio.adjust_height(delta);
+            }
+            StudioOverlayMsg::CharCycleFacing => {
+                self.char_studio.cycle_facing();
+            }
+            StudioOverlayMsg::CharStepFrame => {
+                self.char_studio.step_preview_frame();
+            }
+            StudioOverlayMsg::CharBatchNpcs => {
+                let root = self.session.project.roots.root.clone();
+                if let Err(err) = self.char_studio.generate_batch_npcs(&root, 4) {
+                    self.char_studio.status = format!("Batch NPC failed: {err}");
+                } else {
+                    self.sync_char_project_assets();
+                }
+            }
+            StudioOverlayMsg::CharSelectChar(id) => {
+                let root = self.session.project.roots.root.clone();
+                self.char_studio.select_character(&root, &id);
+            }
+            StudioOverlayMsg::SaveCharStudio | StudioOverlayMsg::SaveWardrobeStudio => {
+                let root = self.session.project.roots.root.clone();
+                if let Err(err) = self.char_studio.save_all(&root) {
+                    self.char_studio.status = format!("Character save failed: {err}");
+                } else {
+                    self.sync_char_project_assets();
+                }
+            }
+            StudioOverlayMsg::GearSelectSlot(slot) => {
+                self.char_studio.select_slot(slot);
+            }
+            StudioOverlayMsg::GearEquipIndex(idx) => {
+                let item_id = self
+                    .char_studio
+                    .registry
+                    .items_for_slot(self.char_studio.selected_slot)
+                    .get(idx)
+                    .map(|i| i.item.id.clone());
+                if let Some(id) = item_id {
+                    self.char_studio.equip_item(&id);
+                }
+            }
+            StudioOverlayMsg::GearUnequipSlot => {
+                let slot = self.char_studio.selected_slot;
+                self.char_studio.unequip_slot(slot);
+            }
+            StudioOverlayMsg::GearGenerate => {
+                self.char_studio.generate_gear_for_slot();
+            }
+            StudioOverlayMsg::GearSetTint(idx) => {
+                self.char_studio.set_equipped_tint(idx);
+            }
+            StudioOverlayMsg::GearAdjustStat(stat, delta) => {
+                self.char_studio.adjust_equipped_stat(stat, delta);
+            }
+            StudioOverlayMsg::GearCycleQuality => {
+                self.char_studio.cycle_equipped_quality();
             }
         }
         self.sync_surfaces();
@@ -4579,6 +5308,28 @@ impl StudioRuntime {
         }
     }
 
+    fn sync_char_project_assets(&mut self) {
+        let root = self.session.project.roots.root.clone();
+        for rel in [
+            DEFAULT_CHAR_REL,
+            DEFAULT_ITEM_REGISTRY_REL,
+            DEFAULT_PAPERDOLL_ATLAS_REL,
+        ] {
+            if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                self.session
+                    .project
+                    .asset_files
+                    .insert(rel.to_string(), bytes);
+            }
+        }
+        for npc in &self.char_studio.npcs {
+            let rel = format!("assets/characters/{}.char.json", npc.id);
+            if let Ok(bytes) = std::fs::read(root.join(&rel)) {
+                self.session.project.asset_files.insert(rel, bytes);
+            }
+        }
+    }
+
     fn start_export_bundle_async(&mut self) {
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             let root = self.session.project.roots.root.clone();
@@ -4588,6 +5339,10 @@ impl StudioRuntime {
             self.sync_tilemap_project_assets();
             let _ = self.anim_studio.save(&root);
             self.sync_anim_project_assets();
+            if self.char_studio.has_persisted_character || root.join(DEFAULT_CHAR_REL).is_file() {
+                let _ = self.char_studio.save_all(&root);
+                self.sync_char_project_assets();
+            }
         }
         self.export_modal.last_error = None;
         match self.export_modal.prepare_bundle_request(&self.session) {
@@ -5305,6 +6060,10 @@ impl StudioRuntime {
                     self.anim_studio.ai_prompt = text.clone();
                     self.overlay_ui.anim_studio.ai_prompt = text.clone();
                     receiver = "studio_overlay".to_string();
+                } else if id == "gear-gen-prompt" {
+                    self.char_studio.gear_prompt = text.clone();
+                    self.overlay_ui.char_studio.gear_prompt = text.clone();
+                    receiver = "studio_overlay".to_string();
                 } else if let Some(idx) = id
                     .strip_prefix("inspector-input-")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -5638,6 +6397,74 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "anim-frames-8" => Some(StudioOverlayMsg::AnimSetAiFrames(8)),
         "anim-ai-generate" => Some(StudioOverlayMsg::AnimGenerateAiKeyframes),
         "anim-save-btn" => Some(StudioOverlayMsg::SaveAnimDoc),
+        "open-char-foundry" | "wardrobe-to-foundry" => Some(StudioOverlayMsg::OpenCharFoundry),
+        "close-char-foundry" => Some(StudioOverlayMsg::CloseCharFoundry),
+        "open-wardrobe-studio" | "char-to-wardrobe" => Some(StudioOverlayMsg::OpenWardrobeStudio),
+        "close-wardrobe-studio" => Some(StudioOverlayMsg::CloseWardrobeStudio),
+        "char-turn" => Some(StudioOverlayMsg::CharCycleFacing),
+        "char-step-frame" => Some(StudioOverlayMsg::CharStepFrame),
+        "char-randomize" => Some(StudioOverlayMsg::CharRandomize),
+        "char-seed-prev" => Some(StudioOverlayMsg::CharStepSeed(-1)),
+        "char-seed-next" => Some(StudioOverlayMsg::CharStepSeed(1)),
+        "char-face-next" => Some(StudioOverlayMsg::CharCycleFace),
+        "char-hair-next" => Some(StudioOverlayMsg::CharCycleHair),
+        "char-height-dec" => Some(StudioOverlayMsg::CharAdjustHeight(-0.05)),
+        "char-height-inc" => Some(StudioOverlayMsg::CharAdjustHeight(0.05)),
+        "char-batch-npcs" => Some(StudioOverlayMsg::CharBatchNpcs),
+        "char-select-hero" => Some(StudioOverlayMsg::CharSelectChar("hero".into())),
+        "char-save" => Some(StudioOverlayMsg::SaveCharStudio),
+        "gear-slot-head" => Some(StudioOverlayMsg::GearSelectSlot(GearSlot::Head)),
+        "gear-slot-armor" => Some(StudioOverlayMsg::GearSelectSlot(GearSlot::Armor)),
+        "gear-slot-cape" => Some(StudioOverlayMsg::GearSelectSlot(GearSlot::Cape)),
+        "gear-slot-mainhand" => Some(StudioOverlayMsg::GearSelectSlot(GearSlot::MainHand)),
+        "gear-slot-offhand" => Some(StudioOverlayMsg::GearSelectSlot(GearSlot::OffHand)),
+        "gear-unequip-slot" => Some(StudioOverlayMsg::GearUnequipSlot),
+        "gear-generate" => Some(StudioOverlayMsg::GearGenerate),
+        "gear-save" => Some(StudioOverlayMsg::SaveWardrobeStudio),
+        "gear-atk-dec" => Some(StudioOverlayMsg::GearAdjustStat("atk", -2)),
+        "gear-atk-inc" => Some(StudioOverlayMsg::GearAdjustStat("atk", 2)),
+        "gear-def-dec" => Some(StudioOverlayMsg::GearAdjustStat("def", -2)),
+        "gear-def-inc" => Some(StudioOverlayMsg::GearAdjustStat("def", 2)),
+        "gear-spd-dec" => Some(StudioOverlayMsg::GearAdjustStat("spd", -1)),
+        "gear-spd-inc" => Some(StudioOverlayMsg::GearAdjustStat("spd", 1)),
+        "gear-hp-dec" => Some(StudioOverlayMsg::GearAdjustStat("hp", -10)),
+        "gear-hp-inc" => Some(StudioOverlayMsg::GearAdjustStat("hp", 10)),
+        "gear-quality-next" => Some(StudioOverlayMsg::GearCycleQuality),
+        other if other.starts_with("char-skin-") => other
+            .trim_start_matches("char-skin-")
+            .parse::<u8>()
+            .ok()
+            .map(StudioOverlayMsg::CharSetSkin),
+        other if other.starts_with("char-hair-color-") => other
+            .trim_start_matches("char-hair-color-")
+            .parse::<u8>()
+            .ok()
+            .map(StudioOverlayMsg::CharSetHairColor),
+        other if other.starts_with("char-eye-") => other
+            .trim_start_matches("char-eye-")
+            .parse::<u8>()
+            .ok()
+            .map(StudioOverlayMsg::CharSetEyeColor),
+        other if other.starts_with("char-build-") => other
+            .trim_start_matches("char-build-")
+            .parse::<u8>()
+            .ok()
+            .map(StudioOverlayMsg::CharSetBodyBuild),
+        other if other.starts_with("char-select-npc-") => other
+            .trim_start_matches("char-select-npc-")
+            .parse::<usize>()
+            .ok()
+            .map(|i| StudioOverlayMsg::CharSelectChar(format!("npc_{:02}", i + 1))),
+        other if other.starts_with("gear-item-") => other
+            .trim_start_matches("gear-item-")
+            .parse::<usize>()
+            .ok()
+            .map(StudioOverlayMsg::GearEquipIndex),
+        other if other.starts_with("gear-tint-") => other
+            .trim_start_matches("gear-tint-")
+            .parse::<usize>()
+            .ok()
+            .map(StudioOverlayMsg::GearSetTint),
         "inspector-toggle" => Some(StudioOverlayMsg::ToggleInspector),
         "studio-settings-toggle" => Some(StudioOverlayMsg::ToggleSettingsModal),
         "studio-settings-close" => Some(StudioOverlayMsg::CloseSettingsModal),
