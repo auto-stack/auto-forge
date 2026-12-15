@@ -116,6 +116,8 @@ pub enum StudioScriptAction {
     PaintRigWeight { x: f32, y: f32 },
     /// Toggle `F3` Play Debug Overlay in active 2D Play session.
     TogglePlayDebug,
+    /// Dispatch a structured App UI action (`@page:...`, `@list:add:...`, `@kv:set:...`, etc.).
+    AppAction { command: String },
     /// Resize the compositor surface and all attached 2D/3D viewports cleanly.
     ResizeViewport { width: u32, height: u32 },
     /// Capture the composited GPU frame to a PNG file immediately after rendering.

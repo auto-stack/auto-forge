@@ -2,6 +2,7 @@
 //! PreviewSession, deterministic AV-driven observation/frame oracle, and
 //! viewport-aware Selection & hit-testing.
 
+pub mod app_data;
 pub mod character_gear;
 pub mod fx_input_audio;
 pub mod gltf_asset;
@@ -17,6 +18,7 @@ pub mod view3d_gpu;
 pub mod world3d;
 
 pub use ace_av::age_component::ComponentFieldValue;
+pub use app_data::{AppDataStore, AppListItem, APP_DATA_SCHEMA, DEFAULT_APP_DATA_REL};
 pub use character_gear::{
     composite_paperdoll_frame, synthesize_paperdoll_atlas, CharacterAppearance, ForgeCharacterDoc,
     ForgeItemRegistryDoc, GearItemDef, GearSlot, GearStats, ItemDef, ItemQuality, ItemRegistry,

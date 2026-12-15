@@ -4,8 +4,9 @@
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
     check_non_blank_png, is_player_cell_solid, parse_player_cell_key, BundleUiPresentation,
-    BundleWidgetNode, ColdDebugDrawState, ColdFxDrawState, ColdRuntime, OutputBackend, PlayerError,
-    PlayerSmokeReport, PlayerTileMapDoc, ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    BundleWidgetNode, ColdAppDataStore, ColdDebugDrawState, ColdFxDrawState, ColdRuntime,
+    OutputBackend, PlayerError, PlayerSmokeReport, PlayerTileMapDoc, ProductShape,
+    SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -17,7 +18,10 @@ use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::HostRow;
 use glam::Vec3;
 use iced::widget::image::Handle as ImageHandle;
-use iced::widget::{button, canvas, column, container, row, text, text_input, themer, Canvas};
+use iced::widget::{
+    button, canvas, checkbox, column, container, image as iced_image, progress_bar, row,
+    scrollable, slider, text, text_input, themer, toggler, Canvas, Space,
+};
 use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Size};
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::Event;
@@ -84,6 +88,10 @@ fn walk_bundle_media(
 pub enum PlayerUiMsg {
     TriggerHandler(String),
     InputChanged(String, String),
+    AppAction(String),
+    ToggleBool(String, bool),
+    SliderChanged(String, f32),
+    SelectChanged(String, String),
 }
 
 pub struct PlayerIcedUi {
@@ -106,6 +114,8 @@ pub struct PlayerIcedUi {
     pub physics_hud: Option<String>,
     pub(crate) fx_draw: Option<ColdFxDrawState>,
     pub(crate) debug_draw: Option<ColdDebugDrawState>,
+    pub(crate) app_data: ColdAppDataStore,
+    pub(crate) app_data_path: PathBuf,
 }
 
 fn wrap_player_box<'a, M: 'a>(
@@ -135,14 +145,63 @@ fn wrap_player_box<'a, M: 'a>(
     c.into()
 }
 
+fn resolve_player_sprite<'a>(
+    src: Option<&str>,
+    sprites: &'a BTreeMap<String, ImageHandle>,
+) -> Option<&'a ImageHandle> {
+    let raw = src?.trim();
+    if let Some(h) = sprites.get(raw) {
+        return Some(h);
+    }
+    let norm = raw.trim_start_matches("./").replace('\\', "/");
+    if let Some(h) = sprites.get(&norm) {
+        return Some(h);
+    }
+    sprites
+        .iter()
+        .find(|(k, _)| k.ends_with(&norm) || norm.ends_with(k.as_str()))
+        .map(|(_, h)| h)
+}
+
 fn render_player_bundle_node<'a>(
     node: &'a BundleWidgetNode,
     texts: &'a [String],
     input_fields: &'a BTreeMap<String, String>,
+    app_data: &'a ColdAppDataStore,
+    sprites: &'a BTreeMap<String, ImageHandle>,
     tokens: &PlayerThemeTokens,
 ) -> Element<'a, PlayerUiMsg, iced::Theme, iced_wgpu::Renderer> {
+    if let Some(cond) = node.cond.as_deref() {
+        if !app_data.eval_condition(cond) {
+            return Space::new().height(0).into();
+        }
+    }
     let box_style = PlayerBoxStyle::from_class_str(node.style.as_deref(), tokens);
     match node.tag.as_str() {
+        "if" => {
+            let branch = if node
+                .cond
+                .as_deref()
+                .map(|c| app_data.eval_condition(c))
+                .unwrap_or(true)
+            {
+                &node.children
+            } else {
+                &node.else_children
+            };
+            let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
+            for child in branch {
+                c = c.push(render_player_bundle_node(
+                    child,
+                    texts,
+                    input_fields,
+                    app_data,
+                    sprites,
+                    tokens,
+                ));
+            }
+            wrap_player_box(c.into(), &box_style)
+        }
         "col" => {
             let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
             if let Some(align) = box_style.align_opt() {
@@ -153,6 +212,8 @@ fn render_player_bundle_node<'a>(
                     child,
                     texts,
                     input_fields,
+                    app_data,
+                    sprites,
                     tokens,
                 ));
             }
@@ -167,18 +228,355 @@ fn render_player_bundle_node<'a>(
                     child,
                     texts,
                     input_fields,
+                    app_data,
+                    sprites,
                     tokens,
                 ));
             }
             wrap_player_box(r.into(), &box_style)
         }
+        "card" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            for child in &node.children {
+                c = c.push(render_player_bundle_node(
+                    child,
+                    texts,
+                    input_fields,
+                    app_data,
+                    sprites,
+                    tokens,
+                ));
+            }
+            let tc = tokens.clone();
+            container(c)
+                .padding(box_style.padding.unwrap_or(12.0.into()))
+                .width(Length::Fill)
+                .style(move |_| tc.surface_card())
+                .into()
+        }
+        "scrollable" | "scroll" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
+            for child in &node.children {
+                c = c.push(render_player_bundle_node(
+                    child,
+                    texts,
+                    input_fields,
+                    app_data,
+                    sprites,
+                    tokens,
+                ));
+            }
+            let sc = scrollable(c)
+                .height(Length::Fixed(210.0))
+                .width(Length::Fill);
+            wrap_player_box(sc.into(), &box_style)
+        }
+        "tabs" => {
+            let pages: Vec<&BundleWidgetNode> =
+                node.children.iter().filter(|ch| ch.tag == "page").collect();
+            let first_id = pages
+                .first()
+                .and_then(|p| p.page_id.as_deref().or(p.label.as_deref()))
+                .unwrap_or("tasks");
+            let active_page = app_data.get_str("active_page").unwrap_or(first_id);
+            let mut tab_bar = row![].spacing(6).align_y(Alignment::Center);
+            if !pages.is_empty() {
+                for pg in &pages {
+                    let pid = pg
+                        .page_id
+                        .as_deref()
+                        .or(pg.label.as_deref())
+                        .unwrap_or("page");
+                    let title = pg.label.as_deref().unwrap_or(pid);
+                    let active = pid.eq_ignore_ascii_case(active_page);
+                    let tb = tokens.clone();
+                    let action = format!("@page:{pid}");
+                    tab_bar = tab_bar.push(
+                        container(
+                            button(text(title).size(12))
+                                .padding([5, 12])
+                                .on_press(PlayerUiMsg::AppAction(action))
+                                .style(move |_, status| {
+                                    if active {
+                                        tb.button_primary_style(status)
+                                    } else {
+                                        button::Style {
+                                            background: Some(Background::Color(tb.card)),
+                                            text_color: tb.foreground,
+                                            border: Border {
+                                                color: tb.border,
+                                                width: 1.0,
+                                                radius: 6.0.into(),
+                                            },
+                                            ..Default::default()
+                                        }
+                                    }
+                                }),
+                        )
+                        .id(Id::from(format!("player-tab-{pid}"))),
+                    );
+                }
+            }
+            let mut out = column![tab_bar].spacing(10);
+            for child in &node.children {
+                if child.tag == "page" {
+                    let pid = child
+                        .page_id
+                        .as_deref()
+                        .or(child.label.as_deref())
+                        .unwrap_or("page");
+                    if pid.eq_ignore_ascii_case(active_page) {
+                        out = out.push(render_player_bundle_node(
+                            child,
+                            texts,
+                            input_fields,
+                            app_data,
+                            sprites,
+                            tokens,
+                        ));
+                    }
+                } else {
+                    out = out.push(render_player_bundle_node(
+                        child,
+                        texts,
+                        input_fields,
+                        app_data,
+                        sprites,
+                        tokens,
+                    ));
+                }
+            }
+            wrap_player_box(out.into(), &box_style)
+        }
+        "page" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            for child in &node.children {
+                c = c.push(render_player_bundle_node(
+                    child,
+                    texts,
+                    input_fields,
+                    app_data,
+                    sprites,
+                    tokens,
+                ));
+            }
+            wrap_player_box(c.into(), &box_style)
+        }
+        "list" | "for" | "for_each" => {
+            let list_name = node
+                .for_source
+                .as_deref()
+                .or(node.bind_field.as_deref())
+                .unwrap_or("todos")
+                .trim_start_matches('.')
+                .to_string();
+            let items = app_data.filtered_list_items(&list_name);
+            let mut c = column![].spacing(6);
+            if items.is_empty() {
+                c = c.push(
+                    text("No items yet.")
+                        .size(13)
+                        .color(tokens.muted_foreground),
+                );
+            } else {
+                for item in items {
+                    let item_id = item.id.clone();
+                    let list_toggle = list_name.clone();
+                    let list_del = list_name.clone();
+                    let toggle_act = format!("@list:toggle:{list_toggle}:{item_id}");
+                    let del_act = format!("@list:delete:{list_del}:{item_id}");
+                    let tb_row = tokens.clone();
+                    let tb_del = tokens.clone();
+                    let tag_lbl = item.tag.clone();
+                    let tag_col = if item.done {
+                        tokens.muted_foreground
+                    } else {
+                        tokens.foreground
+                    };
+                    let item_row = container(
+                        row![
+                            checkbox(item.done)
+                                .label(item.title.clone())
+                                .size(16)
+                                .text_size(13)
+                                .on_toggle(move |_| PlayerUiMsg::AppAction(toggle_act.clone())),
+                            Space::new().width(Length::Fill),
+                            text(format!("[{tag_lbl}]")).size(11).color(tag_col),
+                            container(
+                                button(text("Del").size(11))
+                                    .padding([2, 8])
+                                    .on_press(PlayerUiMsg::AppAction(del_act))
+                                    .style(move |_, _status| button::Style {
+                                        background: Some(Background::Color(tb_del.card)),
+                                        text_color: tb_del.foreground,
+                                        border: Border {
+                                            color: tb_del.border,
+                                            width: 1.0,
+                                            radius: 5.0.into(),
+                                        },
+                                        ..Default::default()
+                                    }),
+                            )
+                            .id(Id::from(format!("player-list-del-{item_id}"))),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(move |_| tb_row.surface_card());
+                    c = c.push(item_row);
+                }
+            }
+            wrap_player_box(c.into(), &box_style)
+        }
+        "checkbox" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "checked".to_string());
+            let checked = app_data.get_bool(&field, false);
+            let label = node.label.clone().unwrap_or_else(|| field.clone());
+            checkbox(checked)
+                .label(label)
+                .size(16)
+                .text_size(13)
+                .on_toggle(move |v| PlayerUiMsg::ToggleBool(field.clone(), v))
+                .into()
+        }
+        "switch" | "toggle" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "enabled".to_string());
+            let checked = app_data.get_bool(&field, false);
+            let label = node.label.clone().unwrap_or_else(|| field.clone());
+            toggler(checked)
+                .label(label)
+                .size(18)
+                .text_size(13)
+                .on_toggle(move |v| PlayerUiMsg::ToggleBool(field.clone(), v))
+                .into()
+        }
+        "select" | "picker" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "filter".to_string());
+            let current = app_data
+                .get_str(&field)
+                .map(str::to_string)
+                .unwrap_or_else(|| node.options.first().cloned().unwrap_or_default());
+            let mut r = row![].spacing(6).align_y(Alignment::Center);
+            if let Some(lbl) = &node.label {
+                r = r.push(
+                    text(format!("{lbl}:"))
+                        .size(12)
+                        .color(tokens.muted_foreground),
+                );
+            }
+            for opt in &node.options {
+                let active = current.eq_ignore_ascii_case(opt);
+                let tb = tokens.clone();
+                let fk = field.clone();
+                let ov = opt.clone();
+                r = r.push(
+                    button(text(opt.clone()).size(11))
+                        .padding([4, 10])
+                        .on_press(PlayerUiMsg::SelectChanged(fk, ov))
+                        .style(move |_, status| {
+                            if active {
+                                tb.button_primary_style(status)
+                            } else {
+                                button::Style {
+                                    background: Some(Background::Color(tb.card)),
+                                    text_color: tb.foreground,
+                                    border: Border {
+                                        color: tb.border,
+                                        width: 1.0,
+                                        radius: 5.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            }
+                        }),
+                );
+            }
+            wrap_player_box(r.into(), &box_style)
+        }
+        "slider" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "slider".to_string());
+            let min_v = node.min_val.unwrap_or(0.0);
+            let max_v = node.max_val.unwrap_or(100.0).max(min_v + 0.1);
+            let val = app_data
+                .get_f32(&field, (min_v + max_v) * 0.5)
+                .clamp(min_v, max_v);
+            let label = node.label.clone().unwrap_or_else(|| field.clone());
+            let fk = field.clone();
+            let r = row![
+                text(format!("{label}: {val:.0}"))
+                    .size(13)
+                    .width(Length::Fixed(130.0)),
+                container(slider(min_v..=max_v, val, move |v| {
+                    PlayerUiMsg::SliderChanged(fk.clone(), v)
+                }))
+                .width(Length::Fixed(180.0)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            wrap_player_box(r.into(), &box_style)
+        }
+        "progress" | "progress_bar" => {
+            let field = node.bind_field.as_deref().unwrap_or("@todos.ratio");
+            let val = if let Some(list_expr) = field.strip_prefix('@') {
+                let list_name = list_expr.split('.').next().unwrap_or("todos");
+                app_data.completion_ratio(list_name)
+            } else {
+                let min_v = node.min_val.unwrap_or(0.0);
+                let max_v = node.max_val.unwrap_or(1.0).max(min_v + 0.001);
+                ((app_data.get_f32(field, 0.5) - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
+            };
+            let pct = (val * 100.0).round() as u32;
+            let label = node.label.as_deref().unwrap_or("Progress");
+            let r = row![
+                text(format!("{label}: {pct}%")).size(12),
+                container(progress_bar(0.0..=1.0, val).girth(10.0)).width(Length::Fixed(150.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            wrap_player_box(r.into(), &box_style)
+        }
+        "image" => {
+            if let Some(handle) = resolve_player_sprite(node.src.as_deref(), sprites) {
+                wrap_player_box(
+                    iced_image(handle.clone())
+                        .width(Length::Fixed(32.0))
+                        .height(Length::Fixed(32.0))
+                        .into(),
+                    &box_style,
+                )
+            } else {
+                let fallback = node.label.clone().unwrap_or_else(|| "[img]".to_string());
+                wrap_player_box(text(fallback).size(12).into(), &box_style)
+            }
+        }
         "text" => {
-            let display = node
-                .text_index
-                .and_then(|idx| texts.get(idx))
+            let raw = node
+                .label
+                .as_ref()
+                .filter(|s| s.contains("#{") || s.contains("${"))
                 .cloned()
+                .or_else(|| node.text_index.and_then(|idx| texts.get(idx)).cloned())
                 .or_else(|| node.label.clone())
                 .unwrap_or_default();
+            let display = app_data.interpolate_template(&raw);
             let mut txt = text(display).size(box_style.text_size.unwrap_or(16.0));
             if let Some(c) = box_style.text_color {
                 txt = txt.color(c);
@@ -221,8 +619,13 @@ fn render_player_bundle_node<'a>(
             let label = node.label.clone().unwrap_or_else(|| msg.clone());
             let bs = box_style.clone();
             let t_btn = tokens.clone();
+            let on_press_msg = if msg.starts_with('@') {
+                PlayerUiMsg::AppAction(msg.clone())
+            } else {
+                PlayerUiMsg::TriggerHandler(msg.clone())
+            };
             let btn = button(text(label).size(bs.text_size.unwrap_or(14.0)))
-                .on_press(PlayerUiMsg::TriggerHandler(msg.clone()))
+                .on_press(on_press_msg)
                 .style(move |_, status| {
                     if bs.bg.is_some() || bs.text_color.is_some() || bs.radius.is_some() {
                         let base_bg = bs.bg.unwrap_or(t_btn.primary);
@@ -274,6 +677,8 @@ fn render_player_bundle_node<'a>(
                         child,
                         texts,
                         input_fields,
+                        app_data,
+                        sprites,
                         tokens,
                     ));
                 }
@@ -416,12 +821,15 @@ impl SurfaceUi for PlayerIcedUi {
                     node,
                     &self.texts,
                     &self.input_fields,
+                    &self.app_data,
+                    &self.sprite_handles,
                     &tokens,
                 ));
             }
             if !self.texts.is_empty() {
+                let state_line = self.app_data.interpolate_template(&self.texts.join(" | "));
                 styled_col = styled_col.push(
-                    text(format!("State: {}", self.texts.join(" | ")))
+                    text(format!("State: {state_line}"))
                         .size(12)
                         .color(tokens.muted_foreground),
                 );
@@ -501,10 +909,35 @@ impl SurfaceUi for PlayerIcedUi {
     fn update(&mut self, message: Self::Message) {
         match message {
             PlayerUiMsg::TriggerHandler(msg) => {
-                self.pending_dispatches.push(msg);
+                if msg.starts_with('@') {
+                    if self.app_data.dispatch_action(&msg, &mut self.input_fields) {
+                        let _ = self.app_data.save(&self.app_data_path);
+                    }
+                } else {
+                    self.pending_dispatches.push(msg);
+                }
             }
             PlayerUiMsg::InputChanged(field, val) => {
-                self.input_fields.insert(field, val);
+                self.input_fields.insert(field.clone(), val.clone());
+                self.app_data.set_str(&field, &val);
+                let _ = self.app_data.save(&self.app_data_path);
+            }
+            PlayerUiMsg::AppAction(act) => {
+                if self.app_data.dispatch_action(&act, &mut self.input_fields) {
+                    let _ = self.app_data.save(&self.app_data_path);
+                }
+            }
+            PlayerUiMsg::ToggleBool(field, val) => {
+                self.app_data.set_bool(&field, val);
+                let _ = self.app_data.save(&self.app_data_path);
+            }
+            PlayerUiMsg::SliderChanged(field, val) => {
+                self.app_data.set_f32(&field, val);
+                let _ = self.app_data.save(&self.app_data_path);
+            }
+            PlayerUiMsg::SelectChanged(field, val) => {
+                self.app_data.set_str(&field, &val);
+                let _ = self.app_data.save(&self.app_data_path);
             }
         }
     }
@@ -857,7 +1290,9 @@ pub(crate) struct OffscreenSmokeSpec {
     pub asset_licenses: BTreeMap<String, String>,
     pub ui_presentation: Option<BundleUiPresentation>,
     pub bundle_dir: PathBuf,
+    pub data_file: Option<PathBuf>,
     pub send_messages: Vec<String>,
+    pub app_actions: Vec<String>,
     pub debug_overlay: bool,
     pub frames: u32,
     pub width: u32,
@@ -876,12 +1311,16 @@ pub(crate) fn run_offscreen_smoke_frames(
         asset_licenses,
         ui_presentation,
         bundle_dir,
+        data_file,
         send_messages,
+        app_actions,
         debug_overlay,
         frames,
         width,
         height,
     } = spec;
+    let app_data_path = data_file.unwrap_or_else(|| bundle_dir.join("app_data.json"));
+    let app_data = ColdAppDataStore::load_or_default(&app_data_path);
     let n = frames.max(1);
     let (sprite_handles, mut _audio) = load_bundle_media(&bundle_dir);
     let mut events_dispatched = Vec::new();
@@ -945,7 +1384,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 input_fields: BTreeMap::new(),
                 rows: Vec::new(),
                 tick_world: None,
-                sprite_handles: BTreeMap::new(),
+                sprite_handles,
                 pending_dispatches: Vec::new(),
                 ui_presentation,
                 tilemap: None,
@@ -955,8 +1394,23 @@ pub(crate) fn run_offscreen_smoke_frames(
                 physics_hud: None,
                 fx_draw: None,
                 debug_draw: None,
+                app_data,
+                app_data_path: app_data_path.clone(),
             };
-            if send_messages.is_empty() {
+            if !app_actions.is_empty() {
+                for act in &app_actions {
+                    if let Some((k, v)) =
+                        act.strip_prefix("@kv:set:").and_then(|s| s.split_once('='))
+                    {
+                        ui.app_data.set_str(k.trim(), v.trim());
+                        events_dispatched.push(act.clone());
+                    } else if ui.app_data.dispatch_action(act, &mut ui.input_fields) {
+                        events_dispatched.push(act.clone());
+                    }
+                }
+                let _ = ui.app_data.save(&ui.app_data_path);
+            }
+            if send_messages.is_empty() && app_actions.is_empty() {
                 for idx in 0..n {
                     if idx == 1 {
                         if let Some(first_handler) = ui.handlers.first().cloned() {
@@ -1011,6 +1465,8 @@ pub(crate) fn run_offscreen_smoke_frames(
                 physics_hud: topdown.physics_hud(),
                 fx_draw: topdown.fx_draw_state(),
                 debug_draw: debug_overlay.then(|| topdown.debug_draw_state(true, 0.016)),
+                app_data,
+                app_data_path,
             };
             for _ in 0..n {
                 topdown.tick(1.0, 0.0, 0.016)?;
@@ -1067,6 +1523,7 @@ pub fn run_windowed(
     backend: OutputBackend,
     ui_presentation: Option<BundleUiPresentation>,
     bundle_dir: PathBuf,
+    data_file: Option<PathBuf>,
     runtime: ColdRuntime,
     width: u32,
     height: u32,
@@ -1079,6 +1536,7 @@ pub fn run_windowed(
         backend,
         ui_presentation,
         bundle_dir,
+        data_file,
         runtime,
         width,
         height,
@@ -1123,6 +1581,8 @@ struct WindowedPlayerApp {
     cam_target: Vec3,
     cam_dirty: bool,
     sprite_handles: BTreeMap<String, ImageHandle>,
+    app_data: ColdAppDataStore,
+    app_data_path: PathBuf,
     _audio: AudioEngine,
     pending_events: Vec<Event>,
     pressed_keys: HashSet<String>,
@@ -1137,12 +1597,15 @@ impl WindowedPlayerApp {
         backend: OutputBackend,
         ui_presentation: Option<BundleUiPresentation>,
         bundle_dir: PathBuf,
+        data_file: Option<PathBuf>,
         runtime: ColdRuntime,
         width: u32,
         height: u32,
         debug_overlay: bool,
     ) -> Self {
         let (sprite_handles, audio) = load_bundle_media(&bundle_dir);
+        let app_data_path = data_file.unwrap_or_else(|| bundle_dir.join("app_data.json"));
+        let app_data = ColdAppDataStore::load_or_default(&app_data_path);
         let default_eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
         let cam_dist = default_eye.length().max(1.0);
         let cam_pitch = (default_eye.y / cam_dist).asin();
@@ -1165,6 +1628,8 @@ impl WindowedPlayerApp {
             cam_target: Vec3::ZERO,
             cam_dirty: false,
             sprite_handles,
+            app_data,
+            app_data_path,
             _audio: audio,
             pending_events: Vec::new(),
             pressed_keys: HashSet::new(),
@@ -1250,7 +1715,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                     input_fields: BTreeMap::new(),
                     rows: Vec::new(),
                     tick_world: None,
-                    sprite_handles: BTreeMap::new(),
+                    sprite_handles: self.sprite_handles.clone(),
                     pending_dispatches: Vec::new(),
                     ui_presentation: self.ui_presentation.clone(),
                     tilemap: None,
@@ -1260,6 +1725,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                     physics_hud: None,
                     fx_draw: None,
                     debug_draw: None,
+                    app_data: self.app_data.clone(),
+                    app_data_path: self.app_data_path.clone(),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -1308,6 +1775,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                     physics_hud: topdown.physics_hud(),
                     fx_draw: topdown.fx_draw_state(),
                     debug_draw: Some(topdown.debug_draw_state(self.debug_overlay, 0.016)),
+                    app_data: self.app_data.clone(),
+                    app_data_path: self.app_data_path.clone(),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
