@@ -51,13 +51,14 @@ use forge_runtime::sprite_anim2d::{
     FacingDir, SpriteAnimGraph, DEFAULT_ANIM_REL, DEFAULT_GENERATED_SHEET_REL,
 };
 use forge_runtime::{
-    extract_project_theme_directive, ComponentFieldValue, ForgeTileMapDoc, MotionMode2d,
-    Play2dWorld, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape, VerifiedWidgetElement,
-    ViewportTransform,
+    extract_project_theme_directive, AppDataStore, ComponentFieldValue, ForgeTileMapDoc,
+    MotionMode2d, Play2dWorld, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
+    VerifiedWidgetElement, ViewportTransform, DEFAULT_APP_DATA_REL,
 };
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
-    button, canvas, column, container, row, scrollable, text, text_editor, text_input, themer,
+    button, canvas, checkbox, column, container, image as iced_image, progress_bar, row,
+    scrollable, slider, text, text_editor, text_input, themer, toggler, Space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use iced_wgpu::core::keyboard;
@@ -88,6 +89,10 @@ impl StudioModeLabel {
 pub enum ProductMsg {
     Interact(String),
     InputChanged(String, String),
+    AppAction(String),
+    ToggleBool(String, bool),
+    SliderChanged(String, f32),
+    SelectChanged(String, String),
 }
 
 /// Iced `SurfaceUi` rendering the live product view derived from `ForgeAppSession`.
@@ -125,8 +130,13 @@ pub struct ProductSurfaceUi {
     pub gizmo_preview_pos: Option<(String, [f32; 2])>,
     pub interaction_count: usize,
     pub primary_event: Option<String>,
+    pub app_data: AppDataStore,
     pub pending_clicked: Option<String>,
     pub pending_input: Option<(String, String)>,
+    pub pending_app_action: Option<String>,
+    pub pending_bool: Option<(String, bool)>,
+    pub pending_slider: Option<(String, f32)>,
+    pub pending_select: Option<(String, String)>,
 }
 
 impl Default for ProductSurfaceUi {
@@ -164,8 +174,13 @@ impl Default for ProductSurfaceUi {
             gizmo_preview_pos: None,
             interaction_count: 0,
             primary_event: None,
+            app_data: AppDataStore::default(),
             pending_clicked: None,
             pending_input: None,
+            pending_app_action: None,
+            pending_bool: None,
+            pending_slider: None,
+            pending_select: None,
         }
     }
 }
@@ -271,22 +286,68 @@ fn wrap_autoui_box<'a, M: 'a>(
     c.into()
 }
 
+fn resolve_product_sprite<'a>(
+    src: Option<&str>,
+    sprites: &'a BTreeMap<String, ImageHandle>,
+) -> Option<&'a ImageHandle> {
+    let raw = src?.trim();
+    if let Some(h) = sprites.get(raw) {
+        return Some(h);
+    }
+    let norm = raw.trim_start_matches("./").replace('\\', "/");
+    if let Some(h) = sprites.get(&norm) {
+        return Some(h);
+    }
+    sprites
+        .iter()
+        .find(|(k, _)| k.ends_with(&norm) || norm.ends_with(k.as_str()))
+        .map(|(_, h)| h)
+}
+
 fn render_product_node<'a>(
     node: &'a VerifiedWidgetElement,
     texts: &'a [String],
     states: &'a BTreeMap<String, String>,
     drafts: &'a BTreeMap<String, String>,
+    app_data: &'a AppDataStore,
+    sprites: &'a BTreeMap<String, ImageHandle>,
     tokens: &ResolvedThemeTokens,
 ) -> Element<'a, ProductMsg, iced::Theme, iced_wgpu::Renderer> {
+    if let Some(cond) = node.cond.as_deref() {
+        if !app_data.eval_condition(cond, states) {
+            return Space::new().height(0).into();
+        }
+    }
     let box_style = AutoUiBoxStyle::from_class_str(node.style.as_deref(), tokens);
     match node.tag.as_str() {
+        "if" => {
+            let branch = if node
+                .cond
+                .as_deref()
+                .map(|c| app_data.eval_condition(c, states))
+                .unwrap_or(true)
+            {
+                &node.children
+            } else {
+                &node.else_children
+            };
+            let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
+            for child in branch {
+                c = c.push(render_product_node(
+                    child, texts, states, drafts, app_data, sprites, tokens,
+                ));
+            }
+            wrap_autoui_box(c.into(), &box_style)
+        }
         "col" => {
             let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
             if let Some(align) = box_style.align_opt() {
                 c = c.align_x(align);
             }
             for child in &node.children {
-                c = c.push(render_product_node(child, texts, states, drafts, tokens));
+                c = c.push(render_product_node(
+                    child, texts, states, drafts, app_data, sprites, tokens,
+                ));
             }
             wrap_autoui_box(c.into(), &box_style)
         }
@@ -295,17 +356,321 @@ fn render_product_node<'a>(
                 .spacing(box_style.gap.unwrap_or(8.0))
                 .align_y(Alignment::Center);
             for child in &node.children {
-                r = r.push(render_product_node(child, texts, states, drafts, tokens));
+                r = r.push(render_product_node(
+                    child, texts, states, drafts, app_data, sprites, tokens,
+                ));
             }
             wrap_autoui_box(r.into(), &box_style)
         }
+        "card" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            for child in &node.children {
+                c = c.push(render_product_node(
+                    child, texts, states, drafts, app_data, sprites, tokens,
+                ));
+            }
+            let tc = tokens.clone();
+            container(c)
+                .padding(box_style.padding.unwrap_or(12.0.into()))
+                .width(Length::Fill)
+                .style(move |_| tc.surface_card())
+                .into()
+        }
+        "scrollable" | "scroll" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
+            for child in &node.children {
+                c = c.push(render_product_node(
+                    child, texts, states, drafts, app_data, sprites, tokens,
+                ));
+            }
+            let sc = scrollable(c)
+                .height(Length::Fixed(210.0))
+                .width(Length::Fill);
+            wrap_autoui_box(sc.into(), &box_style)
+        }
+        "tabs" => {
+            let pages: Vec<&VerifiedWidgetElement> =
+                node.children.iter().filter(|ch| ch.tag == "page").collect();
+            let first_id = pages
+                .first()
+                .and_then(|p| p.page_id.as_deref().or(p.label.as_deref()))
+                .unwrap_or("tasks");
+            let active_page = app_data.get_str("active_page").unwrap_or(first_id);
+            let mut tab_bar = row![].spacing(6).align_y(Alignment::Center);
+            if !pages.is_empty() {
+                for pg in &pages {
+                    let pid = pg
+                        .page_id
+                        .as_deref()
+                        .or(pg.label.as_deref())
+                        .unwrap_or("page");
+                    let title = pg.label.as_deref().unwrap_or(pid);
+                    let active = pid.eq_ignore_ascii_case(active_page);
+                    let tb = tokens.clone();
+                    let action = format!("@page:{pid}");
+                    tab_bar = tab_bar.push(
+                        container(
+                            button(text(title).size(12))
+                                .padding([5, 12])
+                                .on_press(ProductMsg::AppAction(action))
+                                .style(move |_, status| tb.button_tab_style(active, status)),
+                        )
+                        .id(Id::from(format!("product-tab-{pid}"))),
+                    );
+                }
+            } else {
+                for opt in &node.options {
+                    let active = opt.eq_ignore_ascii_case(active_page);
+                    let tb = tokens.clone();
+                    let action = format!("@page:{opt}");
+                    tab_bar = tab_bar.push(
+                        container(
+                            button(text(opt.clone()).size(12))
+                                .padding([5, 12])
+                                .on_press(ProductMsg::AppAction(action))
+                                .style(move |_, status| tb.button_tab_style(active, status)),
+                        )
+                        .id(Id::from(format!("product-tab-{opt}"))),
+                    );
+                }
+            }
+            let mut out = column![tab_bar].spacing(10);
+            for child in &node.children {
+                if child.tag == "page" {
+                    let pid = child
+                        .page_id
+                        .as_deref()
+                        .or(child.label.as_deref())
+                        .unwrap_or("page");
+                    if pid.eq_ignore_ascii_case(active_page) {
+                        out = out.push(render_product_node(
+                            child, texts, states, drafts, app_data, sprites, tokens,
+                        ));
+                    }
+                } else {
+                    out = out.push(render_product_node(
+                        child, texts, states, drafts, app_data, sprites, tokens,
+                    ));
+                }
+            }
+            wrap_autoui_box(out.into(), &box_style)
+        }
+        "page" => {
+            let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            for child in &node.children {
+                c = c.push(render_product_node(
+                    child, texts, states, drafts, app_data, sprites, tokens,
+                ));
+            }
+            wrap_autoui_box(c.into(), &box_style)
+        }
+        "list" | "for" | "for_each" => {
+            let list_name = node
+                .for_source
+                .as_deref()
+                .or(node.bind_field.as_deref())
+                .unwrap_or("todos")
+                .trim_start_matches('.')
+                .to_string();
+            let items = app_data.filtered_list_items(&list_name);
+            let mut c = column![].spacing(6);
+            if items.is_empty() {
+                c = c.push(
+                    text("No items yet.")
+                        .size(13)
+                        .color(tokens.muted_foreground),
+                );
+            } else {
+                for item in items {
+                    let item_id = item.id.clone();
+                    let list_toggle = list_name.clone();
+                    let list_del = list_name.clone();
+                    let toggle_act = format!("@list:toggle:{list_toggle}:{item_id}");
+                    let del_act = format!("@list:delete:{list_del}:{item_id}");
+                    let tb_row = tokens.clone();
+                    let tb_del = tokens.clone();
+                    let tag_lbl = item.tag.clone();
+                    let title_col = if item.done {
+                        tokens.muted_foreground
+                    } else {
+                        tokens.foreground
+                    };
+                    let item_row = container(
+                        row![
+                            checkbox(item.done)
+                                .label(item.title.clone())
+                                .size(16)
+                                .text_size(13)
+                                .on_toggle(move |_| ProductMsg::AppAction(toggle_act.clone())),
+                            Space::new().width(Length::Fill),
+                            text(format!("[{tag_lbl}]")).size(11).color(title_col),
+                            container(
+                                button(text("Del").size(11))
+                                    .padding([2, 8])
+                                    .on_press(ProductMsg::AppAction(del_act))
+                                    .style(move |_, status| tb_del.button_secondary_style(status)),
+                            )
+                            .id(Id::from(format!("product-list-del-{item_id}"))),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(move |_| tb_row.surface_card());
+                    c = c.push(item_row);
+                }
+            }
+            wrap_autoui_box(c.into(), &box_style)
+        }
+        "checkbox" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "checked".to_string());
+            let checked = app_data.get_bool(&field, false);
+            let label = node.label.clone().unwrap_or_else(|| field.clone());
+            container(
+                checkbox(checked)
+                    .label(label)
+                    .size(16)
+                    .text_size(13)
+                    .on_toggle(move |v| ProductMsg::ToggleBool(field.clone(), v)),
+            )
+            .id(Id::from(format!(
+                "product-checkbox-{}",
+                node.bind_field.as_deref().unwrap_or("check")
+            )))
+            .into()
+        }
+        "switch" | "toggle" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "enabled".to_string());
+            let checked = app_data.get_bool(&field, false);
+            let label = node.label.clone().unwrap_or_else(|| field.clone());
+            container(
+                toggler(checked)
+                    .label(label)
+                    .size(18)
+                    .text_size(13)
+                    .on_toggle(move |v| ProductMsg::ToggleBool(field.clone(), v)),
+            )
+            .id(Id::from(format!(
+                "product-switch-{}",
+                node.bind_field.as_deref().unwrap_or("switch")
+            )))
+            .into()
+        }
+        "select" | "picker" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "filter".to_string());
+            let current = app_data
+                .get_str(&field)
+                .map(str::to_string)
+                .unwrap_or_else(|| node.options.first().cloned().unwrap_or_default());
+            let mut r = row![].spacing(6).align_y(Alignment::Center);
+            if let Some(lbl) = &node.label {
+                r = r.push(
+                    text(format!("{lbl}:"))
+                        .size(12)
+                        .color(tokens.muted_foreground),
+                );
+            }
+            for opt in &node.options {
+                let active = current.eq_ignore_ascii_case(opt);
+                let tb = tokens.clone();
+                let fk = field.clone();
+                let ov = opt.clone();
+                r = r.push(
+                    container(
+                        button(text(opt.clone()).size(11))
+                            .padding([4, 10])
+                            .on_press(ProductMsg::SelectChanged(fk, ov))
+                            .style(move |_, status| tb.button_tab_style(active, status)),
+                    )
+                    .id(Id::from(format!("product-select-{field}-{opt}"))),
+                );
+            }
+            wrap_autoui_box(r.into(), &box_style)
+        }
+        "slider" => {
+            let field = node
+                .bind_field
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_else(|| "slider".to_string());
+            let min_v = node.min_val.unwrap_or(0.0);
+            let max_v = node.max_val.unwrap_or(100.0).max(min_v + 0.1);
+            let val = app_data
+                .get_f32(&field, (min_v + max_v) * 0.5)
+                .clamp(min_v, max_v);
+            let label = node.label.clone().unwrap_or_else(|| field.clone());
+            let fk = field.clone();
+            let r = row![
+                text(format!("{label}: {val:.0}"))
+                    .size(13)
+                    .width(Length::Fixed(130.0)),
+                container(slider(min_v..=max_v, val, move |v| {
+                    ProductMsg::SliderChanged(fk.clone(), v)
+                }))
+                .id(Id::from(format!("product-slider-{field}")))
+                .width(Length::Fixed(180.0)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            wrap_autoui_box(r.into(), &box_style)
+        }
+        "progress" | "progress_bar" => {
+            let field = node.bind_field.as_deref().unwrap_or("@todos.ratio");
+            let val = if let Some(list_expr) = field.strip_prefix('@') {
+                let list_name = list_expr.split('.').next().unwrap_or("todos");
+                app_data.completion_ratio(list_name)
+            } else {
+                let min_v = node.min_val.unwrap_or(0.0);
+                let max_v = node.max_val.unwrap_or(1.0).max(min_v + 0.001);
+                ((app_data.get_f32(field, 0.5) - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
+            };
+            let pct = (val * 100.0).round() as u32;
+            let label = node.label.as_deref().unwrap_or("Progress");
+            let r = row![
+                text(format!("{label}: {pct}%")).size(12),
+                container(progress_bar(0.0..=1.0, val).girth(10.0)).width(Length::Fixed(150.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            wrap_autoui_box(r.into(), &box_style)
+        }
+        "image" => {
+            if let Some(handle) = resolve_product_sprite(node.src.as_deref(), sprites) {
+                wrap_autoui_box(
+                    iced_image(handle.clone())
+                        .width(Length::Fixed(32.0))
+                        .height(Length::Fixed(32.0))
+                        .into(),
+                    &box_style,
+                )
+            } else {
+                let fallback = node.label.clone().unwrap_or_else(|| "[img]".to_string());
+                wrap_autoui_box(text(fallback).size(12).into(), &box_style)
+            }
+        }
         "text" => {
-            let display = node
-                .text_index
-                .and_then(|idx| texts.get(idx))
+            let raw = node
+                .label
+                .as_ref()
+                .filter(|s| s.contains("#{") || s.contains("${"))
                 .cloned()
+                .or_else(|| node.text_index.and_then(|idx| texts.get(idx)).cloned())
                 .or_else(|| node.label.clone())
                 .unwrap_or_default();
+            let display = app_data.interpolate_template(&raw);
             let mut txt = text(display).size(box_style.text_size.unwrap_or(15.0));
             if let Some(c) = box_style.text_color {
                 txt = txt.color(c);
@@ -349,8 +714,13 @@ fn render_product_node<'a>(
             let label = node.label.clone().unwrap_or_else(|| msg.clone());
             let bs = box_style.clone();
             let t_btn = tokens.clone();
+            let on_press_msg = if msg.starts_with('@') {
+                ProductMsg::AppAction(msg.clone())
+            } else {
+                ProductMsg::Interact(msg.clone())
+            };
             let btn = button(text(label).size(bs.text_size.unwrap_or(14.0)))
-                .on_press(ProductMsg::Interact(msg.clone()))
+                .on_press(on_press_msg)
                 .style(move |_, status| {
                     if bs.bg.is_some() || bs.text_color.is_some() || bs.radius.is_some() {
                         let base_bg = bs.bg.unwrap_or(t_btn.primary);
@@ -398,7 +768,9 @@ fn render_product_node<'a>(
             } else {
                 let mut c = column![].spacing(box_style.gap.unwrap_or(6.0));
                 for child in &node.children {
-                    c = c.push(render_product_node(child, texts, states, drafts, tokens));
+                    c = c.push(render_product_node(
+                        child, texts, states, drafts, app_data, sprites, tokens,
+                    ));
                 }
                 wrap_autoui_box(c.into(), &box_style)
             }
@@ -475,12 +847,15 @@ impl SurfaceUi for ProductSurfaceUi {
                     &self.texts,
                     &self.states,
                     &self.input_drafts,
+                    &self.app_data,
+                    &self.sprite_handles,
                     &prod_tokens,
                 ));
             }
             if !self.texts.is_empty() {
+                let state_line = self.app_data.interpolate_template(&self.texts.join(" | "));
                 live_card_col = live_card_col.push(
-                    text(format!("State: {}", self.texts.join(" | ")))
+                    text(format!("State: {state_line}"))
                         .size(12)
                         .color(prod_tokens.muted_foreground),
                 );
@@ -592,6 +967,18 @@ impl SurfaceUi for ProductSurfaceUi {
                 self.input_drafts.insert(field.clone(), val.clone());
                 self.states.insert(field.clone(), val.clone());
                 self.pending_input = Some((field, val));
+            }
+            ProductMsg::AppAction(act) => {
+                self.pending_app_action = Some(act);
+            }
+            ProductMsg::ToggleBool(field, val) => {
+                self.pending_bool = Some((field, val));
+            }
+            ProductMsg::SliderChanged(field, val) => {
+                self.pending_slider = Some((field, val));
+            }
+            ProductMsg::SelectChanged(field, val) => {
+                self.pending_select = Some((field, val));
             }
         }
     }
@@ -4014,6 +4401,7 @@ pub struct StudioRuntime {
     pub char_studio: CharacterStudioState,
     pub rig_studio: RigStudioState,
     pub fx_studio: FxInputStudioState,
+    pub app_data: AppDataStore,
     pub input_state: InputState2D,
     pub input_held_codes: BTreeSet<String>,
     pub play_debug: PlayDebugSnapshot,
@@ -4092,6 +4480,7 @@ impl StudioRuntime {
         let char_studio = CharacterStudioState::load_for_project(project_root);
         let rig_studio = RigStudioState::load_for_project(project_root);
         let fx_studio = FxInputStudioState::load_for_project(project_root);
+        let app_data = AppDataStore::load_or_default(&project_root.join(DEFAULT_APP_DATA_REL));
         let input_state = InputState2D::new(fx_studio.input_doc.clone());
         let mut rt = Self {
             session,
@@ -4115,6 +4504,7 @@ impl StudioRuntime {
             char_studio,
             rig_studio,
             fx_studio,
+            app_data,
             input_state,
             input_held_codes: BTreeSet::new(),
             play_debug: PlayDebugSnapshot::default(),
@@ -4846,6 +5236,7 @@ impl StudioRuntime {
             self.product_ui.fx_particles.clear();
         }
         self.product_ui.play_debug = Some(self.play_debug.clone());
+        self.product_ui.app_data = self.app_data.clone();
         self.overlay_ui.theme_family = self.settings.theme_family.clone();
         self.overlay_ui.theme_mode = self.settings.theme_mode.clone();
         self.overlay_ui.tilemap = self.tilemap.clone();
@@ -4930,12 +5321,19 @@ impl StudioRuntime {
         if !msgs.is_empty() {
             self.product_ui.pending_clicked.take();
             self.product_ui.pending_input.take();
+            self.product_ui.pending_app_action.take();
+            self.product_ui.pending_bool.take();
+            self.product_ui.pending_slider.take();
+            self.product_ui.pending_select.take();
             for msg in msgs {
                 self.handle_overlay_msg(msg)?;
             }
         } else {
+            let mut app_data_dirty = false;
             if let Some((field, val)) = self.product_ui.pending_input.take() {
                 self.product_ui.states.insert(field.clone(), val.clone());
+                self.app_data.set_str(&field, &val);
+                app_data_dirty = true;
                 let matched =
                     self.session
                         .project
@@ -4955,14 +5353,50 @@ impl StudioRuntime {
                     let _ = dispatch_product_both(&mut self.session, &m);
                 }
             }
+            if let Some((field, val)) = self.product_ui.pending_bool.take() {
+                self.app_data.set_bool(&field, val);
+                app_data_dirty = true;
+                self.product_events_dispatched += 1;
+            }
+            if let Some((field, val)) = self.product_ui.pending_slider.take() {
+                self.app_data.set_f32(&field, val);
+                app_data_dirty = true;
+                self.product_events_dispatched += 1;
+            }
+            if let Some((field, val)) = self.product_ui.pending_select.take() {
+                self.app_data.set_str(&field, &val);
+                app_data_dirty = true;
+                self.product_events_dispatched += 1;
+            }
+            if let Some(act) = self.product_ui.pending_app_action.take() {
+                if self
+                    .app_data
+                    .dispatch_action(&act, &mut self.product_ui.input_drafts)
+                {
+                    app_data_dirty = true;
+                    self.product_events_dispatched += 1;
+                }
+            }
             if let Some(evt) = self.product_ui.pending_clicked.take() {
-                if matches!(
+                if evt.starts_with('@') {
+                    if self
+                        .app_data
+                        .dispatch_action(&evt, &mut self.product_ui.input_drafts)
+                    {
+                        app_data_dirty = true;
+                        self.product_events_dispatched += 1;
+                    }
+                } else if matches!(
                     self.session.dispatcher.mode,
                     InteractionMode::Create | InteractionMode::Play
                 ) && dispatch_product_both(&mut self.session, &evt)
                 {
                     self.product_events_dispatched += 1;
                 }
+            }
+            if app_data_dirty {
+                let path = self.session.project.roots.root.join(DEFAULT_APP_DATA_REL);
+                let _ = self.app_data.save(&path);
             }
         }
         self.sync_surfaces();
@@ -6504,6 +6938,16 @@ impl StudioRuntime {
                 let _ = self.fx_studio.save_input_and_audio(&root);
             }
             self.sync_fx_input_assets();
+        } else if self.session.live.profile == ProjectProfileKind::UiWidget {
+            let root = self.session.project.roots.root.clone();
+            let path = root.join(DEFAULT_APP_DATA_REL);
+            let _ = self.app_data.save(&path);
+            if let Ok(bytes) = std::fs::read(&path) {
+                self.session
+                    .project
+                    .asset_files
+                    .insert(DEFAULT_APP_DATA_REL.to_string(), bytes);
+            }
         }
         self.export_modal.last_error = None;
         match self.export_modal.prepare_bundle_request(&self.session) {
@@ -7235,6 +7679,17 @@ impl StudioRuntime {
                     self.fx_studio.rebind_key_input = text.clone();
                     self.overlay_ui.fx_studio.rebind_key_input = text.clone();
                     receiver = "studio_overlay".to_string();
+                } else if let Some(field) = id.strip_prefix("product-input-") {
+                    self.product_ui
+                        .input_drafts
+                        .insert(field.to_string(), text.clone());
+                    self.product_ui
+                        .states
+                        .insert(field.to_string(), text.clone());
+                    self.app_data.set_str(field, text);
+                    let path = self.session.project.roots.root.join(DEFAULT_APP_DATA_REL);
+                    let _ = self.app_data.save(&path);
+                    receiver = "product".to_string();
                 } else if let Some(idx) = id
                     .strip_prefix("inspector-input-")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -7289,6 +7744,27 @@ impl StudioRuntime {
                 kind_name = "toggle_play_debug".to_string();
                 self.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug)?;
                 receiver = "studio_overlay".to_string();
+            }
+            StudioScriptAction::AppAction { command: action } => {
+                kind_name = format!("app_action:{action}");
+                if let Some(rest) = action.strip_prefix("@kv:set:") {
+                    if let Some((k, v)) = rest.split_once('=') {
+                        self.app_data.set_str(k.trim(), v.trim());
+                        let path = self.session.project.roots.root.join(DEFAULT_APP_DATA_REL);
+                        let _ = self.app_data.save(&path);
+                        self.product_events_dispatched += 1;
+                    }
+                } else if self
+                    .app_data
+                    .dispatch_action(action, &mut self.product_ui.input_drafts)
+                {
+                    let path = self.session.project.roots.root.join(DEFAULT_APP_DATA_REL);
+                    let _ = self.app_data.save(&path);
+                    self.product_events_dispatched += 1;
+                } else {
+                    error = Some(format!("unhandled app_action `{action}`"));
+                }
+                receiver = "product".to_string();
             }
             StudioScriptAction::CapturePng { .. }
             | StudioScriptAction::OrbitCamera { .. }

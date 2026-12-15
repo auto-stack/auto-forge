@@ -30,7 +30,7 @@ pub enum ProjectProfileKind {
     View3d,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VerifiedWidgetElement {
     pub tag: String,
     pub label: Option<String>,
@@ -45,6 +45,24 @@ pub struct VerifiedWidgetElement {
     pub style: Option<String>,
     #[serde(default)]
     pub text_index: Option<usize>,
+    #[serde(default)]
+    pub src: Option<String>,
+    #[serde(default)]
+    pub cond: Option<String>,
+    #[serde(default)]
+    pub for_var: Option<String>,
+    #[serde(default)]
+    pub for_source: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub min_val: Option<f32>,
+    #[serde(default)]
+    pub max_val: Option<f32>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub else_children: Vec<VerifiedWidgetElement>,
     #[serde(default)]
     pub children: Vec<VerifiedWidgetElement>,
 }
@@ -466,6 +484,32 @@ impl LanguagePort {
     }
 }
 
+fn extract_expr_string(expr: &ace_core::source::ast::Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::StrLit(s) => Some(s.clone()),
+        ExprKind::IntLit(n) => Some(n.to_string()),
+        ExprKind::BoolLit(b) => Some(b.to_string()),
+        ExprKind::Var(v) => Some(v.name.clone()),
+        ExprKind::Field { base, name } => {
+            if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") {
+                Some(name.name.clone())
+            } else {
+                extract_expr_string(base).map(|b| format!("{b}.{}", name.name))
+            }
+        }
+        ExprKind::TypedLit { ty, bits } => {
+            let _ = ty;
+            let f = f64::from_bits(*bits);
+            if f.is_finite() {
+                Some(f.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 fn collect_widget_tree(
     items: &[ComponentViewItem],
     prefix: &[String],
@@ -475,128 +519,275 @@ fn collect_widget_tree(
     let mut tree = Vec::new();
     let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in items {
-        if let ComponentViewItem::Element(el) = item {
-            let label = el.label.as_ref().and_then(|e| match &e.kind {
-                ExprKind::StrLit(s) => Some(s.clone()),
-                _ => None,
-            });
-            let label_key = label.clone().unwrap_or_else(|| {
-                let c = tag_counts.entry(el.tag.clone()).or_insert(0);
-                let idx = *c;
-                *c += 1;
-                idx.to_string()
-            });
-            let mut member = prefix.to_vec();
-            member.push(format!("{}[{}]", el.tag, label_key));
+        match item {
+            ComponentViewItem::Element(el) => {
+                let label = el.label.as_ref().and_then(|e| match &e.kind {
+                    ExprKind::StrLit(s) => Some(s.clone()),
+                    _ => extract_expr_string(e),
+                });
+                let label_key = label.clone().unwrap_or_else(|| {
+                    let c = tag_counts.entry(el.tag.clone()).or_insert(0);
+                    let idx = *c;
+                    *c += 1;
+                    idx.to_string()
+                });
+                let mut member = prefix.to_vec();
+                member.push(format!("{}[{}]", el.tag, label_key));
 
-            let mut onclick_msg = None;
-            let mut placeholder = None;
-            let mut bind_field = None;
-            let mut style = None;
-            for child in &el.items {
-                if let ComponentViewItem::Entry(entry) = child {
-                    if entry.key == "onclick" {
-                        if let Some((ident, _)) = entry.message_call() {
-                            onclick_msg = Some(ident.name.clone());
-                        } else if let ace_core::source::age_component::ComponentEntryValue::Expr(
-                            expr,
-                        ) = &entry.value
-                        {
-                            if let ExprKind::Field { base, name } = &expr.kind {
-                                if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") {
-                                    onclick_msg = Some(name.name.clone());
+                let mut onclick_msg = None;
+                let mut placeholder = None;
+                let mut bind_field = None;
+                let mut style = None;
+                let mut src = None;
+                let mut cond = None;
+                let mut for_var = None;
+                let mut for_source = None;
+                let mut options: Vec<String> = Vec::new();
+                let mut min_val = None;
+                let mut max_val = None;
+                let mut page_id = None;
+
+                for child in &el.items {
+                    if let ComponentViewItem::Entry(entry) = child {
+                        match entry.key.as_str() {
+                            "onclick" | "onaction" | "onchange" | "ontoggle" => {
+                                if let Some((ident, _)) = entry.message_call() {
+                                    onclick_msg = Some(ident.name.clone());
+                                } else if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) = &entry.value {
+                                    onclick_msg = extract_expr_string(expr);
                                 }
                             }
-                        }
-                    } else if entry.key == "placeholder" {
-                        if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) =
-                            &entry.value
-                        {
-                            if let ExprKind::StrLit(s) = &expr.kind {
-                                placeholder = Some(s.clone());
-                            }
-                        }
-                    } else if matches!(entry.key.as_str(), "style" | "class") {
-                        match &entry.value {
-                            ace_core::source::age_component::ComponentEntryValue::Expr(expr) => {
-                                if let ExprKind::StrLit(s) = &expr.kind {
-                                    style = Some(s.clone());
+                            "placeholder" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    placeholder = extract_expr_string(expr);
                                 }
                             }
-                            ace_core::source::age_component::ComponentEntryValue::ClassList(
-                                parts,
-                            ) => {
-                                let joined: Vec<String> = parts
-                                    .iter()
-                                    .filter_map(|p| {
-                                        match p {
-                                        ace_core::source::age_component::ComponentClassPart::Value(
-                                            expr,
-                                        ) => match &expr.kind {
-                                            ExprKind::StrLit(s) => Some(s.clone()),
-                                            _ => None,
-                                        },
-                                        _ => None,
+                            "style" | "class" => match &entry.value {
+                                ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) => {
+                                    if let ExprKind::StrLit(s) = &expr.kind {
+                                        style = Some(s.clone());
                                     }
-                                    })
-                                    .collect();
-                                if !joined.is_empty() {
-                                    style = Some(joined.join(" "));
+                                }
+                                ace_core::source::age_component::ComponentEntryValue::ClassList(
+                                    parts,
+                                ) => {
+                                    let joined: Vec<String> = parts
+                                        .iter()
+                                        .filter_map(|p| match p {
+                                            ace_core::source::age_component::ComponentClassPart::Value(expr) => {
+                                                match &expr.kind {
+                                                    ExprKind::StrLit(s) => Some(s.clone()),
+                                                    _ => None,
+                                                }
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    if !joined.is_empty() {
+                                        style = Some(joined.join(" "));
+                                    }
+                                }
+                                _ => {}
+                            },
+                            "value" | "bind" | "text" | "model" | "checked" | "field" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    bind_field = extract_expr_string(expr);
+                                }
+                            }
+                            "src" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    src = extract_expr_string(expr);
+                                }
+                            }
+                            "when" | "visible" | "if_cond" | "cond" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    cond = extract_expr_string(expr);
+                                }
+                            }
+                            "source" | "items" | "each" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    for_source = extract_expr_string(expr);
+                                }
+                            }
+                            "var" | "as" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    for_var = extract_expr_string(expr);
+                                }
+                            }
+                            "options" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    if let Some(raw) = extract_expr_string(expr) {
+                                        let sep = if raw.contains('|') { '|' } else { ',' };
+                                        options = raw
+                                            .split(sep)
+                                            .map(|s| s.trim().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .collect();
+                                    }
+                                }
+                            }
+                            "min" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    min_val = extract_expr_string(expr)
+                                        .and_then(|s| s.parse::<f32>().ok());
+                                }
+                            }
+                            "max" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    max_val = extract_expr_string(expr)
+                                        .and_then(|s| s.parse::<f32>().ok());
+                                }
+                            }
+                            "page" | "route" | "id" => {
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    page_id = extract_expr_string(expr);
                                 }
                             }
                             _ => {}
                         }
-                    } else if matches!(entry.key.as_str(), "value" | "bind" | "text" | "model") {
-                        if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) =
-                            &entry.value
-                        {
-                            if let ExprKind::Field { base, name } = &expr.kind {
-                                if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") {
-                                    bind_field = Some(name.name.clone());
-                                }
-                            }
-                        }
                     }
                 }
+
+                let is_input = matches!(el.tag.as_str(), "input" | "text_input");
+                let text_index = if el.tag == "text" {
+                    let idx = *text_cursor;
+                    *text_cursor += 1;
+                    Some(idx)
+                } else {
+                    None
+                };
+
+                let flat_node = VerifiedWidgetElement {
+                    tag: el.tag.clone(),
+                    label: label.clone(),
+                    is_input,
+                    onclick_msg: onclick_msg.clone(),
+                    member_path: member.clone(),
+                    placeholder: placeholder.clone().or_else(|| {
+                        if is_input {
+                            label.clone()
+                        } else {
+                            None
+                        }
+                    }),
+                    bind_field: bind_field.clone(),
+                    style: style.clone(),
+                    text_index,
+                    src,
+                    cond,
+                    for_var,
+                    for_source,
+                    options,
+                    min_val,
+                    max_val,
+                    page_id,
+                    else_children: Vec::new(),
+                    children: Vec::new(),
+                };
+                if el.tag == "button" || is_input {
+                    flat_inputs_buttons.push(flat_node.clone());
+                }
+
+                let children =
+                    collect_widget_tree(&el.items, &member, flat_inputs_buttons, text_cursor);
+                tree.push(VerifiedWidgetElement {
+                    children,
+                    ..flat_node
+                });
             }
-
-            let is_input = matches!(el.tag.as_str(), "input" | "text_input");
-            let text_index = if el.tag == "text" {
-                let idx = *text_cursor;
-                *text_cursor += 1;
-                Some(idx)
-            } else {
-                None
-            };
-
-            let flat_node = VerifiedWidgetElement {
-                tag: el.tag.clone(),
-                label: label.clone(),
-                is_input,
-                onclick_msg: onclick_msg.clone(),
-                member_path: member.clone(),
-                placeholder: placeholder.clone().or_else(|| {
-                    if is_input {
-                        label.clone()
-                    } else {
-                        None
-                    }
-                }),
-                bind_field: bind_field.clone(),
-                style: style.clone(),
-                text_index,
-                children: Vec::new(),
-            };
-            if el.tag == "button" || is_input {
-                flat_inputs_buttons.push(flat_node.clone());
+            ComponentViewItem::Cond(c) => {
+                let idx = *tag_counts.entry("if".to_string()).or_insert(0);
+                tag_counts.insert("if".to_string(), idx + 1);
+                let mut member = prefix.to_vec();
+                member.push(format!("if[{idx}]"));
+                let then_children =
+                    collect_widget_tree(&c.then_items, &member, flat_inputs_buttons, text_cursor);
+                let else_children =
+                    collect_widget_tree(&c.else_items, &member, flat_inputs_buttons, text_cursor);
+                tree.push(VerifiedWidgetElement {
+                    tag: "if".to_string(),
+                    label: None,
+                    is_input: false,
+                    onclick_msg: None,
+                    member_path: member,
+                    placeholder: None,
+                    bind_field: None,
+                    style: None,
+                    text_index: None,
+                    src: None,
+                    cond: extract_expr_string(&c.cond),
+                    for_var: None,
+                    for_source: None,
+                    options: Vec::new(),
+                    min_val: None,
+                    max_val: None,
+                    page_id: None,
+                    else_children,
+                    children: then_children,
+                });
             }
-
-            let children =
-                collect_widget_tree(&el.items, &member, flat_inputs_buttons, text_cursor);
-            tree.push(VerifiedWidgetElement {
-                children,
-                ..flat_node
-            });
+            ComponentViewItem::For(f) => {
+                let idx = *tag_counts.entry("for".to_string()).or_insert(0);
+                tag_counts.insert("for".to_string(), idx + 1);
+                let mut member = prefix.to_vec();
+                member.push(format!("for[{idx}]"));
+                let children =
+                    collect_widget_tree(&f.items, &member, flat_inputs_buttons, text_cursor);
+                tree.push(VerifiedWidgetElement {
+                    tag: "for".to_string(),
+                    label: None,
+                    is_input: false,
+                    onclick_msg: None,
+                    member_path: member,
+                    placeholder: None,
+                    bind_field: None,
+                    style: None,
+                    text_index: None,
+                    src: None,
+                    cond: None,
+                    for_var: Some(f.value.clone()),
+                    for_source: extract_expr_string(&f.iter),
+                    options: Vec::new(),
+                    min_val: None,
+                    max_val: None,
+                    page_id: None,
+                    else_children: Vec::new(),
+                    children,
+                });
+            }
+            _ => {}
         }
     }
     tree
@@ -680,4 +871,111 @@ fn extract_scene_shapes(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_extended_app_controls_and_metadata() {
+        let src = r#"// @theme Solarized dark
+widget TaskFlow {
+    msg {
+        Refresh
+    }
+    model {
+        var count int = 2
+    }
+    on {
+        .Refresh -> { .count += 1 }
+    }
+    view {
+        col {
+            style: "p-4 gap-3"
+            row {
+                image "Logo" {
+                    src: "assets/logo.png"
+                }
+                text "TaskFlow · Page #{kv.active_page} · #{todos.done}/#{todos.total}" {
+                    style: "text-xl"
+                }
+                progress "Done" {
+                    bind: "@todos.ratio"
+                    min: 0
+                    max: 1
+                }
+            }
+            tabs {
+                options: "tasks|settings"
+                page "Tasks" {
+                    id: "tasks"
+                    card {
+                        row {
+                            input "Add task..." {
+                                bind: "new_task"
+                                placeholder: "Write a task..."
+                            }
+                            button "Add" {
+                                onclick: "@list:add:todos:new_task"
+                            }
+                        }
+                        select "Filter" {
+                            bind: "filter"
+                            options: "All|Active|Done"
+                        }
+                        scrollable {
+                            list {
+                                source: "todos"
+                            }
+                        }
+                    }
+                }
+                page "Settings" {
+                    id: "settings"
+                    checkbox "Compact Mode" {
+                        bind: "compact_mode"
+                    }
+                    switch "Desktop Notifications" {
+                        bind: "notify_enabled"
+                    }
+                    slider "Font Size" {
+                        bind: "font_scale"
+                        min: 12
+                        max: 24
+                    }
+                    text "Compact UI active" {
+                        when: "compact_mode == true"
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+        let mut files = BTreeMap::new();
+        files.insert("src/main.at".to_string(), src.to_string());
+        let verified = LanguagePort::verify_project(&files)
+            .unwrap_or_else(|diags| panic!("verify_project failed: {diags:?}"));
+        let VerifiedKind::UiWidget { view_tree, .. } = verified.kind else {
+            panic!("expected UiWidget");
+        };
+        assert_eq!(view_tree[0].tag, "col");
+        let tabs = view_tree[0]
+            .children
+            .iter()
+            .find(|n| n.tag == "tabs")
+            .expect("tabs node");
+        assert_eq!(tabs.options, vec!["tasks", "settings"]);
+        assert_eq!(tabs.children.len(), 2);
+        assert_eq!(tabs.children[0].page_id.as_deref(), Some("tasks"));
+        assert_eq!(tabs.children[1].page_id.as_deref(), Some("settings"));
+        let settings_children = &tabs.children[1].children;
+        assert!(settings_children
+            .iter()
+            .any(|n| n.tag == "slider" && n.min_val == Some(12.0) && n.max_val == Some(24.0)));
+        assert!(settings_children
+            .iter()
+            .any(|n| n.tag == "text" && n.cond.as_deref() == Some("compact_mode == true")));
+    }
 }

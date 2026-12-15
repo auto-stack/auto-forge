@@ -37,6 +37,6 @@
 | [031](archive/031-character-foundry-and-wardrobe-gear-studio.md) | AutoForge Character Foundry & Gear · 人物捏脸随机生成器与衣物装备工坊 | r1 | completed 7/7 (archived) |
 | [032](archive/032-skeleton-skinning-and-ik-editor.md) | AutoForge Skeleton, Skinning & IK · 2D/3D骨骼、蒙皮与IK编辑器 | r1 | completed 7/7 (archived) |
 | [033](archive/033-fx-lighting-inputmap-and-play-debug-overlay.md) | AutoForge FX, InputMap & Debug · 粒子光影、键位映射与Play调试叠层 | r1 | completed 7/7 (archived) |
-| [034](034-production-app-controls-lists-and-persistence.md) | AutoForge Production App Controls · 实用App动态控件、列表渲染与本地持久化 | r1 | drafting 0/7 |
+| [034](archive/034-production-app-controls-lists-and-persistence.md) | AutoForge Production App Controls · 实用App动态控件、列表渲染与本地持久化 | r1 | completed 7/7 (archived) |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。

@@ -28,7 +28,7 @@ pub struct StandaloneBundleRequest {
     pub bundle_root: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BundleWidgetNode {
     pub tag: String,
     #[serde(default)]
@@ -44,6 +44,24 @@ pub struct BundleWidgetNode {
     #[serde(default)]
     pub text_index: Option<usize>,
     #[serde(default)]
+    pub src: Option<String>,
+    #[serde(default)]
+    pub cond: Option<String>,
+    #[serde(default)]
+    pub for_var: Option<String>,
+    #[serde(default)]
+    pub for_source: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub min_val: Option<f32>,
+    #[serde(default)]
+    pub max_val: Option<f32>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub else_children: Vec<BundleWidgetNode>,
+    #[serde(default)]
     pub children: Vec<BundleWidgetNode>,
 }
 
@@ -57,6 +75,15 @@ impl BundleWidgetNode {
             bind_field: el.bind_field.clone(),
             style: el.style.clone(),
             text_index: el.text_index,
+            src: el.src.clone(),
+            cond: el.cond.clone(),
+            for_var: el.for_var.clone(),
+            for_source: el.for_source.clone(),
+            options: el.options.clone(),
+            min_val: el.min_val,
+            max_val: el.max_val,
+            page_id: el.page_id.clone(),
+            else_children: el.else_children.iter().map(Self::from_verified).collect(),
             children: el.children.iter().map(Self::from_verified).collect(),
         }
     }
@@ -96,7 +123,7 @@ pub struct BundleFxConfig2d {
     pub audio_map_path: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -125,7 +152,7 @@ fn extract_bundle_ui_presentation(req: &OutputRequest) -> Option<BundleUiPresent
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StandaloneBundleManifest {
     pub format: String,
     pub product_name: String,
@@ -456,6 +483,23 @@ pub fn build_standalone_bundle(
         fs::copy(&req.player_exe_path, stage_dir.join(&exe_file))?;
 
         let ui_presentation = if output_manifest.shape == ProductShape::WidgetApp {
+            let src_data = inner_req.source_package_dir.join("app_data.json");
+            if src_data.is_file() {
+                let _ = fs::copy(&src_data, stage_dir.join("app_data.json"));
+            }
+            let src_assets = inner_req.source_package_dir.join("assets");
+            if src_assets.is_dir() {
+                let dst_assets = stage_dir.join("assets");
+                let _ = fs::create_dir_all(&dst_assets);
+                if let Ok(entries) = fs::read_dir(&src_assets) {
+                    for ent in entries.flatten() {
+                        let p = ent.path();
+                        if p.is_file() {
+                            let _ = fs::copy(&p, dst_assets.join(ent.file_name()));
+                        }
+                    }
+                }
+            }
             extract_bundle_ui_presentation(&inner_req)
         } else {
             None

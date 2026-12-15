@@ -91,7 +91,7 @@
 > |---|---|---|
 > | **PLAN-028** · Minimalist Default Launcher & Menu-Driven Config Windows | `PLAN-026`、`PLAN-027` | **已完成并合入 `main`**（`plan028_minimal_ui` `3/3` 全绿，启动页默认仅保留三选一与 Prompt 输入，Studio 默认收起工作台与检查器，设置/项目/导出等配置收口至菜单弹窗并沉淀 `SD-MINUI-01` 规范，见 [028](../plans/archive/028-minimalist-default-ui-and-menu-modals.md)） |
 >
-> **第四波（Wave 4 · 029–034 · Godot 级创作工坊与实用 App 完整能力）**：按 `029 → 030 → 031 → 032 → 033 → 034` 顺序实施，设计见 [Wave 4 设计](../design/wave4-game-and-app-studios.md)。
+> **第四波（Wave 4 · 029–034 · Godot 级创作工坊与实用 App 完整能力）**：按 `029 → 030 → 031 → 032 → 033 → 034` 顺序实施 — **已全部实施、复审、归档并合入 `main`**，设计见 [Wave 4 设计](../design/wave4-game-and-app-studios.md)。
 >
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
@@ -100,6 +100,6 @@
 > | **PLAN-031** · Character Foundry & Wardrobe/Gear Studio | `PLAN-030` | **已完成并合入 `main`**（`plan031_character_gear` `3/3` 全绿，`PaperDollRig` 多层纸娃娃合成与 `ItemRegistry` 装备绑定、`Character Foundry` Seed 随机/批量 NPC 生成、`Wardrobe & Gear Studio` 槽位换装/调色/属性与冷包 `BundleCharacter2d`/`forge-player.exe` 同源渲染，沉淀 `SD-CHAR2D-01`，见 [031](../plans/archive/031-character-foundry-and-wardrobe-gear-studio.md)） |
 > | **PLAN-032** · Skeleton, Skinning & IK Editor | `PLAN-031` | **已完成并合入 `main`**（`plan032_skeleton_skinning` `3/3` 全绿，`Skeleton2d` 层级树、`SkeletonMeshDeformer2d` 线性混合蒙皮热力图涂刷、`TwoBone`/`FABRIK`/`CCD` 2D/3D IK 与关键帧烘焙精灵帧、冷包 `BundleRig2d`/`forge-player.exe` 同源渲染，沉淀 `SD-RIG-01`，见 [032](../plans/archive/032-skeleton-skinning-and-ik-editor.md)） |
 > | **PLAN-033** · FX, 2D Lighting, InputMap & Play Debug Overlay | `PLAN-029` | **已完成并合入 `main`**（`plan033_fx_and_debug` `3/3` 全绿，`ParticleEmitter2d` + `DayNightCurve2D`/`PointLight2d` `FX & Lighting Studio`、`InputMap` 动作重绑定 + `AudioEngine` SFX 事件触发、`F3` Play Debug 叠层、冷包 `BundleFxConfig2d`/`forge-player --debug-overlay` 同源运行与 `SD-FXDBG-01` 规范沉淀，见 [033](../plans/archive/033-fx-lighting-inputmap-and-play-debug-overlay.md)） |
-> | **PLAN-034** · Production App Controls, Lists & Persistence | `PLAN-027`、`PLAN-028` | `for` 动态列表/滚动/`if` 分支、`image`/`switch`/`select`/多页导航与冷包本地数据持久化（见 [034](../plans/034-production-app-controls-lists-and-persistence.md)） |
+> | **PLAN-034** · Production App Controls, Lists & Persistence | `PLAN-027`、`PLAN-028` | **已完成并合入 `main`**（`plan034_app_controls_persistence` `2/2` 全绿，`VerifiedWidgetElement` + `BundleWidgetNode` 扩展 `scrollable`/`tabs`/`page`/`checkbox`/`switch`/`select`/`slider`/`progress`/`image`/`if`/`for`、`AppDataStore` `app_data.json` KV/列表持久化、TaskFlow 待办清单 Studio 与 `forge-player.exe` 冷启动跨进程同源验证与 `SD-APPUI-01` 规范沉淀，见 [034](../plans/archive/034-production-app-controls-lists-and-persistence.md)） |
 >
 > **第五波（Wave 5 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；继续保持具名 `NOT_RUN`。

@@ -86,7 +86,7 @@ struct OutputManifest {
     entry_module: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BundleWidgetNode {
     pub tag: String,
     #[serde(default)]
@@ -102,10 +102,28 @@ pub(crate) struct BundleWidgetNode {
     #[serde(default)]
     pub text_index: Option<usize>,
     #[serde(default)]
+    pub src: Option<String>,
+    #[serde(default)]
+    pub cond: Option<String>,
+    #[serde(default)]
+    pub for_var: Option<String>,
+    #[serde(default)]
+    pub for_source: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub min_val: Option<f32>,
+    #[serde(default)]
+    pub max_val: Option<f32>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub else_children: Vec<BundleWidgetNode>,
+    #[serde(default)]
     pub children: Vec<BundleWidgetNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -317,7 +335,9 @@ struct CliArgs {
     smoke_out: Option<PathBuf>,
     report: Option<PathBuf>,
     bundle_dir: Option<PathBuf>,
+    data_file: Option<PathBuf>,
     send_messages: Vec<String>,
+    app_actions: Vec<String>,
     width: u32,
     height: u32,
 }
@@ -336,7 +356,9 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
     let mut smoke_out: Option<PathBuf> = None;
     let mut report: Option<PathBuf> = None;
     let mut bundle_dir: Option<PathBuf> = None;
+    let mut data_file: Option<PathBuf> = None;
     let mut send_messages: Vec<String> = Vec::new();
+    let mut app_actions: Vec<String> = Vec::new();
     let mut width: u32 = 960;
     let mut height: u32 = 640;
 
@@ -344,6 +366,18 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
         match arg.as_str() {
             "--verify" | "--smoke" => verify = true,
             "--debug-overlay" => debug_overlay = true,
+            "--data-file" => {
+                let p = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--data-file`".into()))?;
+                data_file = Some(PathBuf::from(p));
+            }
+            "--app-action" => {
+                let act = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--app-action`".into()))?;
+                app_actions.push(act);
+            }
             "--smoke-frames" => {
                 let raw = args
                     .next()
@@ -410,7 +444,9 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
         smoke_out,
         report,
         bundle_dir,
+        data_file,
         send_messages,
+        app_actions,
         width: width.max(320),
         height: height.max(240),
     })
@@ -2310,9 +2346,298 @@ pub fn check_non_blank_png(label: &str, png: &[u8]) -> Result<(), PlayerError> {
     runtime_ui::check_non_blank_rgba(label, img.as_raw())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ColdAppListItem {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub tag: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ColdAppDataStore {
+    pub schema: String,
+    #[serde(default)]
+    pub kv: BTreeMap<String, String>,
+    #[serde(default)]
+    pub lists: BTreeMap<String, Vec<ColdAppListItem>>,
+}
+
+impl Default for ColdAppDataStore {
+    fn default() -> Self {
+        let mut kv = BTreeMap::new();
+        kv.insert("active_page".to_string(), "tasks".to_string());
+        kv.insert("filter".to_string(), "All".to_string());
+        kv.insert("compact_mode".to_string(), "false".to_string());
+        kv.insert("notify_enabled".to_string(), "true".to_string());
+        kv.insert("font_scale".to_string(), "16".to_string());
+        let mut lists = BTreeMap::new();
+        lists.insert(
+            "todos".to_string(),
+            vec![
+                ColdAppListItem {
+                    id: "1".to_string(),
+                    title: "Design AutoUI theme tokens".to_string(),
+                    done: true,
+                    tag: "UI".to_string(),
+                },
+                ColdAppListItem {
+                    id: "2".to_string(),
+                    title: "Wire dynamic scrollable list".to_string(),
+                    done: false,
+                    tag: "App".to_string(),
+                },
+            ],
+        );
+        Self {
+            schema: "forge.app_data.v1".to_string(),
+            kv,
+            lists,
+        }
+    }
+}
+
+impl ColdAppDataStore {
+    pub fn load_or_default(path: &Path) -> Self {
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        serde_json::from_slice::<Self>(&bytes)
+            .ok()
+            .filter(|d| d.schema == "forge.app_data.v1")
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("create app_data dir: {e}"))?;
+            }
+        }
+        let json =
+            serde_json::to_string_pretty(self).map_err(|e| format!("serialize app_data: {e}"))?;
+        fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+
+    pub fn get_str(&self, key: &str) -> Option<&str> {
+        self.kv.get(key).map(String::as_str)
+    }
+
+    pub fn set_str(&mut self, key: impl Into<String>, val: impl Into<String>) {
+        self.kv.insert(key.into(), val.into());
+    }
+
+    pub fn get_bool(&self, key: &str, default_val: bool) -> bool {
+        self.kv
+            .get(key)
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes" | "on"
+                )
+            })
+            .unwrap_or(default_val)
+    }
+
+    pub fn set_bool(&mut self, key: impl Into<String>, value: bool) {
+        self.kv
+            .insert(key.into(), if value { "true" } else { "false" }.to_string());
+    }
+
+    pub fn get_f32(&self, key: &str, default_val: f32) -> f32 {
+        self.kv
+            .get(key)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(default_val)
+    }
+
+    pub fn set_f32(&mut self, key: impl Into<String>, value: f32) {
+        let formatted = if (value.fract()).abs() < 0.05 {
+            format!("{:.0}", value)
+        } else {
+            format!("{:.2}", value)
+        };
+        self.kv.insert(key.into(), formatted);
+    }
+
+    pub fn filtered_list_items(&self, list_name: &str) -> Vec<&ColdAppListItem> {
+        let filter = self
+            .kv
+            .get("filter")
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "all".to_string());
+        self.lists
+            .get(list_name)
+            .map(|v| {
+                v.iter()
+                    .filter(|it| match filter.as_str() {
+                        "active" => !it.done,
+                        "done" => it.done,
+                        _ => true,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn completion_ratio(&self, list_name: &str) -> f32 {
+        let items = self.lists.get(list_name).map(Vec::as_slice).unwrap_or(&[]);
+        if items.is_empty() {
+            return 0.0;
+        }
+        let done = items.iter().filter(|it| it.done).count();
+        done as f32 / items.len() as f32
+    }
+
+    pub fn eval_condition(&self, cond: &str) -> bool {
+        let expr = cond.trim();
+        if expr.is_empty() {
+            return true;
+        }
+        let lookup = |k: &str| -> String {
+            let clean = k.trim().trim_start_matches("kv.").trim_start_matches('.');
+            self.kv.get(clean).cloned().unwrap_or_default()
+        };
+        if let Some((lhs, rhs)) = expr.split_once("==") {
+            return lookup(lhs)
+                .eq_ignore_ascii_case(rhs.trim().trim_matches('"').trim_matches('\''));
+        }
+        if let Some((lhs, rhs)) = expr.split_once("!=") {
+            return !lookup(lhs)
+                .eq_ignore_ascii_case(rhs.trim().trim_matches('"').trim_matches('\''));
+        }
+        if let Some(rest) = expr.strip_prefix('!') {
+            return matches!(
+                lookup(rest).trim().to_ascii_lowercase().as_str(),
+                "" | "false" | "0" | "no" | "off"
+            );
+        }
+        !matches!(
+            lookup(expr).trim().to_ascii_lowercase().as_str(),
+            "" | "false" | "0" | "no" | "off"
+        )
+    }
+
+    pub fn interpolate_template(&self, input: &str) -> String {
+        let mut out = input.to_string();
+        for (k, v) in &self.kv {
+            for pat in [format!("${{kv.{k}}}"), format!("#{{kv.{k}}}")] {
+                if out.contains(&pat) {
+                    out = out.replace(&pat, v);
+                }
+            }
+        }
+        for (list_name, items) in &self.lists {
+            let done = items.iter().filter(|it| it.done).count();
+            let total = items.len();
+            let pct = ((done * 100) + total / 2).checked_div(total).unwrap_or(0);
+            for prefix in ["${@", "#{", "${"] {
+                out = out
+                    .replace(&format!("{prefix}{list_name}.done}}"), &done.to_string())
+                    .replace(&format!("{prefix}{list_name}.total}}"), &total.to_string())
+                    .replace(&format!("{prefix}{list_name}.pct}}"), &format!("{pct}%"));
+            }
+        }
+        out
+    }
+
+    pub fn dispatch_action(&mut self, action: &str, drafts: &mut BTreeMap<String, String>) -> bool {
+        let act = action.trim();
+        if let Some(page) = act.strip_prefix("@page:") {
+            self.set_str("active_page", page.trim());
+            return true;
+        }
+        if let Some(rest) = act.strip_prefix("@list:add:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            let list_name = parts.first().copied().unwrap_or("todos");
+            let source = parts.get(1).copied().unwrap_or("new_task");
+            let title = drafts
+                .get(source)
+                .cloned()
+                .or_else(|| self.kv.get(source).cloned())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    source
+                        .strip_prefix('=')
+                        .map(str::to_string)
+                        .unwrap_or_default()
+                });
+            let clean = title.trim();
+            if clean.is_empty() {
+                return false;
+            }
+            let entries = self.lists.entry(list_name.to_string()).or_default();
+            let next_num = entries
+                .iter()
+                .filter_map(|it| it.id.parse::<u64>().ok())
+                .max()
+                .unwrap_or(entries.len() as u64)
+                + 1;
+            entries.push(ColdAppListItem {
+                id: next_num.to_string(),
+                title: clean.to_string(),
+                done: false,
+                tag: "Task".to_string(),
+            });
+            drafts.insert(source.to_string(), String::new());
+            self.set_str(source, "");
+            return true;
+        }
+        if let Some(rest) = act.strip_prefix("@list:toggle:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                if let Some(entries) = self.lists.get_mut(parts[0]) {
+                    if let Some(it) = entries.iter_mut().find(|i| i.id == parts[1]) {
+                        it.done = !it.done;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@list:delete:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                if let Some(entries) = self.lists.get_mut(parts[0]) {
+                    let before = entries.len();
+                    entries.retain(|i| i.id != parts[1]);
+                    return entries.len() < before;
+                }
+            }
+            return false;
+        }
+        if let Some(list_name) = act.strip_prefix("@list:clear_done:") {
+            if let Some(entries) = self.lists.get_mut(list_name.trim()) {
+                let before = entries.len();
+                entries.retain(|i| !i.done);
+                return entries.len() < before;
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@kv:set:") {
+            if let Some((k, v)) = rest.split_once('=') {
+                self.set_str(k.trim(), v.trim());
+                return true;
+            }
+            return false;
+        }
+        if let Some(k) = act.strip_prefix("@kv:toggle:") {
+            let cur = self.get_bool(k.trim(), false);
+            self.set_bool(k.trim(), !cur);
+            return true;
+        }
+        false
+    }
+}
+
 fn run_verify_bundle(
     bundle_dir: &Path,
     send_messages: &[String],
+    data_file: Option<&Path>,
+    app_actions: &[String],
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, _ui_presentation) = load_bundle_metadata(bundle_dir)?;
     let mut rt = open_cold_runtime(
@@ -2335,6 +2660,24 @@ fn run_verify_bundle(
                     widget.dispatch(msg)?;
                     dispatched.push(msg.clone());
                 }
+            }
+            if !app_actions.is_empty() {
+                let df_path = data_file
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| bundle_dir.join("app_data.json"));
+                let mut store = ColdAppDataStore::load_or_default(&df_path);
+                let mut drafts = BTreeMap::new();
+                for act in app_actions {
+                    if let Some((k, v)) =
+                        act.strip_prefix("@kv:set:").and_then(|s| s.split_once('='))
+                    {
+                        store.set_str(k.trim(), v.trim());
+                        dispatched.push(act.clone());
+                    } else if store.dispatch_action(act, &mut drafts) {
+                        dispatched.push(act.clone());
+                    }
+                }
+                let _ = store.save(&df_path);
             }
             let texts = widget.read_texts()?;
             (texts, dispatched, None)
@@ -2396,6 +2739,7 @@ fn run_verify_bundle(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_smoke_frames_on_dir(
     bundle_dir: &Path,
     frames: u32,
@@ -2403,6 +2747,8 @@ fn run_smoke_frames_on_dir(
     height: u32,
     send_messages: Vec<String>,
     debug_overlay: bool,
+    data_file: Option<PathBuf>,
+    app_actions: Vec<String>,
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, ui_presentation) = load_bundle_metadata(bundle_dir)?;
@@ -2415,7 +2761,9 @@ fn run_smoke_frames_on_dir(
             asset_licenses: manifest.asset_licenses,
             ui_presentation,
             bundle_dir: bundle_dir.to_path_buf(),
+            data_file,
             send_messages,
+            app_actions,
             debug_overlay,
             frames,
             width,
@@ -2473,6 +2821,8 @@ fn main() -> ExitCode {
 
     if let (Some(frames), Some(smoke_out)) = (args.smoke_frames, args.smoke_out) {
         let send_msgs = args.send_messages.clone();
+        let app_acts = args.app_actions.clone();
+        let data_f = args.data_file.clone();
         let dbg_on = args.debug_overlay;
         let res = run_spawned("player-smoke-frames", move || {
             run_smoke_frames_on_dir(
@@ -2482,6 +2832,8 @@ fn main() -> ExitCode {
                 args.height,
                 send_msgs,
                 dbg_on,
+                data_f,
+                app_acts,
                 &smoke_out,
             )
         });
@@ -2506,7 +2858,11 @@ fn main() -> ExitCode {
 
     if args.verify {
         let send_msgs = args.send_messages.clone();
-        let res = run_spawned("player-verify", move || run_verify_bundle(&dir, &send_msgs));
+        let app_acts = args.app_actions.clone();
+        let data_f = args.data_file.clone();
+        let res = run_spawned("player-verify", move || {
+            run_verify_bundle(&dir, &send_msgs, data_f.as_deref(), &app_acts)
+        });
         return match res {
             Ok(rep) => {
                 if let Err(e) = write_report_if_requested(args.report.as_deref(), &rep) {
@@ -2546,6 +2902,7 @@ fn main() -> ExitCode {
         manifest.backend,
         ui_presentation,
         dir,
+        args.data_file,
         rt,
         args.width,
         args.height,
