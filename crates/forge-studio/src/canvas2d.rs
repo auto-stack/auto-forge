@@ -3,8 +3,8 @@
 use crate::fx_debug_studio::PlayDebugSnapshot;
 use agp::render2d::tileset::TileSetV2;
 use forge_runtime::{
-    parse_cell_key, ForgeFxLightingDoc, ForgeTileMapDoc, Fx2dPresetKind, VerifiedSceneShape,
-    ViewportTransform,
+    parse_cell_key, ForgeFxLightingDoc, ForgeTileMapDoc, Fx2dPresetKind, Gameplay2dDrawState,
+    Gameplay2dOutcome, VerifiedSceneShape, ViewportTransform,
 };
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::image::Handle as ImageHandle;
@@ -51,7 +51,8 @@ pub fn find_sprite_for_shape<'a>(
     }) {
         return Some(h);
     }
-    if lower.contains("ground") || lower.contains("floor") || lower.contains("backdrop") {
+    let is_actor = lower == "hero" || lower == "scout" || lower == "player" || lower == "actor";
+    if !is_actor {
         return None;
     }
     sprites
@@ -262,6 +263,7 @@ pub struct Canvas2dProgram {
     pub play_hud_line: Option<String>,
     pub fx_lighting: Option<ForgeFxLightingDoc>,
     pub fx_particles: Vec<CanvasParticleDot>,
+    pub gameplay_draw: Option<Gameplay2dDrawState>,
     pub debug_overlay: Option<PlayDebugSnapshot>,
 }
 
@@ -333,7 +335,8 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         let draw_shape = |frame: &mut Frame<iced_wgpu::Renderer>,
                           idx: usize,
                           shape: &VerifiedSceneShape,
-                          selected_center: &mut Option<Point>| {
+                          selected_center: &mut Option<Point>,
+                          hero_center: &mut Option<Point>| {
             let (wx, wy) = match &self.gizmo_preview_pos {
                 Some((name, pos)) if *name == shape.instance_name => (pos[0], pos[1]),
                 _ => (shape.x, shape.y),
@@ -345,9 +348,11 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             let fill_color = resolve_shape_color(shape, idx);
 
             let lower_inst = shape.instance_name.to_ascii_lowercase();
-            let sprite_opt = if (lower_inst == "scout" || lower_inst == "player")
-                && self.actor_sprite_override.is_some()
-            {
+            let is_hero = lower_inst == "scout" || lower_inst == "player" || lower_inst == "hero";
+            if is_hero {
+                *hero_center = Some(center);
+            }
+            let sprite_opt = if is_hero && self.actor_sprite_override.is_some() {
                 self.actor_sprite_override.as_ref()
             } else {
                 find_sprite_for_shape(&shape.instance_name, &self.sprites)
@@ -396,10 +401,17 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         };
 
         let mut selected_center: Option<Point> = None;
+        let mut hero_center: Option<Point> = None;
         for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
             let lower = shape.instance_name.to_ascii_lowercase();
             if lower == "ground" || lower == "floor" {
-                draw_shape(&mut frame, idx, shape, &mut selected_center);
+                draw_shape(
+                    &mut frame,
+                    idx,
+                    shape,
+                    &mut selected_center,
+                    &mut hero_center,
+                );
             }
         }
 
@@ -458,7 +470,13 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
             let lower = shape.instance_name.to_ascii_lowercase();
             if lower != "ground" && lower != "floor" {
-                draw_shape(&mut frame, idx, shape, &mut selected_center);
+                draw_shape(
+                    &mut frame,
+                    idx,
+                    shape,
+                    &mut selected_center,
+                    &mut hero_center,
+                );
             }
         }
 
@@ -527,6 +545,135 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             }
         }
 
+        if let Some(gp) = &self.gameplay_draw {
+            // Exit portal
+            let portal_c = world_to_canvas(
+                gp.portal_pos[0],
+                gp.portal_pos[1],
+                &self.viewport,
+                bounds.size(),
+            );
+            let portal_r = (gp.portal_radius * zoom).clamp(10.0, 34.0);
+            let portal_col = if gp.portal_unlocked {
+                Color::from_rgba(0.24, 0.94, 0.62, 0.88)
+            } else {
+                Color::from_rgba(0.45, 0.48, 0.56, 0.52)
+            };
+            frame.fill(&Path::circle(portal_c, portal_r * 0.72), portal_col);
+            frame.stroke(
+                &Path::circle(portal_c, portal_r),
+                Stroke::default()
+                    .with_color(if gp.portal_unlocked {
+                        Color::from_rgb(0.65, 1.0, 0.82)
+                    } else {
+                        Color::from_rgb(0.70, 0.74, 0.80)
+                    })
+                    .with_width(2.4),
+            );
+            frame.fill_text(canvas::Text {
+                content: if gp.portal_unlocked { "EXIT" } else { "LOCKED" }.to_string(),
+                position: Point::new(portal_c.x - 18.0, portal_c.y - portal_r - 16.0),
+                color: Color::from_rgb(0.95, 0.98, 1.0),
+                size: 11.0.into(),
+                ..Default::default()
+            });
+
+            // Collectibles (coin / key / chest)
+            for item in &gp.collectibles {
+                let ic = world_to_canvas(item.pos[0], item.pos[1], &self.viewport, bounds.size());
+                let ir = (item.radius * zoom).clamp(7.0, 20.0);
+                match item.kind {
+                    forge_runtime::CollectibleKind::Coin => {
+                        frame.fill(&Path::circle(ic, ir), Color::from_rgb(0.98, 0.82, 0.22));
+                        frame.stroke(
+                            &Path::circle(ic, ir),
+                            Stroke::default()
+                                .with_color(Color::from_rgb(1.0, 0.95, 0.68))
+                                .with_width(1.6),
+                        );
+                    }
+                    forge_runtime::CollectibleKind::Key => {
+                        frame.fill(
+                            &Path::circle(ic, ir * 0.82),
+                            Color::from_rgb(0.35, 0.88, 0.98),
+                        );
+                        frame.fill_rectangle(
+                            Point::new(ic.x - 3.0, ic.y),
+                            Size::new(6.0, ir * 0.95),
+                            Color::from_rgb(0.62, 0.94, 1.0),
+                        );
+                    }
+                    forge_runtime::CollectibleKind::Chest => {
+                        let cw = ir * 1.8;
+                        let ch = ir * 1.4;
+                        frame.fill_rectangle(
+                            Point::new(ic.x - cw * 0.5, ic.y - ch * 0.5),
+                            Size::new(cw, ch),
+                            Color::from_rgb(0.74, 0.48, 0.22),
+                        );
+                        frame.stroke(
+                            &Path::rectangle(
+                                Point::new(ic.x - cw * 0.5, ic.y - ch * 0.5),
+                                Size::new(cw, ch),
+                            ),
+                            Stroke::default()
+                                .with_color(Color::from_rgb(0.96, 0.80, 0.36))
+                                .with_width(2.0),
+                        );
+                    }
+                    forge_runtime::CollectibleKind::Potion => {
+                        frame.fill(&Path::circle(ic, ir), Color::from_rgb(0.28, 0.92, 0.54));
+                        frame.stroke(
+                            &Path::circle(ic, ir),
+                            Stroke::default()
+                                .with_color(Color::from_rgb(0.76, 1.0, 0.86))
+                                .with_width(1.8),
+                        );
+                    }
+                }
+            }
+
+            // Hazards
+            for hz in &gp.hazards {
+                let hc = world_to_canvas(hz.pos[0], hz.pos[1], &self.viewport, bounds.size());
+                let hr = (hz.radius * zoom).clamp(8.0, 22.0);
+                frame.fill(
+                    &Path::circle(hc, hr),
+                    Color::from_rgba(0.92, 0.24, 0.32, 0.90),
+                );
+                frame.stroke(
+                    &Path::circle(hc, hr),
+                    Stroke::default()
+                        .with_color(Color::from_rgb(1.0, 0.62, 0.66))
+                        .with_width(1.8),
+                );
+            }
+
+            // Pickup / hit bursts
+            for dot in &gp.bursts {
+                let dc = world_to_canvas(dot.pos[0], dot.pos[1], &self.viewport, bounds.size());
+                let col = Color::from_rgba(
+                    dot.rgba[0].clamp(0.0, 1.0),
+                    dot.rgba[1].clamp(0.0, 1.0),
+                    dot.rgba[2].clamp(0.0, 1.0),
+                    dot.rgba[3].clamp(0.05, 0.98),
+                );
+                frame.fill(&Path::circle(dc, dot.radius.clamp(2.0, 6.0)), col);
+            }
+
+            // Hero invulnerability halo
+            if gp.invuln_active {
+                if let Some(hero_c) = hero_center {
+                    frame.stroke(
+                        &Path::circle(hero_c, (19.0 * zoom).clamp(14.0, 32.0)),
+                        Stroke::default()
+                            .with_color(Color::from_rgba(1.0, 0.94, 0.42, 0.9))
+                            .with_width(2.5),
+                    );
+                }
+            }
+        }
+
         if self.show_gizmo {
             if let Some(c) = selected_center {
                 let x_tip = Point::new(c.x + GIZMO_2D_LEN_PX, c.y);
@@ -573,6 +720,52 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                 size: 13.0.into(),
                 ..Default::default()
             });
+        }
+
+        if let Some(gp) = &self.gameplay_draw {
+            if gp.outcome != Gameplay2dOutcome::Playing {
+                let title = if gp.outcome == Gameplay2dOutcome::Victory {
+                    "VICTORY!"
+                } else {
+                    "GAME OVER"
+                };
+                let subtitle = format!(
+                    "Score {}  Relics {}/{}  HP {}/{}  |  Press R to Restart",
+                    gp.score, gp.collected_count, gp.total_collectibles, gp.hp, gp.max_hp
+                );
+                let bw = 420.0f32.min((bounds.width - 36.0).max(260.0));
+                let bh = 88.0;
+                let bx = (bounds.width - bw) * 0.5;
+                let by = 54.0;
+                let border_col = if gp.outcome == Gameplay2dOutcome::Victory {
+                    Color::from_rgb(0.28, 0.92, 0.58)
+                } else {
+                    Color::from_rgb(0.95, 0.34, 0.38)
+                };
+                frame.fill_rectangle(
+                    Point::new(bx, by),
+                    Size::new(bw, bh),
+                    Color::from_rgba(0.06, 0.08, 0.14, 0.96),
+                );
+                frame.stroke(
+                    &Path::rectangle(Point::new(bx, by), Size::new(bw, bh)),
+                    Stroke::default().with_color(border_col).with_width(2.2),
+                );
+                frame.fill_text(canvas::Text {
+                    content: title.to_string(),
+                    position: Point::new(bx + 22.0, by + 18.0),
+                    color: border_col,
+                    size: 24.0.into(),
+                    ..Default::default()
+                });
+                frame.fill_text(canvas::Text {
+                    content: subtitle,
+                    position: Point::new(bx + 22.0, by + 56.0),
+                    color: Color::from_rgb(0.92, 0.95, 1.0),
+                    size: 13.0.into(),
+                    ..Default::default()
+                });
+            }
         }
 
         if let Some(dbg) = &self.debug_overlay {

@@ -107,7 +107,7 @@
 > | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
 > |---|---|---|
 > | **PLAN-035** · One-Sentence AI Pipeline, Wave 4 DSL & Async Self-Repair | `PLAN-028`、`PLAN-033`、`PLAN-034` | **已完成并合入 `main`**（`plan035_ai_pipeline` `4/4` 全绿 + 真实 LLM 一句话生成 `FocusBuddy` 在线烟测通过，`SD-AIPIPE-01` 规范沉淀，见 [035](../plans/archive/035-one-sentence-ai-pipeline-wave4-dsl-and-async-repair.md)） |
-> | **PLAN-036** · Real 2D Gameplay Loop & TorchKeep Showcase | `PLAN-029`、`PLAN-031`、`PLAN-033`、`PLAN-035` | **已起草（`0/7`）**（`Gameplay2dState` 收集/巡逻伤害/终点通关/重开、Play 平滑相机跟随与 HUD、端到端打造 2D 小游戏 `torchkeep.exe` 通关及同源冷启动验证，见 [036](../plans/036-real-2d-game-loop-and-torchkeep-showcase.md)） |
+> | **PLAN-036** · Real 2D Gameplay Loop & TorchKeep Showcase | `PLAN-029`、`PLAN-031`、`PLAN-033`、`PLAN-035` | **已完成并合入 `main`**（`plan036_torchkeep_2d_showcase` `2/2` 与 `forge-runtime` `13/13` 全绿，`Gameplay2dRuntime` + `BundleGameplay2d` + 冷启动 `torchkeep.exe` 同源收集通关、4 张实机视觉核验、`topdown_source_pairs` `file_stem` 修复与 `SD-GAME2D-01` 规范沉淀，见 [036](../plans/archive/036-real-2d-game-loop-and-torchkeep-showcase.md)） |
 > | **PLAN-037** · Real Desktop App Timers, Ergonomics & FocusFlow Showcase | `PLAN-034`、`PLAN-035` | **已起草（`0/7`）**（`app_data` 实时倒计时 `@timer:*`、回车提交、搜索过滤、标签循环、独立包继承标题/主题/种子数据，端到端打造桌面 App `focusflow.exe` 并跨重启持久化验证，见 [037](../plans/037-real-desktop-app-timers-ergonomics-and-focusflow-showcase.md)） |
 > | **PLAN-038** · Windows UX Polish, CJK Hardening & Real Acceptance | `PLAN-036`、`PLAN-037` | **已起草（`0/7`）**（移除 Launcher 调试串优化 Trial 摘要、断网/缺 Key 引导、中文 CJK 与含中文/空格路径加固、快捷键与多分辨率自适应、双成品综合视觉验收，见 [038](../plans/038-windows-ux-polish-cjk-hardening-and-real-acceptance.md)） |
 >

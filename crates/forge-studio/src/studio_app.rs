@@ -50,9 +50,10 @@ use forge_runtime::sprite_anim2d::{
     FacingDir, SpriteAnimGraph, DEFAULT_ANIM_REL, DEFAULT_GENERATED_SHEET_REL,
 };
 use forge_runtime::{
-    extract_project_theme_directive, AppDataStore, ComponentFieldValue, ForgeTileMapDoc,
+    extract_project_theme_directive, load_gameplay2d_doc, AppDataStore, ComponentFieldValue,
+    ForgeGameplay2dDoc, ForgeTileMapDoc, Gameplay2dDrawState, Gameplay2dOutcome, Gameplay2dRuntime,
     MotionMode2d, Play2dWorld, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
-    VerifiedWidgetElement, ViewportTransform, DEFAULT_APP_DATA_REL,
+    VerifiedWidgetElement, ViewportTransform, DEFAULT_APP_DATA_REL, DEFAULT_GAMEPLAY2D_REL,
 };
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
@@ -120,6 +121,7 @@ pub struct ProductSurfaceUi {
     pub play_hud_line: Option<String>,
     pub fx_lighting: Option<ForgeFxLightingDoc>,
     pub fx_particles: Vec<CanvasParticleDot>,
+    pub gameplay_draw: Option<Gameplay2dDrawState>,
     pub play_debug: Option<PlayDebugSnapshot>,
     pub scene_shapes: Vec<VerifiedSceneShape>,
     pub viewport: ViewportTransform,
@@ -164,6 +166,7 @@ impl Default for ProductSurfaceUi {
             play_hud_line: None,
             fx_lighting: None,
             fx_particles: Vec::new(),
+            gameplay_draw: None,
             play_debug: None,
             scene_shapes: Vec::new(),
             viewport: ViewportTransform::default(),
@@ -802,6 +805,11 @@ impl SurfaceUi for ProductSurfaceUi {
                     },
                     fx_lighting: self.fx_lighting.clone(),
                     fx_particles: self.fx_particles.clone(),
+                    gameplay_draw: if !self.hud_visible {
+                        self.gameplay_draw.clone()
+                    } else {
+                        None
+                    },
                     debug_overlay: if !self.hud_visible {
                         self.play_debug.clone()
                     } else {
@@ -4408,6 +4416,9 @@ pub struct StudioRuntime {
     pub play_anim_graph: Option<SpriteAnimGraph>,
     pub play_actor_frame: Option<ImageHandle>,
     pub play_hud_summary: Option<String>,
+    pub gameplay_doc: Option<ForgeGameplay2dDoc>,
+    pub play_gameplay: Option<Gameplay2dRuntime>,
+    pub pre_play_viewport: Option<ViewportTransform>,
     pub jobs: BackgroundJobManager,
     pub audio: AudioEngine,
     pub product_events_dispatched: usize,
@@ -4480,6 +4491,9 @@ impl StudioRuntime {
         let rig_studio = RigStudioState::load_for_project(project_root);
         let fx_studio = FxInputStudioState::load_for_project(project_root);
         let app_data = AppDataStore::load_or_default(&project_root.join(DEFAULT_APP_DATA_REL));
+        let gameplay_doc = (session.live.profile == ProjectProfileKind::Scene2D)
+            .then(|| load_gameplay2d_doc(project_root))
+            .flatten();
         let input_state = InputState2D::new(fx_studio.input_doc.clone());
         let mut rt = Self {
             session,
@@ -4511,6 +4525,9 @@ impl StudioRuntime {
             play_anim_graph: None,
             play_actor_frame: None,
             play_hud_summary: None,
+            gameplay_doc,
+            play_gameplay: None,
+            pre_play_viewport: None,
             jobs: BackgroundJobManager::new(),
             audio,
             product_events_dispatched: 0,
@@ -4523,6 +4540,16 @@ impl StudioRuntime {
     }
 
     pub fn handle_play_key(&mut self, key: &str) {
+        if key.eq_ignore_ascii_case("r") && self.play_gameplay.is_some() {
+            if let Some(gp) = self.play_gameplay.as_mut() {
+                gp.reset();
+                self.play_hud_summary = Some(gp.hud_summary());
+            }
+            self.ensure_play_2d_world();
+            self.product_events_dispatched += 1;
+            self.sync_surfaces();
+            return;
+        }
         if let Some(td) = self.topdown.as_mut() {
             let (ix, iy) = match key.to_ascii_lowercase().as_str() {
                 "w" | "arrowup" => (0.0_f32, 1.0_f32),
@@ -4713,6 +4740,12 @@ impl StudioRuntime {
         if self.play_anim_graph.is_none() {
             self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
         }
+        let r_code = normalize_key_to_input_code("r");
+        let r_now = pressed_keys
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("r") || k.eq_ignore_ascii_case("keyr"));
+        let r_just_pressed = r_now && !self.input_held_codes.contains(&r_code);
+
         let mut new_codes = BTreeSet::new();
         for raw in pressed_keys {
             let code = normalize_key_to_input_code(raw);
@@ -4728,6 +4761,21 @@ impl StudioRuntime {
         }
         self.input_held_codes = new_codes;
         self.input_state.step(dt);
+
+        if r_just_pressed && self.play_gameplay.is_some() {
+            if let Some(gp) = self.play_gameplay.as_mut() {
+                gp.reset();
+                self.play_hud_summary = Some(gp.hud_summary());
+            }
+            self.ensure_play_2d_world();
+            self.sync_surfaces();
+            return;
+        }
+        let gameplay_active = self
+            .play_gameplay
+            .as_ref()
+            .map(|g| g.outcome == Gameplay2dOutcome::Playing)
+            .unwrap_or(true);
 
         let mv = self
             .input_state
@@ -4813,27 +4861,62 @@ impl StudioRuntime {
             self.play_actor_frame = sampled_frame_handle(&self.anim_studio.sheet_rgba, graph);
         }
         let mut audio_cue = false;
+        let mut pickup_cue = false;
+        let mut damage_cue = false;
+        let mut victory_cue = false;
         if let Some(world) = self.play_2d_world.as_mut() {
-            if let Ok(step) = world.step_fixed(dt, [ix, iy], jump, 160.0) {
-                audio_cue = step.hit_wall_just_now;
-                let state_tag = if step.on_wall {
-                    "WALL"
-                } else if step.on_floor {
-                    "FLOOR"
-                } else {
-                    "MOVE"
-                };
-                self.play_hud_summary = Some(format!(
+            let mut stepped_ok = false;
+            let mut pos_now = world.player_pos;
+            let mut state_tag = if !gameplay_active { "DONE" } else { "IDLE" };
+            if gameplay_active {
+                if let Ok(step) = world.step_fixed(dt, [ix, iy], jump, 160.0) {
+                    stepped_ok = true;
+                    audio_cue = step.hit_wall_just_now;
+                    pos_now = step.pos;
+                    state_tag = if step.on_wall {
+                        "WALL"
+                    } else if step.on_floor {
+                        "FLOOR"
+                    } else {
+                        "MOVE"
+                    };
+                }
+            } else {
+                stepped_ok = true;
+            }
+            if stepped_ok {
+                let mut hud_line = format!(
                     "PLAY 60Hz | Pos ({:.0}, {:.0}) | {} | Steps {} | Hits {}{}",
-                    step.pos[0],
-                    step.pos[1],
+                    pos_now[0],
+                    pos_now[1],
                     state_tag,
                     world.steps_total,
                     world.wall_hit_count,
                     anim_tag
-                ));
+                );
+                if let Some(gp) = self.play_gameplay.as_mut() {
+                    let gp_ev = gp.step(dt, pos_now);
+                    if !gp_ev.picked_up.is_empty() {
+                        pickup_cue = true;
+                    }
+                    if gp_ev.damaged {
+                        damage_cue = true;
+                    }
+                    if gp_ev.won {
+                        victory_cue = true;
+                    }
+                    hud_line = format!("{} | {}", gp.hud_summary(), hud_line);
+                    if gp.doc.camera_follow {
+                        let alpha = (gp.doc.camera_smooth * dt).clamp(0.05, 1.0);
+                        self.session.viewport.pan_x +=
+                            (pos_now[0] - self.session.viewport.pan_x) * alpha;
+                        self.session.viewport.pan_y +=
+                            (pos_now[1] - self.session.viewport.pan_y) * alpha;
+                    }
+                }
+                self.play_hud_summary = Some(hud_line);
                 let ts = world.tile_size.max(8.0);
-                let mut boxes = vec![[step.pos[0], step.pos[1], 24.0, 24.0]];
+                let mut boxes = vec![[pos_now[0], pos_now[1], 24.0, 24.0]];
                 for (li, layer) in self.tilemap.tilemap.layers.iter().enumerate() {
                     if !layer.visible {
                         continue;
@@ -4861,10 +4944,10 @@ impl StudioRuntime {
                 self.play_debug.fps = (1.0 / dt.max(0.001)).clamp(1.0, 240.0);
                 self.play_debug.frame_ms = dt * 1000.0;
                 self.play_debug.step_count = world.steps_total;
-                self.play_debug.world_pos = step.pos;
+                self.play_debug.world_pos = pos_now;
                 self.play_debug.velocity = world.velocity;
                 self.play_debug.move_vec = [ix, iy];
-                self.play_debug.grounded = step.on_floor;
+                self.play_debug.grounded = world.on_floor;
                 self.play_debug.anim_clip = clip_name;
                 self.play_debug.facing = facing_name;
                 self.play_debug.active_particles = self
@@ -4878,8 +4961,14 @@ impl StudioRuntime {
                 self.play_debug.collider_boxes = boxes;
             }
         }
-        if audio_cue {
+        if audio_cue || damage_cue {
             self.trigger_audio_event("hit");
+        }
+        if pickup_cue {
+            self.trigger_audio_event("pickup");
+        }
+        if victory_cue {
+            self.trigger_audio_event("victory");
         }
         self.sync_surfaces();
     }
@@ -4905,7 +4994,10 @@ impl StudioRuntime {
             .product_ui
             .scene_shapes
             .iter()
-            .find(|s| s.instance_name == "scout" || s.instance_name == "player")
+            .find(|s| {
+                let lower = s.instance_name.to_ascii_lowercase();
+                lower == "scout" || lower == "player" || lower == "hero"
+            })
             .or_else(|| {
                 self.product_ui.scene_shapes.iter().find(|s| {
                     !s.instance_name.contains("ground") && !s.instance_name.contains("floor")
@@ -5160,6 +5252,10 @@ impl StudioRuntime {
             self.play_anim_graph = None;
             self.play_actor_frame = None;
             self.play_hud_summary = None;
+            self.play_gameplay = None;
+            if let Some(vp) = self.pre_play_viewport.take() {
+                self.session.viewport = vp;
+            }
         }
         if let Some(world) = &self.play_2d_world {
             let [sx, sy] = world.player_pos;
@@ -5167,7 +5263,10 @@ impl StudioRuntime {
                 .product_ui
                 .scene_shapes
                 .iter()
-                .position(|s| s.instance_name == "scout" || s.instance_name == "player")
+                .position(|s| {
+                    let lower = s.instance_name.to_ascii_lowercase();
+                    lower == "scout" || lower == "player" || lower == "hero"
+                })
                 .or_else(|| (self.product_ui.scene_shapes.len() > 1).then_some(1));
             if let Some(actor) = actor_idx.and_then(|i| self.product_ui.scene_shapes.get_mut(i)) {
                 actor.x = sx;
@@ -5202,6 +5301,7 @@ impl StudioRuntime {
             None
         };
         self.product_ui.play_hud_line = self.play_hud_summary.clone();
+        self.product_ui.gameplay_draw = self.play_gameplay.as_ref().map(|g| g.draw_snapshot());
         if self.fx_studio.has_persisted_fx {
             self.product_ui.fx_lighting = Some(self.fx_studio.fx_doc.clone());
             self.product_ui.fx_particles = self
@@ -5421,6 +5521,14 @@ impl StudioRuntime {
                     self.input_state = InputState2D::new(self.fx_studio.input_doc.clone());
                     self.play_debug.recent_events.clear();
                     if self.session.live.profile == ProjectProfileKind::Scene2D {
+                        if self.pre_play_viewport.is_none() {
+                            self.pre_play_viewport = Some(self.session.viewport);
+                        }
+                        if let Some(doc) = load_gameplay2d_doc(&self.session.project.roots.root) {
+                            self.gameplay_doc = Some(doc);
+                        }
+                        self.play_gameplay =
+                            self.gameplay_doc.clone().map(Gameplay2dRuntime::from_doc);
                         self.ensure_play_2d_world();
                         self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
                         if self.rig_studio.has_persisted_rig {
@@ -5431,13 +5539,27 @@ impl StudioRuntime {
                                 self.char_studio.preview_facing,
                             ));
                         }
-                        self.play_hud_summary = Some("PLAY 60Hz | Ready (WASD/Arrows)".into());
+                        self.play_hud_summary = Some(
+                            self.play_gameplay
+                                .as_ref()
+                                .map(|gp| {
+                                    format!(
+                                        "{} | PLAY 60Hz | Ready (WASD/Arrows)",
+                                        gp.hud_summary()
+                                    )
+                                })
+                                .unwrap_or_else(|| "PLAY 60Hz | Ready (WASD/Arrows)".into()),
+                        );
                     }
                 } else {
                     self.play_2d_world = None;
                     self.play_anim_graph = None;
                     self.play_actor_frame = None;
                     self.play_hud_summary = None;
+                    self.play_gameplay = None;
+                    if let Some(vp) = self.pre_play_viewport.take() {
+                        self.session.viewport = vp;
+                    }
                 }
             }
             StudioOverlayMsg::CycleThemeFamily => {
@@ -6915,6 +7037,15 @@ impl StudioRuntime {
                 let _ = self.fx_studio.save_input_and_audio(&root);
             }
             self.sync_fx_input_assets();
+            let gp_path = root.join(DEFAULT_GAMEPLAY2D_REL);
+            if gp_path.is_file() {
+                if let Ok(bytes) = std::fs::read(&gp_path) {
+                    self.session
+                        .project
+                        .asset_files
+                        .insert(DEFAULT_GAMEPLAY2D_REL.to_string(), bytes);
+                }
+            }
         } else if self.session.live.profile == ProjectProfileKind::UiWidget {
             let root = self.session.project.roots.root.clone();
             let path = root.join(DEFAULT_APP_DATA_REL);
@@ -7092,6 +7223,9 @@ impl StudioRuntime {
                     .any(|p| p.contains("fx2d") || p.contains("inputmap") || p.contains("sfx"))
                 {
                     self.fx_studio = FxInputStudioState::load_for_project(&root);
+                }
+                if prop.affected_files.iter().any(|p| p.contains("gameplay2d")) {
+                    self.gameplay_doc = load_gameplay2d_doc(&root);
                 }
                 self.restore_selection_after_edit();
                 self.authoring.ai_status = format!("Accepted proposal `{}` cleanly.", prop.job_id);

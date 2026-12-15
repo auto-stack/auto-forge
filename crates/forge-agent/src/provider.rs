@@ -502,7 +502,7 @@ CRITICAL `Scene2D` & Wave 4 2D asset rules:
    - Interactive node instances use `<NodeType> <instance_id> { position: (x, y) size: (w, h) }`.
    - Use pixel coordinates aligned cleanly to a `32.0` grid (e.g. `position: (64.0, 96.0)`, `size: (32.0, 32.0)`).
 3. Inside `on Life.Tick { ... }`: use valid Auto typed `let` declarations (`let ix f32 = input.x()`, `let px f32 = row.world(1, 0)`), `query2d.sweep`, `row.place`, `render2d.spawn`/`frame`. Avoid unsupported operators (`&&`, `||`) and preserve helper signatures when updating an existing `Scene2D` module.
-4. You may also emit or refine `assets/maps/default.tilemap.json` (`schema: "autoforge.tilemap.v1"`) and `assets/fx/default.fx2d.json` (`schema: "forge.fx2d.v1"`) in `edits` when asked to customize terrain, lighting, or particles.
+4. You may also emit or refine `assets/maps/default.tilemap.json` (`schema: "autoforge.tilemap.v1"`), `assets/fx/default.fx2d.json` (`schema: "forge.fx2d.v1"`), and `assets/gameplay/default.gameplay2d.json` (`schema: "forge.gameplay2d.v1"`, collectibles/hazards/portal/title) in `edits` when asked to customize terrain, lighting, particles, or dungeon objectives.
 5. `kind` must be `"Modify"` or `"Create"`. Always return complete file contents."#;
 
 const VIEW3D_SYSTEM_PROMPT: &str = r#"You are AutoForge V2, a precise Auto Language (.at) 3D Scene (`view-3d`) builder.

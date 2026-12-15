@@ -165,6 +165,11 @@ pub(crate) struct BundleFxConfig2d {
     pub audio_map_path: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BundleGameplay2d {
+    gameplay_path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -187,6 +192,8 @@ struct StandaloneBundleManifest {
     rig_2d: Option<BundleRig2d>,
     #[serde(default)]
     fx_config: Option<BundleFxConfig2d>,
+    #[serde(default)]
+    gameplay_2d: Option<BundleGameplay2d>,
 }
 
 fn default_true() -> bool {
@@ -270,6 +277,379 @@ fn load_bundle_tilemap_and_tileset(
     (Some(tilemap), tileset)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColdCollectibleKind {
+    Coin,
+    Chest,
+    Key,
+    Potion,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct ColdCollectibleDef {
+    pub id: String,
+    pub kind: ColdCollectibleKind,
+    pub pos: [f32; 2],
+    #[serde(default = "default_cold_collectible_radius")]
+    pub radius: f32,
+    #[serde(default = "default_cold_collectible_points")]
+    pub points: i32,
+}
+
+fn default_cold_collectible_radius() -> f32 {
+    12.0
+}
+
+fn default_cold_collectible_points() -> i32 {
+    100
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct ColdHazardPatrolDef {
+    pub id: String,
+    pub start_pos: [f32; 2],
+    pub end_pos: [f32; 2],
+    #[serde(default = "default_cold_hazard_speed")]
+    pub speed: f32,
+    #[serde(default = "default_cold_hazard_radius")]
+    pub radius: f32,
+    #[serde(default = "default_cold_hazard_damage")]
+    pub damage: i32,
+}
+
+fn default_cold_hazard_speed() -> f32 {
+    48.0
+}
+
+fn default_cold_hazard_radius() -> f32 {
+    12.0
+}
+
+fn default_cold_hazard_damage() -> i32 {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct ColdGoalPortalDef {
+    pub id: String,
+    pub pos: [f32; 2],
+    #[serde(default = "default_cold_portal_radius")]
+    pub radius: f32,
+    #[serde(default = "default_true")]
+    pub requires_all_collectibles: bool,
+}
+
+fn default_cold_portal_radius() -> f32 {
+    18.0
+}
+
+fn default_cold_max_hp() -> i32 {
+    3
+}
+
+fn default_cold_cam_smooth() -> f32 {
+    8.0
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct ColdGameplay2dDoc {
+    pub title: String,
+    pub objective: String,
+    #[serde(default = "default_cold_max_hp")]
+    pub max_hp: i32,
+    #[serde(default = "default_true")]
+    pub camera_follow: bool,
+    #[serde(default = "default_cold_cam_smooth")]
+    pub camera_smooth: f32,
+    #[serde(default)]
+    pub collectibles: Vec<ColdCollectibleDef>,
+    #[serde(default)]
+    pub hazards: Vec<ColdHazardPatrolDef>,
+    pub portal: ColdGoalPortalDef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColdGameplay2dOutcome {
+    Playing,
+    Victory,
+    GameOver,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ColdGameplayBurstDot {
+    pub pos: [f32; 2],
+    pub vel: [f32; 2],
+    pub age: f32,
+    pub max_age: f32,
+    pub rgba: [f32; 4],
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ColdGameplayCollectibleDraw {
+    pub kind: ColdCollectibleKind,
+    pub pos: [f32; 2],
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ColdGameplayHazardDraw {
+    pub pos: [f32; 2],
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ColdGameplay2dDrawState {
+    pub hp: i32,
+    pub max_hp: i32,
+    pub score: i32,
+    pub collected_count: usize,
+    pub total_collectibles: usize,
+    pub portal_pos: [f32; 2],
+    pub portal_radius: f32,
+    pub portal_unlocked: bool,
+    pub invuln_active: bool,
+    pub outcome: ColdGameplay2dOutcome,
+    pub collectibles: Vec<ColdGameplayCollectibleDraw>,
+    pub hazards: Vec<ColdGameplayHazardDraw>,
+    pub bursts: Vec<ColdGameplayBurstDot>,
+}
+
+pub(crate) struct ColdGameplay2dRuntime {
+    pub doc: ColdGameplay2dDoc,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub score: i32,
+    pub collected_ids: std::collections::BTreeSet<String>,
+    pub invuln_secs: f32,
+    pub hazard_positions: Vec<[f32; 2]>,
+    pub hazard_t: Vec<f32>,
+    pub hazard_dirs: Vec<f32>,
+    pub outcome: ColdGameplay2dOutcome,
+    pub bursts: Vec<ColdGameplayBurstDot>,
+}
+
+fn cold_dist2d(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    (dx * dx + dy * dy).sqrt()
+}
+
+impl ColdGameplay2dRuntime {
+    fn from_doc(doc: ColdGameplay2dDoc) -> Self {
+        let max_hp = doc.max_hp.max(1);
+        let hazard_positions = doc.hazards.iter().map(|h| h.start_pos).collect();
+        let hazard_t = vec![0.0; doc.hazards.len()];
+        let hazard_dirs = vec![1.0; doc.hazards.len()];
+        Self {
+            doc,
+            hp: max_hp,
+            max_hp,
+            score: 0,
+            collected_ids: std::collections::BTreeSet::new(),
+            invuln_secs: 0.0,
+            hazard_positions,
+            hazard_t,
+            hazard_dirs,
+            outcome: ColdGameplay2dOutcome::Playing,
+            bursts: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.hp = self.max_hp.max(1);
+        self.score = 0;
+        self.collected_ids.clear();
+        self.invuln_secs = 0.0;
+        self.hazard_positions = self.doc.hazards.iter().map(|h| h.start_pos).collect();
+        self.hazard_t = vec![0.0; self.doc.hazards.len()];
+        self.hazard_dirs = vec![1.0; self.doc.hazards.len()];
+        self.outcome = ColdGameplay2dOutcome::Playing;
+        self.bursts.clear();
+    }
+
+    fn portal_unlocked(&self) -> bool {
+        !self.doc.portal.requires_all_collectibles
+            || self.collected_ids.len() >= self.doc.collectibles.len()
+    }
+
+    fn spawn_burst(&mut self, center: [f32; 2], rgba: [f32; 4], count: usize) {
+        let total = count.max(4);
+        for i in 0..total {
+            let ang = (i as f32 / total as f32) * std::f32::consts::TAU;
+            let spd = 55.0 + (i % 3) as f32 * 22.0;
+            self.bursts.push(ColdGameplayBurstDot {
+                pos: center,
+                vel: [ang.cos() * spd, ang.sin() * spd],
+                age: 0.0,
+                max_age: 0.45,
+                rgba,
+                radius: 3.4,
+            });
+        }
+    }
+
+    fn step(&mut self, dt: f32, player_pos: [f32; 2]) {
+        let clamped_dt = if dt.is_finite() && dt > 0.0 {
+            dt.min(0.1)
+        } else {
+            0.0
+        };
+        self.invuln_secs = (self.invuln_secs - clamped_dt).max(0.0);
+        for b in &mut self.bursts {
+            b.age += clamped_dt;
+            b.pos[0] += b.vel[0] * clamped_dt;
+            b.pos[1] += b.vel[1] * clamped_dt;
+            b.vel[0] *= 0.94;
+            b.vel[1] *= 0.94;
+        }
+        self.bursts.retain(|b| b.age < b.max_age);
+        if self.outcome != ColdGameplay2dOutcome::Playing {
+            return;
+        }
+        for (idx, h) in self.doc.hazards.iter().enumerate() {
+            let dx = h.end_pos[0] - h.start_pos[0];
+            let dy = h.end_pos[1] - h.start_pos[1];
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > 1e-3 && h.speed > 0.0 {
+                let dt_norm = (h.speed * clamped_dt) / dist;
+                let mut t = self.hazard_t[idx] + self.hazard_dirs[idx] * dt_norm;
+                if t >= 1.0 {
+                    t = 1.0 - (t - 1.0).min(1.0);
+                    self.hazard_dirs[idx] = -1.0;
+                } else if t <= 0.0 {
+                    t = (-t).min(1.0);
+                    self.hazard_dirs[idx] = 1.0;
+                }
+                self.hazard_t[idx] = t.clamp(0.0, 1.0);
+                self.hazard_positions[idx] = [h.start_pos[0] + dx * t, h.start_pos[1] + dy * t];
+            }
+        }
+        let mut bursts_to_spawn = Vec::new();
+        for c in &self.doc.collectibles {
+            if self.collected_ids.contains(&c.id) {
+                continue;
+            }
+            if cold_dist2d(player_pos, c.pos) <= c.radius.max(6.0) + 16.0 {
+                self.collected_ids.insert(c.id.clone());
+                if c.kind == ColdCollectibleKind::Potion {
+                    self.hp = (self.hp + 1).min(self.max_hp);
+                }
+                self.score += c.points;
+                let col = match c.kind {
+                    ColdCollectibleKind::Coin | ColdCollectibleKind::Chest => {
+                        [1.0, 0.84, 0.22, 0.95]
+                    }
+                    ColdCollectibleKind::Key => [0.34, 0.92, 1.0, 0.95],
+                    ColdCollectibleKind::Potion => [0.32, 0.96, 0.56, 0.95],
+                };
+                bursts_to_spawn.push((c.pos, col));
+            }
+        }
+        for (pos, col) in bursts_to_spawn {
+            self.spawn_burst(pos, col, 10);
+        }
+        if self.invuln_secs <= 0.0 {
+            let mut hit_dmg: Option<i32> = None;
+            for (idx, h) in self.doc.hazards.iter().enumerate() {
+                if cold_dist2d(player_pos, self.hazard_positions[idx]) <= h.radius.max(6.0) + 14.0 {
+                    hit_dmg = Some(h.damage.max(1));
+                    break;
+                }
+            }
+            if let Some(dmg) = hit_dmg {
+                self.hp = (self.hp - dmg).max(0);
+                self.invuln_secs = 0.95;
+                self.spawn_burst(player_pos, [1.0, 0.28, 0.30, 0.95], 12);
+                if self.hp <= 0 {
+                    self.outcome = ColdGameplay2dOutcome::GameOver;
+                    return;
+                }
+            }
+        }
+        if self.portal_unlocked()
+            && cold_dist2d(player_pos, self.doc.portal.pos)
+                <= self.doc.portal.radius.max(10.0) + 14.0
+        {
+            self.outcome = ColdGameplay2dOutcome::Victory;
+            self.score += 500;
+            self.spawn_burst(self.doc.portal.pos, [0.30, 0.98, 0.65, 0.98], 16);
+        }
+    }
+
+    fn hud_summary(&self) -> String {
+        let total = self.doc.collectibles.len();
+        let got = self.collected_ids.len();
+        let status = match self.outcome {
+            ColdGameplay2dOutcome::Playing => {
+                if self.portal_unlocked() {
+                    "Portal OPEN! Reach EXIT"
+                } else {
+                    self.doc.objective.as_str()
+                }
+            }
+            ColdGameplay2dOutcome::Victory => "VICTORY! Press R to Restart",
+            ColdGameplay2dOutcome::GameOver => "GAME OVER! Press R to Restart",
+        };
+        format!(
+            "{} | HP {}/{} | Relics {}/{} | Score {} | {}",
+            self.doc.title, self.hp, self.max_hp, got, total, self.score, status
+        )
+    }
+
+    fn draw_snapshot(&self) -> ColdGameplay2dDrawState {
+        let collectibles = self
+            .doc
+            .collectibles
+            .iter()
+            .filter(|c| !self.collected_ids.contains(&c.id))
+            .map(|c| ColdGameplayCollectibleDraw {
+                kind: c.kind,
+                pos: c.pos,
+                radius: c.radius,
+            })
+            .collect();
+        let hazards = self
+            .doc
+            .hazards
+            .iter()
+            .enumerate()
+            .map(|(i, h)| ColdGameplayHazardDraw {
+                pos: self.hazard_positions[i],
+                radius: h.radius,
+            })
+            .collect();
+        ColdGameplay2dDrawState {
+            hp: self.hp,
+            max_hp: self.max_hp,
+            score: self.score,
+            collected_count: self.collected_ids.len(),
+            total_collectibles: self.doc.collectibles.len(),
+            portal_pos: self.doc.portal.pos,
+            portal_radius: self.doc.portal.radius,
+            portal_unlocked: self.portal_unlocked(),
+            invuln_active: self.invuln_secs > 0.0,
+            outcome: self.outcome,
+            collectibles,
+            hazards,
+            bursts: self.bursts.clone(),
+        }
+    }
+}
+
+fn load_cold_gameplay2d(bundle_dir: &Path) -> Option<ColdGameplay2dRuntime> {
+    let rel = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())
+        .and_then(|bm| bm.gameplay_2d)
+        .map(|g| g.gameplay_path)
+        .unwrap_or_else(|| "assets/gameplay/default.gameplay2d.json".to_string());
+    let raw = fs::read_to_string(bundle_dir.join(rel)).ok()?;
+    let doc = serde_json::from_str::<ColdGameplay2dDoc>(&raw).ok()?;
+    Some(ColdGameplay2dRuntime::from_doc(doc))
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct AcWidgetBundleIndex {
     dll_file: String,
@@ -310,6 +690,8 @@ pub struct PlayerSmokeReport {
     pub texts: Vec<String>,
     pub events_dispatched: Vec<String>,
     pub tick_world: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gameplay_summary: Option<String>,
     pub passed: bool,
 }
 
@@ -338,6 +720,7 @@ struct CliArgs {
     data_file: Option<PathBuf>,
     send_messages: Vec<String>,
     app_actions: Vec<String>,
+    input_script: Vec<(u32, u32, String)>,
     width: u32,
     height: u32,
 }
@@ -359,6 +742,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
     let mut data_file: Option<PathBuf> = None;
     let mut send_messages: Vec<String> = Vec::new();
     let mut app_actions: Vec<String> = Vec::new();
+    let mut input_script: Vec<(u32, u32, String)> = Vec::new();
     let mut width: u32 = 960;
     let mut height: u32 = 640;
 
@@ -377,6 +761,33 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
                     .next()
                     .ok_or_else(|| PlayerError::Arg("missing value for `--app-action`".into()))?;
                 app_actions.push(act);
+            }
+            "--input-script" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--input-script`".into()))?;
+                for seg in raw.split(',') {
+                    let trimmed = seg.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let (range_part, key_part) = trimmed.split_once(':').ok_or_else(|| {
+                        PlayerError::Arg(format!("invalid `--input-script` token `{trimmed}`"))
+                    })?;
+                    let (start_s, end_s) = range_part.split_once('-').ok_or_else(|| {
+                        PlayerError::Arg(format!(
+                            "invalid `--input-script` frame range `{range_part}`"
+                        ))
+                    })?;
+                    let s_f = start_s.trim().parse::<u32>().map_err(|_| {
+                        PlayerError::Arg(format!("invalid start frame `{start_s}`"))
+                    })?;
+                    let e_f = end_s
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| PlayerError::Arg(format!("invalid end frame `{end_s}`")))?;
+                    input_script.push((s_f, e_f, key_part.trim().to_ascii_lowercase()));
+                }
             }
             "--smoke-frames" => {
                 let raw = args
@@ -447,6 +858,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
         data_file,
         send_messages,
         app_actions,
+        input_script,
         width: width.max(320),
         height: height.max(240),
     })
@@ -778,8 +1190,11 @@ fn topdown_source_pairs(
             continue;
         }
         let src = fs::read_to_string(bundle_dir.join(rel))?;
-        let trimmed = rel.trim_start_matches("src/").trim_end_matches(".at");
-        let mod_name = trimmed.replace('/', "::");
+        let mod_name = Path::new(rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main")
+            .to_string();
         pairs.push((mod_name, src));
     }
     pairs.sort_by_key(|(id, _)| match id.as_str() {
@@ -1804,6 +2219,9 @@ pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
     scene_node: String,
     host_rows: Vec<HostRow>,
+    initial_host_rows: Vec<HostRow>,
+    initial_hero_pos: [f32; 2],
+    initial_hero_half: [f32; 2],
     instances: Vec<CheckedSceneInstance>,
     guest: TopdownGuest,
     tilemap: Option<PlayerTileMapDoc>,
@@ -1813,6 +2231,7 @@ pub(crate) struct TopdownBackend {
     paperdoll: Option<ColdPaperDoll>,
     rig_2d: Option<ColdRig2d>,
     fx_runtime: Option<ColdFxRuntime>,
+    gameplay: Option<ColdGameplay2dRuntime>,
 }
 
 impl TopdownBackend {
@@ -1910,20 +2329,18 @@ impl TopdownBackend {
         };
 
         let (tilemap, tileset) = load_bundle_tilemap_and_tileset(bundle_dir);
+        let start_row = host_rows.get(1).or_else(|| host_rows.first());
+        let (initial_hero_pos, initial_hero_half) = match start_row {
+            Some(r) => (r.world, [r.half[0] * 0.9, r.half[1] * 0.9]),
+            None => ([16.0, 16.0], [10.0, 10.0]),
+        };
         let physics = match &tilemap {
-            Some(doc) => {
-                let start_row = host_rows.get(1).or_else(|| host_rows.first());
-                let (start_pos, half_ext) = match start_row {
-                    Some(r) => (r.world, [r.half[0] * 0.9, r.half[1] * 0.9]),
-                    None => ([16.0, 16.0], [10.0, 10.0]),
-                };
-                Some(ColdPhysicsWorld::from_tilemap(
-                    doc,
-                    tileset.as_ref(),
-                    start_pos,
-                    half_ext,
-                )?)
-            }
+            Some(doc) => Some(ColdPhysicsWorld::from_tilemap(
+                doc,
+                tileset.as_ref(),
+                initial_hero_pos,
+                initial_hero_half,
+            )?),
             None => None,
         };
 
@@ -1931,11 +2348,16 @@ impl TopdownBackend {
         let paperdoll = load_cold_paperdoll(bundle_dir);
         let rig_2d = load_cold_rig_2d(bundle_dir);
         let fx_runtime = load_cold_fx_runtime(bundle_dir);
+        let gameplay = load_cold_gameplay2d(bundle_dir);
+        let initial_host_rows = host_rows.clone();
 
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
             scene_node: discovered.scene_node,
             host_rows,
+            initial_host_rows,
+            initial_hero_pos,
+            initial_hero_half,
             instances,
             guest,
             tilemap,
@@ -1945,45 +2367,88 @@ impl TopdownBackend {
             paperdoll,
             rig_2d,
             fx_runtime,
+            gameplay,
         })
     }
 
     pub fn tick(&mut self, dx: f32, dy: f32, dt: f32) -> Result<(), PlayerError> {
-        let mut tick_host = NeutralGfxHost::new(self.host_rows.clone(), &self.bundle_dir);
-        tick_host.set_input(0, dx, dy, false);
-        tick_host.set_dt(dt);
-        let shared = Arc::new(Mutex::new(tick_host));
-        let proxy = SharedNeutralHost {
-            inner: Arc::clone(&shared),
-            instances: self.instances.clone(),
-        };
-        match &mut self.guest {
-            TopdownGuest::Ac { guest, .. } => guest
-                .tick_with_graphics(Box::new(proxy))
-                .map_err(|e| PlayerError::Runtime(e.to_string()))?,
-            TopdownGuest::A2r { guest, .. } => guest
-                .tick_with_graphics(Box::new(proxy))
-                .map_err(|e| PlayerError::Runtime(e.to_string()))?,
-        }
-        self.host_rows = shared.lock().unwrap().rows().to_vec();
-        if let Some(phys) = self.physics.as_mut() {
-            phys.step(dx, dy, dt)?;
-            let actor_idx = if self.host_rows.len() > 1 { 1 } else { 0 };
-            if let Some(actor) = self.host_rows.get_mut(actor_idx) {
-                actor.world = phys.player_pos;
+        let gameplay_active = self
+            .gameplay
+            .as_ref()
+            .map(|g| g.outcome == ColdGameplay2dOutcome::Playing)
+            .unwrap_or(true);
+        if gameplay_active {
+            let mut tick_host = NeutralGfxHost::new(self.host_rows.clone(), &self.bundle_dir);
+            tick_host.set_input(0, dx, dy, false);
+            tick_host.set_dt(dt);
+            let shared = Arc::new(Mutex::new(tick_host));
+            let proxy = SharedNeutralHost {
+                inner: Arc::clone(&shared),
+                instances: self.instances.clone(),
+            };
+            match &mut self.guest {
+                TopdownGuest::Ac { guest, .. } => guest
+                    .tick_with_graphics(Box::new(proxy))
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))?,
+                TopdownGuest::A2r { guest, .. } => guest
+                    .tick_with_graphics(Box::new(proxy))
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))?,
             }
-        }
-        if let Some(rig) = self.rig_2d.as_mut() {
-            rig.step(dx, dy, dt);
-        } else if let Some(pd) = self.paperdoll.as_mut() {
-            pd.step(dx, dy, dt);
-        } else if let Some(anim) = self.sprite_anim.as_mut() {
-            anim.step(dx, dy, dt);
+            self.host_rows = shared.lock().unwrap().rows().to_vec();
+            if let Some(phys) = self.physics.as_mut() {
+                phys.step(dx, dy, dt)?;
+                let actor_idx = if self.host_rows.len() > 1 { 1 } else { 0 };
+                if let Some(actor) = self.host_rows.get_mut(actor_idx) {
+                    actor.world = phys.player_pos;
+                }
+            }
+            if let Some(rig) = self.rig_2d.as_mut() {
+                rig.step(dx, dy, dt);
+            } else if let Some(pd) = self.paperdoll.as_mut() {
+                pd.step(dx, dy, dt);
+            } else if let Some(anim) = self.sprite_anim.as_mut() {
+                anim.step(dx, dy, dt);
+            }
         }
         if let Some(fx) = self.fx_runtime.as_mut() {
             fx.step(dt);
         }
+        let hero_pos = self.scout_world().unwrap_or(self.initial_hero_pos);
+        if let Some(gp) = self.gameplay.as_mut() {
+            gp.step(dt, hero_pos);
+        }
         Ok(())
+    }
+
+    pub fn restart(&mut self) -> Result<(), PlayerError> {
+        self.host_rows = self.initial_host_rows.clone();
+        if let Some(doc) = &self.tilemap {
+            self.physics = Some(ColdPhysicsWorld::from_tilemap(
+                doc,
+                self.tileset.as_ref(),
+                self.initial_hero_pos,
+                self.initial_hero_half,
+            )?);
+        }
+        if let Some(gp) = self.gameplay.as_mut() {
+            gp.reset();
+        }
+        Ok(())
+    }
+
+    pub fn gameplay_draw(&self) -> Option<ColdGameplay2dDrawState> {
+        self.gameplay.as_ref().map(|g| g.draw_snapshot())
+    }
+
+    pub fn gameplay_hud(&self) -> Option<String> {
+        self.gameplay.as_ref().map(|g| g.hud_summary())
+    }
+
+    pub fn gameplay_camera_config(&self) -> (bool, f32) {
+        self.gameplay
+            .as_ref()
+            .map(|g| (g.doc.camera_follow, g.doc.camera_smooth))
+            .unwrap_or((false, 8.0))
     }
 
     pub fn rows(&self) -> &[HostRow] {
@@ -2723,6 +3188,10 @@ fn run_verify_bundle(
             )
         }
     };
+    let gameplay_summary = match &rt {
+        ColdRuntime::Topdown(td) => td.gameplay_hud(),
+        _ => None,
+    };
     rt.close();
 
     Ok(PlayerSmokeReport {
@@ -2735,6 +3204,7 @@ fn run_verify_bundle(
         texts,
         events_dispatched,
         tick_world,
+        gameplay_summary,
         passed: true,
     })
 }
@@ -2749,6 +3219,7 @@ fn run_smoke_frames_on_dir(
     debug_overlay: bool,
     data_file: Option<PathBuf>,
     app_actions: Vec<String>,
+    input_script: Vec<(u32, u32, String)>,
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, ui_presentation) = load_bundle_metadata(bundle_dir)?;
@@ -2764,6 +3235,7 @@ fn run_smoke_frames_on_dir(
             data_file,
             send_messages,
             app_actions,
+            input_script,
             debug_overlay,
             frames,
             width,
@@ -2822,6 +3294,7 @@ fn main() -> ExitCode {
     if let (Some(frames), Some(smoke_out)) = (args.smoke_frames, args.smoke_out) {
         let send_msgs = args.send_messages.clone();
         let app_acts = args.app_actions.clone();
+        let input_script = args.input_script.clone();
         let data_f = args.data_file.clone();
         let dbg_on = args.debug_overlay;
         let res = run_spawned("player-smoke-frames", move || {
@@ -2834,6 +3307,7 @@ fn main() -> ExitCode {
                 dbg_on,
                 data_f,
                 app_acts,
+                input_script,
                 &smoke_out,
             )
         });
