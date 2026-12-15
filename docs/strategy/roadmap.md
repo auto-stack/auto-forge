@@ -91,4 +91,15 @@
 > |---|---|---|
 > | **PLAN-028** · Minimalist Default Launcher & Menu-Driven Config Windows | `PLAN-026`、`PLAN-027` | **已完成并合入 `main`**（`plan028_minimal_ui` `3/3` 全绿，启动页默认仅保留三选一与 Prompt 输入，Studio 默认收起工作台与检查器，设置/项目/导出等配置收口至菜单弹窗并沉淀 `SD-MINUI-01` 规范，见 [028](../plans/archive/028-minimalist-default-ui-and-menu-modals.md)） |
 >
-> **第四波（Wave 4 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；在本轮 `024–026` 完成前继续保持具名 `NOT_RUN`。
+> **第四波（Wave 4 · 029–034 · Godot 级创作工坊与实用 App 完整能力）**：按 `029 → 030 → 031 → 032 → 033 → 034` 顺序实施，设计见 [Wave 4 设计](../design/wave4-game-and-app-studios.md)。
+>
+> | 候选计划 | 最小前置 | 核心交付目标与验收重点 |
+> |---|---|---|
+> | **PLAN-029** · 2D Real-Time Loop, Physics & TileMap/AutoTile Studio | `PLAN-022`、`PLAN-024`、`PLAN-028` | 实施中：`60fps` 固定步长与按键集 `Play2dWorld`（`PhysicsWorld2d` + `CharacterBody2d`）、TileSet 制作器弹窗、画布内嵌 Brush/`Blob47` AutoTile 工具条与冷包 `forge-player.exe` 同源（见 [029](../plans/029-2d-realtime-loop-physics-and-tilemap-studio.md)） |
+> | **PLAN-030** · Sprite Animation Previewer & AI Keyframe Generator | `PLAN-029` | 动作预览器（SpriteSheet 切片/洋葱皮/倍速）与人物图+文生关键帧动画生成器（见 [030](../plans/030-sprite-animation-previewer-and-ai-keyframe-gen.md)） |
+> | **PLAN-031** · Character Foundry & Wardrobe/Gear Studio | `PLAN-030` | `PaperDollRig` 捏脸与 Seed 随机/批量 NPC 生成器、衣物装备生成与 `ItemRegistry` 属性绑定（见 [031](../plans/031-character-foundry-and-wardrobe-gear-studio.md)） |
+> | **PLAN-032** · Skeleton, Skinning & IK Editor | `PLAN-031` | 2D/3D 骨骼层级树、蒙皮权重绑定与 TwoBone/FABRIK/CCD IK 拖拽编辑（见 [032](../plans/032-skeleton-skinning-and-ik-editor.md)） |
+> | **PLAN-033** · FX, 2D Lighting, InputMap & Play Debug Overlay | `PLAN-029` | 2D/3D 粒子光影调参、`InputMap` 按键映射、事件触发音频 SFX/BGM 与 Play 调试叠层（见 [033](../plans/033-fx-lighting-inputmap-and-play-debug-overlay.md)） |
+> | **PLAN-034** · Production App Controls, Lists & Persistence | `PLAN-027`、`PLAN-028` | `for` 动态列表/滚动/`if` 分支、`image`/`switch`/`select`/多页导航与冷包本地数据持久化（见 [034](../plans/034-production-app-controls-lists-and-persistence.md)） |
+>
+> **第五波（Wave 5 · 远期候选）**：Linux / macOS / Web / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；继续保持具名 `NOT_RUN`。
