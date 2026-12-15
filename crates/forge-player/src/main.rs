@@ -26,6 +26,7 @@ use agp::gameplay2d::inventory::{ItemDef, ItemRegistry};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::physics2d::world::{BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, PhysicsWorld2d};
 use agp::render2d::anim2d::{AnimClipDef, AnimSample, FacingDir, PaperDollRig, SpriteAnimGraph};
+use agp::render2d::skeleton2d::{BoneWorldPose, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d};
 use agp::render2d::sprite_fx::SpriteEffect;
 use agp::render2d::tileset::TileSetV2;
 use agp::render3d::{Camera3d, Projection};
@@ -128,6 +129,11 @@ pub(crate) struct BundleCharacter2d {
     pub layers_atlas_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleRig2d {
+    pub rig_path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -146,6 +152,8 @@ struct StandaloneBundleManifest {
     sprite_anim_2d: Option<BundleSpriteAnim2d>,
     #[serde(default)]
     character_2d: Option<BundleCharacter2d>,
+    #[serde(default)]
+    rig_2d: Option<BundleRig2d>,
 }
 
 fn default_true() -> bool {
@@ -1336,6 +1344,204 @@ impl ColdPaperDoll {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerSkinVertexDoc {
+    rest_pos: [f32; 2],
+    bone_indices: [usize; 2],
+    weights: [f32; 2],
+    color: [u8; 4],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerSkinMeshDoc {
+    vertices: Vec<PlayerSkinVertexDoc>,
+    triangles: Vec<[usize; 3]>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerRigKeyframeDoc {
+    time_sec: f32,
+    bone_angles: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerRigDoc {
+    skeleton: Skeleton2d,
+    skin_mesh: PlayerSkinMeshDoc,
+    #[serde(default)]
+    keyframes: Vec<PlayerRigKeyframeDoc>,
+}
+
+pub(crate) struct ColdRig2d {
+    pub skeleton: Skeleton2d,
+    pub bind_poses: Vec<BoneWorldPose>,
+    pub deformer: SkeletonMeshDeformer2d,
+    pub colors: Vec<[u8; 4]>,
+    pub triangles: Vec<[usize; 3]>,
+    pub keyframes: Vec<PlayerRigKeyframeDoc>,
+    pub elapsed: f32,
+    pub cur_frame: Option<(u32, u32, Vec<u8>)>,
+    pub hud_tag: Option<String>,
+}
+
+fn load_cold_rig_2d(bundle_dir: &Path) -> Option<ColdRig2d> {
+    let cfg = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())
+        .and_then(|bm| bm.rig_2d)?;
+    let raw = fs::read_to_string(bundle_dir.join(&cfg.rig_path)).ok()?;
+    let doc: PlayerRigDoc = serde_json::from_str(&raw).ok()?;
+    let mut rest_skel = doc.skeleton.clone();
+    for b in &mut rest_skel.bones {
+        b.local_angle_rad = b.rest_angle_rad;
+    }
+    let bind_poses = rest_skel.world_poses();
+    let colors: Vec<[u8; 4]> = doc.skin_mesh.vertices.iter().map(|v| v.color).collect();
+    let vertices: Vec<SkinVertex2d> = doc
+        .skin_mesh
+        .vertices
+        .iter()
+        .map(|v| SkinVertex2d {
+            rest_pos: v.rest_pos,
+            bone_indices: v.bone_indices,
+            weights: v.weights,
+        })
+        .collect();
+    let deformer = SkeletonMeshDeformer2d {
+        vertices,
+        bind_poses: bind_poses.clone(),
+    };
+    let mut rig = ColdRig2d {
+        skeleton: doc.skeleton,
+        bind_poses,
+        deformer,
+        colors,
+        triangles: doc.skin_mesh.triangles,
+        keyframes: doc.keyframes,
+        elapsed: 0.0,
+        cur_frame: None,
+        hud_tag: None,
+    };
+    rig.step(0.0, 0.0, 0.0);
+    Some(rig)
+}
+
+fn rig_edge(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])
+}
+
+impl ColdRig2d {
+    fn step(&mut self, dx: f32, dy: f32, dt: f32) {
+        let moving = dx.abs() > 0.01 || dy.abs() > 0.01;
+        if moving && dt > 0.0 {
+            self.elapsed += dt.min(0.1);
+        } else if !moving {
+            self.elapsed = 0.0;
+        }
+        if !self.keyframes.is_empty() {
+            let n = self.keyframes.len();
+            if n == 1 {
+                for (b, &a) in self
+                    .skeleton
+                    .bones
+                    .iter_mut()
+                    .zip(&self.keyframes[0].bone_angles)
+                {
+                    b.local_angle_rad = a;
+                }
+            } else {
+                let dur = self
+                    .keyframes
+                    .last()
+                    .map(|k| k.time_sec + 0.35)
+                    .unwrap_or(0.7)
+                    .max(0.1);
+                let phase = self.elapsed.rem_euclid(dur);
+                let mut idx_a = 0usize;
+                for (i, k) in self.keyframes.iter().enumerate() {
+                    if phase >= k.time_sec {
+                        idx_a = i;
+                    }
+                }
+                let idx_b = (idx_a + 1) % n;
+                let ta = self.keyframes[idx_a].time_sec;
+                let tb = if idx_b == 0 {
+                    dur
+                } else {
+                    self.keyframes[idx_b].time_sec
+                };
+                let alpha = ((phase - ta) / (tb - ta).max(1e-4)).clamp(0.0, 1.0);
+                for (bi, b) in self.skeleton.bones.iter_mut().enumerate() {
+                    let va = self.keyframes[idx_a]
+                        .bone_angles
+                        .get(bi)
+                        .copied()
+                        .unwrap_or(b.local_angle_rad);
+                    let vb = self.keyframes[idx_b]
+                        .bone_angles
+                        .get(bi)
+                        .copied()
+                        .unwrap_or(va);
+                    b.local_angle_rad = va + (vb - va) * alpha;
+                }
+            }
+        }
+
+        let cur_poses = self.skeleton.world_poses();
+        let deformed = self.deformer.deform(&cur_poses);
+        let flip_x = dx < -0.05;
+        let to_px =
+            |p: [f32; 2]| -> [f32; 2] { [32.0 + if flip_x { -p[0] } else { p[0] }, 38.0 - p[1]] };
+        let mut out = vec![0u8; 64 * 64 * 4];
+        for &[i0, i1, i2] in &self.triangles {
+            let (Some(&w0), Some(&w1), Some(&w2)) =
+                (deformed.get(i0), deformed.get(i1), deformed.get(i2))
+            else {
+                continue;
+            };
+            let (p0, p1, p2) = (to_px(w0), to_px(w1), to_px(w2));
+            let area = rig_edge(p0, p1, p2);
+            if area.abs() < 1e-4 {
+                continue;
+            }
+            let min_x = p0[0].min(p1[0]).min(p2[0]).floor().clamp(0.0, 63.0) as usize;
+            let max_x = p0[0].max(p1[0]).max(p2[0]).ceil().clamp(0.0, 63.0) as usize;
+            let min_y = p0[1].min(p1[1]).min(p2[1]).floor().clamp(0.0, 63.0) as usize;
+            let max_y = p0[1].max(p1[1]).max(p2[1]).ceil().clamp(0.0, 63.0) as usize;
+            let (c0, c1, c2) = (self.colors[i0], self.colors[i1], self.colors[i2]);
+            for py in min_y..=max_y {
+                for px in min_x..=max_x {
+                    let pt = [px as f32 + 0.5, py as f32 + 0.5];
+                    let e0 = rig_edge(p1, p2, pt) / area;
+                    let e1 = rig_edge(p2, p0, pt) / area;
+                    let e2 = rig_edge(p0, p1, pt) / area;
+                    if e0 >= -0.02 && e1 >= -0.02 && e2 >= -0.02 {
+                        let (u, v, w) =
+                            (e0.clamp(0.0, 1.0), e1.clamp(0.0, 1.0), e2.clamp(0.0, 1.0));
+                        let sum = (u + v + w).max(1e-5);
+                        let idx = (py * 64 + px) * 4;
+                        out[idx] =
+                            ((c0[0] as f32 * u + c1[0] as f32 * v + c2[0] as f32 * w) / sum) as u8;
+                        out[idx + 1] =
+                            ((c0[1] as f32 * u + c1[1] as f32 * v + c2[1] as f32 * w) / sum) as u8;
+                        out[idx + 2] =
+                            ((c0[2] as f32 * u + c1[2] as f32 * v + c2[2] as f32 * w) / sum) as u8;
+                        out[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+        self.cur_frame = Some((64, 64, out));
+        let _ = self.bind_poses.len();
+        self.hud_tag = Some(format!(
+            "Rig {} | Bones {} | Keys {}",
+            self.skeleton.id,
+            self.skeleton.bones.len(),
+            self.keyframes.len()
+        ));
+    }
+}
+
 pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
     scene_node: String,
@@ -1347,6 +1553,7 @@ pub(crate) struct TopdownBackend {
     physics: Option<ColdPhysicsWorld>,
     sprite_anim: Option<ColdSpriteAnim>,
     paperdoll: Option<ColdPaperDoll>,
+    rig_2d: Option<ColdRig2d>,
 }
 
 impl TopdownBackend {
@@ -1463,6 +1670,7 @@ impl TopdownBackend {
 
         let sprite_anim = load_cold_sprite_anim(bundle_dir);
         let paperdoll = load_cold_paperdoll(bundle_dir);
+        let rig_2d = load_cold_rig_2d(bundle_dir);
 
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
@@ -1475,6 +1683,7 @@ impl TopdownBackend {
             physics,
             sprite_anim,
             paperdoll,
+            rig_2d,
         })
     }
 
@@ -1503,7 +1712,9 @@ impl TopdownBackend {
                 actor.world = phys.player_pos;
             }
         }
-        if let Some(pd) = self.paperdoll.as_mut() {
+        if let Some(rig) = self.rig_2d.as_mut() {
+            rig.step(dx, dy, dt);
+        } else if let Some(pd) = self.paperdoll.as_mut() {
             pd.step(dx, dy, dt);
         } else if let Some(anim) = self.sprite_anim.as_mut() {
             anim.step(dx, dy, dt);
@@ -1534,16 +1745,18 @@ impl TopdownBackend {
     }
 
     pub fn actor_frame_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
-        self.paperdoll
+        self.rig_2d
             .as_ref()
-            .and_then(|p| p.cur_frame.clone())
+            .and_then(|r| r.cur_frame.clone())
+            .or_else(|| self.paperdoll.as_ref().and_then(|p| p.cur_frame.clone()))
             .or_else(|| self.sprite_anim.as_ref().and_then(|a| a.cur_frame.clone()))
     }
 
     pub fn anim_hud(&self) -> Option<String> {
-        self.paperdoll
+        self.rig_2d
             .as_ref()
-            .and_then(|p| p.hud_tag.clone())
+            .and_then(|r| r.hud_tag.clone())
+            .or_else(|| self.paperdoll.as_ref().and_then(|p| p.hud_tag.clone()))
             .or_else(|| self.sprite_anim.as_ref().and_then(|a| a.hud_tag.clone()))
     }
 

@@ -82,6 +82,11 @@ pub struct BundleCharacter2d {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleRig2d {
+    pub rig_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -128,6 +133,8 @@ pub struct StandaloneBundleManifest {
     pub sprite_anim_2d: Option<BundleSpriteAnim2d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character_2d: Option<BundleCharacter2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig_2d: Option<BundleRig2d>,
 }
 
 fn sync_bundle_asset_ext(
@@ -275,6 +282,20 @@ fn copy_and_detect_character_2d(
     }))
 }
 
+fn copy_and_detect_rig_2d(
+    source_pkg_dir: &Path,
+    stage_dir: &Path,
+) -> Result<Option<BundleRig2d>, OutputError> {
+    let rig_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "rigs",
+        "json",
+        "assets/rigs/default.rig.json",
+    )?;
+    Ok(rig_path.map(|rig_path| BundleRig2d { rig_path }))
+}
+
 fn validate_product_name(name: &str) -> Result<(), OutputError> {
     if name.trim().is_empty()
         || name.contains('/')
@@ -385,15 +406,16 @@ pub fn build_standalone_bundle(
         } else {
             None
         };
-        let (tilemap_2d, sprite_anim_2d, character_2d) =
+        let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d) =
             if output_manifest.shape == ProductShape::Topdown2d {
                 (
                     copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_sprite_anim_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_character_2d(&inner_req.source_package_dir, &stage_dir)?,
+                    copy_and_detect_rig_2d(&inner_req.source_package_dir, &stage_dir)?,
                 )
             } else {
-                (None, None, None)
+                (None, None, None, None)
             };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
@@ -408,6 +430,7 @@ pub fn build_standalone_bundle(
             tilemap_2d,
             sprite_anim_2d,
             character_2d,
+            rig_2d,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),

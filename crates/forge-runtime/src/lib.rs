@@ -7,6 +7,7 @@ pub mod gltf_asset;
 pub mod language;
 pub mod live;
 pub mod preview;
+pub mod rig_skinning;
 pub mod selection;
 pub mod sprite_anim2d;
 pub mod tilemap2d;
@@ -29,6 +30,12 @@ pub use language::{
 pub use preview::{
     CreationSlotRef, Observation, OwnerRegistrySnapshot, PreviewGrants, PreviewRequest,
     PreviewSession, RuntimeError,
+};
+pub use rig_skinning::{
+    rasterize_skinned_rig_rgba, solve_ccd_3d, solve_two_bone_3d, Bone2d, BoneWorldPose, CcdIk2d,
+    FabrikIk2d, ForgeRigDoc, ForgeSkinMesh2d, ForgeSkinVertex2d, IkSolution, RigIkSolver,
+    RigKeyframe, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d, TwoBoneIk2d,
+    DEFAULT_BAKED_RIG_SHEET_REL, DEFAULT_RIG_REL, RIG_DOC_SCHEMA,
 };
 pub use selection::{
     pick_at, validate_selection, HitElement, HitLayer, Selection, ViewportTransform,

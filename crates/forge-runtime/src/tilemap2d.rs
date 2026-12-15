@@ -303,6 +303,13 @@ pub fn default_tileset_v2(atlas_rel: &str, tile_px: u32, mode: AutoTileMode) -> 
         sha256: None,
     });
 
+    fn make_tile_def(id: u32, name: impl Into<String>, rect: [u32; 4], solid: bool) -> TileDef {
+        let mut td = TileDef::new(id, name, "default", rect);
+        td.solid = solid;
+        td.collider_height = if solid { 1.0 } else { 0.0 };
+        td
+    }
+
     let base_tiles = [
         (1u32, "Grass", false, 0usize),
         (2u32, "Stone Floor", false, 1usize),
@@ -310,23 +317,12 @@ pub fn default_tileset_v2(atlas_rel: &str, tile_px: u32, mode: AutoTileMode) -> 
         (4u32, "Stone Wall", true, 3usize),
     ];
     for (id, name, solid, slot) in base_tiles {
-        let _ = ts.upsert_tile(TileDef {
+        let _ = ts.upsert_tile(make_tile_def(
             id,
-            name: name.to_string(),
-            atlas: "default".to_string(),
-            rect: atlas_cell_rect(slot, cols, tile_px),
-            size_world: None,
-            anchor: [0.5, 0.5],
-            anim: None,
-            variants: Vec::new(),
+            name,
+            atlas_cell_rect(slot, cols, tile_px),
             solid,
-            collider_height: if solid { 1.0 } else { 0.0 },
-            bump: None,
-            bump_locked: false,
-            elevation: 0,
-            y_sort_origin: 0.0,
-            props: BTreeMap::new(),
-        });
+        ));
     }
 
     let mut rules = Vec::new();
@@ -334,23 +330,12 @@ pub fn default_tileset_v2(atlas_rel: &str, tile_px: u32, mode: AutoTileMode) -> 
         AutoTileMode::Cardinal4 => {
             for mask in 0u8..=15 {
                 let ground_id = 100 + u32::from(mask);
-                let _ = ts.upsert_tile(TileDef {
-                    id: ground_id,
-                    name: format!("Ground_C4_{mask}"),
-                    atlas: "default".to_string(),
-                    rect: atlas_cell_rect(16 + usize::from(mask), cols, tile_px),
-                    size_world: None,
-                    anchor: [0.5, 0.5],
-                    anim: None,
-                    variants: Vec::new(),
-                    solid: false,
-                    collider_height: 0.0,
-                    bump: None,
-                    bump_locked: false,
-                    elevation: 0,
-                    y_sort_origin: 0.0,
-                    props: BTreeMap::new(),
-                });
+                let _ = ts.upsert_tile(make_tile_def(
+                    ground_id,
+                    format!("Ground_C4_{mask}"),
+                    atlas_cell_rect(16 + usize::from(mask), cols, tile_px),
+                    false,
+                ));
                 rules.push(AutoTileRule {
                     terrain: 1,
                     mask: Some(mask),
@@ -359,23 +344,12 @@ pub fn default_tileset_v2(atlas_rel: &str, tile_px: u32, mode: AutoTileMode) -> 
                 });
 
                 let wall_id = 150 + u32::from(mask);
-                let _ = ts.upsert_tile(TileDef {
-                    id: wall_id,
-                    name: format!("Wall_C4_{mask}"),
-                    atlas: "default".to_string(),
-                    rect: atlas_cell_rect(32 + usize::from(mask), cols, tile_px),
-                    size_world: None,
-                    anchor: [0.5, 0.5],
-                    anim: None,
-                    variants: Vec::new(),
-                    solid: true,
-                    collider_height: 1.0,
-                    bump: None,
-                    bump_locked: false,
-                    elevation: 0,
-                    y_sort_origin: 0.0,
-                    props: BTreeMap::new(),
-                });
+                let _ = ts.upsert_tile(make_tile_def(
+                    wall_id,
+                    format!("Wall_C4_{mask}"),
+                    atlas_cell_rect(32 + usize::from(mask), cols, tile_px),
+                    true,
+                ));
                 rules.push(AutoTileRule {
                     terrain: 2,
                     mask: Some(mask),
@@ -387,23 +361,12 @@ pub fn default_tileset_v2(atlas_rel: &str, tile_px: u32, mode: AutoTileMode) -> 
         AutoTileMode::Blob47 | AutoTileMode::TerrainPeering => {
             for (idx, &mask) in BLOB47_CANONICAL_MASKS.iter().enumerate() {
                 let ground_id = 200 + idx as u32;
-                let _ = ts.upsert_tile(TileDef {
-                    id: ground_id,
-                    name: format!("Ground_B47_{idx}"),
-                    atlas: "default".to_string(),
-                    rect: atlas_cell_rect(16 + idx, cols, tile_px),
-                    size_world: None,
-                    anchor: [0.5, 0.5],
-                    anim: None,
-                    variants: Vec::new(),
-                    solid: false,
-                    collider_height: 0.0,
-                    bump: None,
-                    bump_locked: false,
-                    elevation: 0,
-                    y_sort_origin: 0.0,
-                    props: BTreeMap::new(),
-                });
+                let _ = ts.upsert_tile(make_tile_def(
+                    ground_id,
+                    format!("Ground_B47_{idx}"),
+                    atlas_cell_rect(16 + idx, cols, tile_px),
+                    false,
+                ));
                 rules.push(AutoTileRule {
                     terrain: 1,
                     mask: Some(mask),
@@ -412,23 +375,12 @@ pub fn default_tileset_v2(atlas_rel: &str, tile_px: u32, mode: AutoTileMode) -> 
                 });
 
                 let wall_id = 300 + idx as u32;
-                let _ = ts.upsert_tile(TileDef {
-                    id: wall_id,
-                    name: format!("Wall_B47_{idx}"),
-                    atlas: "default".to_string(),
-                    rect: atlas_cell_rect(64 + idx, cols, tile_px),
-                    size_world: None,
-                    anchor: [0.5, 0.5],
-                    anim: None,
-                    variants: Vec::new(),
-                    solid: true,
-                    collider_height: 1.0,
-                    bump: None,
-                    bump_locked: false,
-                    elevation: 0,
-                    y_sort_origin: 0.0,
-                    props: BTreeMap::new(),
-                });
+                let _ = ts.upsert_tile(make_tile_def(
+                    wall_id,
+                    format!("Wall_B47_{idx}"),
+                    atlas_cell_rect(64 + idx, cols, tile_px),
+                    true,
+                ));
                 rules.push(AutoTileRule {
                     terrain: 2,
                     mask: Some(mask),

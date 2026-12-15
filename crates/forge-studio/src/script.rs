@@ -110,6 +110,10 @@ pub enum StudioScriptAction {
         #[serde(default = "default_play_dt")]
         dt: f32,
     },
+    /// Move `ForgeRigDoc::ik_target` and invoke active 2D/3D IK solver.
+    SetRigIkTarget { x: f32, y: f32 },
+    /// Paint skin weights near `(x, y)` in rig coordinates onto active selected bone.
+    PaintRigWeight { x: f32, y: f32 },
     /// Resize the compositor surface and all attached 2D/3D viewports cleanly.
     ResizeViewport { width: u32, height: u32 },
     /// Capture the composited GPU frame to a PNG file immediately after rendering.
