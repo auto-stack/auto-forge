@@ -3,11 +3,13 @@
 
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
-    check_non_blank_png, BundleUiPresentation, BundleWidgetNode, ColdRuntime, OutputBackend,
-    PlayerError, PlayerSmokeReport, ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    check_non_blank_png, is_player_cell_solid, parse_player_cell_key, BundleUiPresentation,
+    BundleWidgetNode, ColdRuntime, OutputBackend, PlayerError, PlayerSmokeReport, PlayerTileMapDoc,
+    ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
+use agp::render2d::tileset::TileSetV2;
 use agp::renderer::capture::capture_png;
 use agp::renderer::composition::FullScreenBlit;
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
@@ -20,7 +22,7 @@ use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, 
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::Event;
 use iced_wgpu::wgpu;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,6 +99,9 @@ pub struct PlayerIcedUi {
     pub sprite_handles: BTreeMap<String, ImageHandle>,
     pub pending_dispatches: Vec<String>,
     pub(crate) ui_presentation: Option<BundleUiPresentation>,
+    pub(crate) tilemap: Option<PlayerTileMapDoc>,
+    pub(crate) tileset: Option<TileSetV2>,
+    pub physics_hud: Option<String>,
 }
 
 fn wrap_player_box<'a, M: 'a>(
@@ -304,34 +309,38 @@ impl SurfaceUi for PlayerIcedUi {
                 .map(|p| format!("{actor} ({:.2}, {:.2})", p[0], p[1]))
                 .unwrap_or_else(|| format!("Entities: {}", self.rows.len()));
             let t_hud = tokens.clone();
-            let hud = container(
-                row![
-                    text(format!("{} · {backend_label}", self.product_name)).size(15),
-                    text(world_label).size(13).color(tokens.muted_foreground),
-                    text("WASD / Arrows to move · Esc to quit")
-                        .size(12)
-                        .color(tokens.muted_foreground),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-            )
-            .padding(10)
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(
-                    t_hud.card.r,
-                    t_hud.card.g,
-                    t_hud.card.b,
-                    0.94,
-                ))),
-                text_color: Some(t_hud.card_foreground),
-                border: Border {
-                    color: t_hud.border,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..Default::default()
-            });
+            let mut hud_row = row![
+                text(format!("{} · {backend_label}", self.product_name)).size(15),
+                text(world_label).size(13).color(tokens.muted_foreground),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center);
+            if let Some(phys) = &self.physics_hud {
+                hud_row = hud_row.push(text(phys).size(12).color(tokens.primary));
+            }
+            hud_row = hud_row.push(
+                text("WASD / Arrows to move · Esc to quit")
+                    .size(12)
+                    .color(tokens.muted_foreground),
+            );
+            let hud = container(hud_row)
+                .padding(10)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        t_hud.card.r,
+                        t_hud.card.g,
+                        t_hud.card.b,
+                        0.94,
+                    ))),
+                    text_color: Some(t_hud.card_foreground),
+                    border: Border {
+                        color: t_hud.border,
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    ..Default::default()
+                });
 
             let content: SurfaceElement<'_, Self::Message> = column![
                 hud,
@@ -339,6 +348,8 @@ impl SurfaceUi for PlayerIcedUi {
                     Canvas::new(PlayerCanvas2d {
                         rows: self.rows.clone(),
                         sprites: self.sprite_handles.clone(),
+                        tilemap: self.tilemap.clone(),
+                        tileset: self.tileset.clone(),
                     })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -508,6 +519,27 @@ impl SurfaceUi for PlayerIcedUi {
 struct PlayerCanvas2d {
     rows: Vec<HostRow>,
     sprites: BTreeMap<String, ImageHandle>,
+    tilemap: Option<PlayerTileMapDoc>,
+    tileset: Option<TileSetV2>,
+}
+
+fn player_tile_fill_color(tile_id: u32, terrain: Option<u8>, solid: bool) -> Color {
+    if solid || terrain == Some(2) || (300..400).contains(&tile_id) || (150..200).contains(&tile_id)
+    {
+        if tile_id == 3 {
+            Color::from_rgb(0.14, 0.42, 0.72)
+        } else {
+            Color::from_rgb(0.38, 0.43, 0.52)
+        }
+    } else if terrain == Some(1)
+        || tile_id == 1
+        || (200..300).contains(&tile_id)
+        || (100..150).contains(&tile_id)
+    {
+        Color::from_rgb(0.20, 0.44, 0.28)
+    } else {
+        Color::from_rgb(0.28, 0.40, 0.48)
+    }
 }
 
 fn find_player_canvas_sprite<'a>(
@@ -556,6 +588,22 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             max_y = max_y.max(row.world[1] + row.half[1]);
         }
 
+        if let Some(tilemap) = &self.tilemap {
+            let ts = tilemap.tile_size.max(8.0);
+            for layer in tilemap.layers.iter().filter(|l| l.visible) {
+                for k in layer.cells.keys() {
+                    if let Some((cx, cy)) = parse_player_cell_key(k) {
+                        let wx = cx as f32 * ts;
+                        let wy = cy as f32 * ts;
+                        min_x = min_x.min(wx);
+                        max_x = max_x.max(wx + ts);
+                        min_y = min_y.min(wy);
+                        max_y = max_y.max(wy + ts);
+                    }
+                }
+            }
+        }
+
         let (pan_x, pan_y, zoom) = if min_x.is_finite() {
             let span_x = (max_x - min_x).max(0.5);
             let span_y = (max_y - min_y).max(0.5);
@@ -565,7 +613,11 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             (0.0, 0.0, 24.0)
         };
 
-        let grid_step = (zoom * 1.0).max(20.0);
+        let grid_step = if let Some(tm) = &self.tilemap {
+            (tm.tile_size.max(8.0) * zoom).max(16.0)
+        } else {
+            (zoom * 1.0).max(20.0)
+        };
         let grid_stroke = canvas::Stroke::default()
             .with_color(Color::from_rgba(0.32, 0.44, 0.62, 0.22))
             .with_width(1.0);
@@ -586,7 +638,7 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             gy += grid_step;
         }
 
-        for row in self.rows.iter().filter(|r| r.visible) {
+        let draw_row = |frame: &mut canvas::Frame<iced_wgpu::Renderer>, row: &HostRow| {
             let cx = bounds.width * 0.5 + (row.world[0] - pan_x) * zoom;
             let cy = bounds.height * 0.5 - (row.world[1] - pan_y) * zoom;
             let w_px = (row.half[0] * 2.0 * zoom).max(10.0);
@@ -607,6 +659,61 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
                 };
                 frame.fill_rectangle(rect.position(), rect.size(), color);
             }
+        };
+
+        for row in self.rows.iter().filter(|r| r.visible && r.ordinal == 0) {
+            draw_row(&mut frame, row);
+        }
+
+        if let Some(tilemap) = &self.tilemap {
+            let ts = tilemap.tile_size.max(8.0);
+            let tile_w_px = (ts * zoom).max(4.0);
+            let mut order: Vec<&crate::PlayerTileLayer> = tilemap.layers.iter().collect();
+            order.sort_by_key(|l| l.z_index);
+            for layer in order {
+                if !layer.visible {
+                    continue;
+                }
+                for (k, cell) in &layer.cells {
+                    let Some((cx, cy)) = parse_player_cell_key(k) else {
+                        continue;
+                    };
+                    let world_cx = (cx as f32 + 0.5) * ts;
+                    let world_cy = (cy as f32 + 0.5) * ts;
+                    let sx = bounds.width * 0.5 + (world_cx - pan_x) * zoom;
+                    let sy = bounds.height * 0.5 - (world_cy - pan_y) * zoom;
+                    let top_left = Point::new(sx - tile_w_px * 0.5, sy - tile_w_px * 0.5);
+                    let solid = is_player_cell_solid(self.tileset.as_ref(), cell);
+                    frame.fill_rectangle(
+                        top_left,
+                        Size::new(tile_w_px, tile_w_px),
+                        player_tile_fill_color(cell.tile_id, cell.terrain, solid),
+                    );
+                    if solid {
+                        frame.stroke(
+                            &canvas::Path::rectangle(
+                                Point::new(top_left.x + 1.0, top_left.y + 1.0),
+                                Size::new((tile_w_px - 2.0).max(1.0), (tile_w_px - 2.0).max(1.0)),
+                            ),
+                            canvas::Stroke::default()
+                                .with_color(Color::from_rgba(0.95, 0.72, 0.30, 0.78))
+                                .with_width(1.6),
+                        );
+                    }
+                    if cell.mask > 0 {
+                        let notch = (tile_w_px * 0.14).clamp(2.0, 5.0);
+                        frame.fill_rectangle(
+                            Point::new(sx - notch * 0.5, sy - notch * 0.5),
+                            Size::new(notch, notch),
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.28),
+                        );
+                    }
+                }
+            }
+        }
+
+        for row in self.rows.iter().filter(|r| r.visible && r.ordinal != 0) {
+            draw_row(&mut frame, row);
         }
 
         vec![frame.into_geometry()]
@@ -727,6 +834,9 @@ pub(crate) fn run_offscreen_smoke_frames(
                 sprite_handles: BTreeMap::new(),
                 pending_dispatches: Vec::new(),
                 ui_presentation,
+                tilemap: None,
+                tileset: None,
+                physics_hud: None,
             };
             if send_messages.is_empty() {
                 for idx in 0..n {
@@ -774,12 +884,16 @@ pub(crate) fn run_offscreen_smoke_frames(
                 sprite_handles,
                 pending_dispatches: Vec::new(),
                 ui_presentation: None,
+                tilemap: topdown.tilemap().cloned(),
+                tileset: topdown.tileset().cloned(),
+                physics_hud: topdown.physics_hud(),
             };
             for _ in 0..n {
                 topdown.tick(1.0, 0.0, 0.016)?;
                 events_dispatched.push("tick".into());
                 ui.rows = topdown.rows().to_vec();
                 ui.tick_world = topdown.scout_world();
+                ui.physics_hud = topdown.physics_hud();
                 surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
             }
             let (png, rgba) = capture_png(&gpu, &target)
@@ -878,6 +992,8 @@ struct WindowedPlayerApp {
     sprite_handles: BTreeMap<String, ImageHandle>,
     _audio: AudioEngine,
     pending_events: Vec<Event>,
+    pressed_keys: HashSet<String>,
+    last_tick: Option<Instant>,
 }
 
 impl WindowedPlayerApp {
@@ -915,6 +1031,8 @@ impl WindowedPlayerApp {
             sprite_handles,
             _audio: audio,
             pending_events: Vec::new(),
+            pressed_keys: HashSet::new(),
+            last_tick: None,
         }
     }
 
@@ -998,6 +1116,9 @@ impl ApplicationHandler for WindowedPlayerApp {
                     sprite_handles: BTreeMap::new(),
                     pending_dispatches: Vec::new(),
                     ui_presentation: self.ui_presentation.clone(),
+                    tilemap: None,
+                    tileset: None,
+                    physics_hud: None,
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -1037,6 +1158,9 @@ impl ApplicationHandler for WindowedPlayerApp {
                     sprite_handles: self.sprite_handles.clone(),
                     pending_dispatches: Vec::new(),
                     ui_presentation: None,
+                    tilemap: topdown.tilemap().cloned(),
+                    tileset: topdown.tileset().cloned(),
+                    physics_hud: topdown.physics_hud(),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -1137,8 +1261,33 @@ impl ApplicationHandler for WindowedPlayerApp {
             }
             WindowEvent::Focused(false) => {
                 self.right_dragging = false;
+                self.pressed_keys.clear();
+                self.last_tick = None;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let key_id = match &event.logical_key {
+                    Key::Character(ch) => Some(ch.to_ascii_lowercase()),
+                    Key::Named(NamedKey::ArrowUp) => Some("arrowup".to_string()),
+                    Key::Named(NamedKey::ArrowDown) => Some("arrowdown".to_string()),
+                    Key::Named(NamedKey::ArrowLeft) => Some("arrowleft".to_string()),
+                    Key::Named(NamedKey::ArrowRight) => Some("arrowright".to_string()),
+                    Key::Named(NamedKey::Escape) => Some("escape".to_string()),
+                    Key::Named(NamedKey::Space) => Some("space".to_string()),
+                    Key::Named(NamedKey::Enter) => Some("enter".to_string()),
+                    _ => None,
+                };
+                if event.state == ElementState::Released {
+                    if let Some(id) = key_id {
+                        self.pressed_keys.remove(&id);
+                    }
+                    return;
+                }
+                if event.state != ElementState::Pressed {
+                    return;
+                }
+                if let Some(id) = &key_id {
+                    self.pressed_keys.insert(id.clone());
+                }
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                     if let Some(rt) = self.runtime.take() {
                         rt.close();
@@ -1282,8 +1431,29 @@ impl ApplicationHandler for WindowedPlayerApp {
                         },
                         ColdRuntime::Topdown(topdown),
                     ) => {
+                        let now = Instant::now();
+                        let dt = self
+                            .last_tick
+                            .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05))
+                            .unwrap_or(1.0 / 60.0);
+                        self.last_tick = Some(now);
+                        let mut ix = 0.0_f32;
+                        let mut iy = 0.0_f32;
+                        for k in &self.pressed_keys {
+                            match k.as_str() {
+                                "a" | "arrowleft" => ix -= 1.0,
+                                "d" | "arrowright" => ix += 1.0,
+                                "w" | "arrowup" => iy += 1.0,
+                                "s" | "arrowdown" => iy -= 1.0,
+                                _ => {}
+                            }
+                        }
+                        if ix != 0.0 || iy != 0.0 {
+                            let _ = topdown.tick(ix, iy, dt);
+                        }
                         ui.rows = topdown.rows().to_vec();
                         ui.tick_world = topdown.scout_world();
+                        ui.physics_hud = topdown.physics_hud();
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         let _ = target.present_frame(gpu, |view| {
                             let mut encoder = gpu.device().create_command_encoder(

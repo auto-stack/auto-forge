@@ -32,7 +32,7 @@
 | [026](archive/026-real-e2e-walkthrough-and-ux-polish.md) | AutoForge Real-Machine E2E & Polish · 真机全流程端到端走查、视觉评审与界面手感打磨 | r1 | completed 8/8 (archived) |
 | [027](archive/027-autoui-style-and-theme-system.md) | AutoForge AutoUI Style & Theme · 接入 AutoUI 样式 DSL 与 Design Tokens 主题体系 | r1 | completed 8/8 (archived) |
 | [028](archive/028-minimalist-default-ui-and-menu-modals.md) | AutoForge Minimalist Default UI · 极简默认首屏与菜单配置弹窗 | r1 | completed 7/7 (archived) |
-| [029](029-2d-realtime-loop-physics-and-tilemap-studio.md) | AutoForge 2D Play Loop & TileMap Studio · 2D实时主循环、物理碰撞与TileMap/AutoTile工坊 | r1 | drafting 0/8 |
+| [029](archive/029-2d-realtime-loop-physics-and-tilemap-studio.md) | AutoForge 2D Play Loop & TileMap Studio · 2D实时主循环、物理碰撞与TileMap/AutoTile工坊 | r1 | completed 8/8 (archived) |
 | [030](030-sprite-animation-previewer-and-ai-keyframe-gen.md) | AutoForge Sprite Anim & AI Keyframes · 动作预览器与AI精灵关键帧生成器 | r1 | drafting 0/7 |
 | [031](031-character-foundry-and-wardrobe-gear-studio.md) | AutoForge Character Foundry & Gear · 人物捏脸随机生成器与衣物装备工坊 | r1 | drafting 0/7 |
 | [032](032-skeleton-skinning-and-ik-editor.md) | AutoForge Skeleton, Skinning & IK · 2D/3D骨骼、蒙皮与IK编辑器 | r1 | drafting 0/7 |

@@ -1,6 +1,7 @@
 //! Live `iced::widget::canvas` renderer & hit-testing helpers for `ProjectProfileKind::Scene2D`.
 
-use forge_runtime::{VerifiedSceneShape, ViewportTransform};
+use agp::render2d::tileset::TileSetV2;
+use forge_runtime::{parse_cell_key, ForgeTileMapDoc, VerifiedSceneShape, ViewportTransform};
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::image::Handle as ImageHandle;
 use iced::{mouse, Color, Point, Rectangle, Size};
@@ -127,6 +128,17 @@ pub fn world_to_canvas(
     Point::new(cx, cy)
 }
 
+/// Converts a logical screen coordinate to integer `(cx, cy)` TileMap grid coordinates.
+pub fn screen_to_tile_cell(
+    viewport: &ViewportTransform,
+    logical_pt: [f32; 2],
+    tile_size: f32,
+) -> [i32; 2] {
+    let ts = tile_size.max(8.0);
+    let [wx, wy] = viewport.screen_to_world_2d(logical_pt);
+    [(wx / ts).floor() as i32, (wy / ts).floor() as i32]
+}
+
 /// Pure hit-test over `VerifiedSceneShape` rectangles/circles using logical viewport coords.
 pub fn pick_shape_at_logical<'a>(
     shapes: &'a [VerifiedSceneShape],
@@ -231,6 +243,10 @@ pub struct Canvas2dProgram {
     pub gizmo_preview_pos: Option<(String, [f32; 2])>,
     pub accent_rgb: [f32; 3],
     pub sprites: BTreeMap<String, ImageHandle>,
+    pub tilemap: Option<ForgeTileMapDoc>,
+    pub tileset: Option<TileSetV2>,
+    pub show_tile_grid: bool,
+    pub play_hud_line: Option<String>,
 }
 
 impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Canvas2dProgram {
@@ -263,8 +279,22 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         } else {
             self.viewport.zoom
         };
-        let grid_step = (64.0 * zoom).max(16.0);
-        let grid_color = Color::from_rgba(0.35, 0.45, 0.62, 0.18);
+        let grid_step = if self.show_tile_grid {
+            let ts = self
+                .tilemap
+                .as_ref()
+                .map(|m| m.tile_size)
+                .unwrap_or(32.0)
+                .max(8.0);
+            (ts * zoom).max(12.0)
+        } else {
+            (64.0 * zoom).max(16.0)
+        };
+        let grid_color = if self.show_tile_grid {
+            Color::from_rgba(0.45, 0.72, 0.96, 0.28)
+        } else {
+            Color::from_rgba(0.35, 0.45, 0.62, 0.18)
+        };
         let grid_stroke = Stroke::default().with_color(grid_color).with_width(1.0);
         let mut gx = (bounds.width * 0.5) % grid_step;
         while gx < bounds.width {
@@ -283,9 +313,11 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             gy += grid_step;
         }
 
-        // Draw shapes in declared z-order with real fill colors and selection border.
-        let mut selected_center: Option<Point> = None;
-        for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
+        // Draw floor backdrop shapes beneath TileMap layers so painted tiles stay visible.
+        let draw_shape = |frame: &mut Frame<iced_wgpu::Renderer>,
+                          idx: usize,
+                          shape: &VerifiedSceneShape,
+                          selected_center: &mut Option<Point>| {
             let (wx, wy) = match &self.gizmo_preview_pos {
                 Some((name, pos)) if *name == shape.instance_name => (pos[0], pos[1]),
                 _ => (shape.x, shape.y),
@@ -324,7 +356,7 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                 .map(|sel| sel == shape.instance_name)
                 .unwrap_or(false);
             if is_selected {
-                selected_center = Some(center);
+                *selected_center = Some(center);
                 let pad = 4.0;
                 let hl_rect = Path::rectangle(
                     Point::new(top_left.x - pad, top_left.y - pad),
@@ -336,6 +368,73 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                         .with_color(Color::from_rgb(1.0, 0.86, 0.20))
                         .with_width(3.0),
                 );
+            }
+        };
+
+        let mut selected_center: Option<Point> = None;
+        for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
+            let lower = shape.instance_name.to_ascii_lowercase();
+            if lower == "ground" || lower == "floor" {
+                draw_shape(&mut frame, idx, shape, &mut selected_center);
+            }
+        }
+
+        // Render TileMap layers in z_index order above ground backdrop and beneath actors/gizmos.
+        if let Some(tilemap) = &self.tilemap {
+            let ts = tilemap.tile_size.max(8.0);
+            let tile_w_px = (ts * zoom).max(4.0);
+            let mut layer_order: Vec<(usize, &_)> = tilemap.layers.iter().enumerate().collect();
+            layer_order.sort_by_key(|(_, l)| l.z_index);
+            for (_li, layer) in layer_order {
+                if !layer.visible {
+                    continue;
+                }
+                for (k, cell) in &layer.cells {
+                    let Some((cx, cy)) = parse_cell_key(k) else {
+                        continue;
+                    };
+                    let world_cx = (cx as f32 + 0.5) * ts;
+                    let world_cy = (cy as f32 + 0.5) * ts;
+                    let center = world_to_canvas(world_cx, world_cy, &self.viewport, bounds.size());
+                    let top_left =
+                        Point::new(center.x - tile_w_px * 0.5, center.y - tile_w_px * 0.5);
+                    let solid = cell.solid_override.unwrap_or_else(|| {
+                        self.tileset
+                            .as_ref()
+                            .and_then(|set| set.tile(cell.tile_id))
+                            .map(|t| t.solid)
+                            .unwrap_or(false)
+                    });
+                    let base = tile_fill_color(cell.tile_id, cell.terrain, solid);
+                    frame.fill_rectangle(top_left, Size::new(tile_w_px, tile_w_px), base);
+                    if solid {
+                        frame.stroke(
+                            &Path::rectangle(
+                                Point::new(top_left.x + 1.0, top_left.y + 1.0),
+                                Size::new((tile_w_px - 2.0).max(1.0), (tile_w_px - 2.0).max(1.0)),
+                            ),
+                            Stroke::default()
+                                .with_color(Color::from_rgba(0.95, 0.72, 0.30, 0.75))
+                                .with_width(1.6),
+                        );
+                    }
+                    if cell.mask > 0 {
+                        let notch = (tile_w_px * 0.14).clamp(2.0, 5.0);
+                        frame.fill_rectangle(
+                            Point::new(center.x - notch * 0.5, center.y - notch * 0.5),
+                            Size::new(notch, notch),
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.28),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Draw foreground actors, obstacles, and props in declared z-order above TileMap.
+        for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
+            let lower = shape.instance_name.to_ascii_lowercase();
+            if lower != "ground" && lower != "floor" {
+                draw_shape(&mut frame, idx, shape, &mut selected_center);
             }
         }
 
@@ -365,7 +464,50 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             }
         }
 
+        if let Some(hud) = &self.play_hud_line {
+            let hud_w = (hud.len() as f32 * 7.8 + 24.0).clamp(220.0, bounds.width - 24.0);
+            frame.fill_rectangle(
+                Point::new(14.0, 14.0),
+                Size::new(hud_w, 30.0),
+                Color::from_rgba(0.06, 0.09, 0.15, 0.86),
+            );
+            frame.stroke(
+                &Path::rectangle(Point::new(14.0, 14.0), Size::new(hud_w, 30.0)),
+                Stroke::default()
+                    .with_color(Color::from_rgb(0.35, 0.62, 0.96))
+                    .with_width(1.2),
+            );
+            frame.fill_text(canvas::Text {
+                content: hud.clone(),
+                position: Point::new(24.0, 21.0),
+                color: Color::from_rgb(0.95, 0.97, 1.0),
+                size: 13.0.into(),
+                ..Default::default()
+            });
+        }
+
         vec![frame.into_geometry()]
+    }
+}
+
+pub fn tile_fill_color(tile_id: u32, terrain: Option<u8>, solid: bool) -> Color {
+    if solid || terrain == Some(2) || (300..400).contains(&tile_id) || (150..200).contains(&tile_id)
+    {
+        if tile_id == 3 {
+            Color::from_rgb(0.14, 0.42, 0.72)
+        } else {
+            Color::from_rgb(0.38, 0.43, 0.52)
+        }
+    } else if terrain == Some(1)
+        || tile_id == 1
+        || (200..300).contains(&tile_id)
+        || (100..150).contains(&tile_id)
+    {
+        Color::from_rgb(0.20, 0.44, 0.28)
+    } else if tile_id == 2 {
+        Color::from_rgb(0.28, 0.31, 0.36)
+    } else {
+        Color::from_rgb(0.32, 0.36, 0.44)
     }
 }
 

@@ -18,6 +18,7 @@ pub mod script;
 pub mod settings;
 pub mod studio_app;
 pub mod theme;
+pub mod tilemap_studio;
 pub mod workbench;
 
 pub use cli::StudioCliArgs;
