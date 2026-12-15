@@ -69,6 +69,12 @@ pub struct BundleTileMap2d {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleSpriteAnim2d {
+    pub anim_path: String,
+    pub spritesheet_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -111,69 +117,109 @@ pub struct StandaloneBundleManifest {
     pub ui_presentation: Option<BundleUiPresentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tilemap_2d: Option<BundleTileMap2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite_anim_2d: Option<BundleSpriteAnim2d>,
+}
+
+fn sync_bundle_asset_ext(
+    src_root: &Path,
+    dst_root: &Path,
+    sub: &str,
+    ext: &str,
+    preferred: &str,
+) -> Result<Option<String>, OutputError> {
+    let mut found: Vec<String> = Vec::new();
+    let src_dir = src_root.join("assets").join(sub);
+    let dst_dir = dst_root.join("assets").join(sub);
+    if src_dir.is_dir() {
+        fs::create_dir_all(&dst_dir)?;
+        for entry in fs::read_dir(&src_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some(ext) {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                let dst = dst_dir.join(&fname);
+                if !dst.exists() {
+                    fs::copy(&path, &dst)?;
+                }
+            }
+        }
+    }
+    if dst_dir.is_dir() {
+        for entry in fs::read_dir(&dst_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some(ext) {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                found.push(format!("assets/{sub}/{fname}"));
+            }
+        }
+    }
+    found.sort();
+    if found.iter().any(|p| p == preferred) {
+        Ok(Some(preferred.to_string()))
+    } else {
+        Ok(found.into_iter().next())
+    }
 }
 
 fn copy_and_detect_tilemap_2d(
     source_pkg_dir: &Path,
     stage_dir: &Path,
 ) -> Result<Option<BundleTileMap2d>, OutputError> {
-    fn sync_json_dir(
-        src_root: &Path,
-        dst_root: &Path,
-        sub: &str,
-        preferred: &str,
-    ) -> Result<Option<String>, OutputError> {
-        let mut found: Vec<String> = Vec::new();
-        let src_dir = src_root.join("assets").join(sub);
-        let dst_dir = dst_root.join("assets").join(sub);
-        if src_dir.is_dir() {
-            fs::create_dir_all(&dst_dir)?;
-            for entry in fs::read_dir(&src_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("json") {
-                    let fname = entry.file_name().to_string_lossy().to_string();
-                    let dst = dst_dir.join(&fname);
-                    if !dst.exists() {
-                        fs::copy(&path, &dst)?;
-                    }
-                }
-            }
-        }
-        if dst_dir.is_dir() {
-            for entry in fs::read_dir(&dst_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("json") {
-                    let fname = entry.file_name().to_string_lossy().to_string();
-                    found.push(format!("assets/{sub}/{fname}"));
-                }
-            }
-        }
-        found.sort();
-        if found.iter().any(|p| p == preferred) {
-            Ok(Some(preferred.to_string()))
-        } else {
-            Ok(found.into_iter().next())
-        }
-    }
-
-    let tileset_path = sync_json_dir(
+    let tileset_path = sync_bundle_asset_ext(
         source_pkg_dir,
         stage_dir,
         "tilesets",
+        "json",
         "assets/tilesets/default.tileset.json",
     )?;
-    let map_path = sync_json_dir(
+    let map_path = sync_bundle_asset_ext(
         source_pkg_dir,
         stage_dir,
         "maps",
+        "json",
         "assets/maps/default.tilemap.json",
     )?;
     Ok(map_path.map(|map_path| BundleTileMap2d {
         tileset_path: tileset_path
             .unwrap_or_else(|| "assets/tilesets/default.tileset.json".to_string()),
         map_path,
+    }))
+}
+
+fn copy_and_detect_sprite_anim_2d(
+    source_pkg_dir: &Path,
+    stage_dir: &Path,
+) -> Result<Option<BundleSpriteAnim2d>, OutputError> {
+    let _sprites = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "sprites",
+        "png",
+        "assets/sprites/generated_action.png",
+    )?;
+    let anim_path = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "anims",
+        "json",
+        "assets/anims/default.anim.json",
+    )?;
+    Ok(anim_path.map(|anim_path| {
+        let sheet_from_json = fs::read_to_string(stage_dir.join(&anim_path))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| {
+                v.get("spritesheet_path")
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "assets/atlas.png".to_string());
+        BundleSpriteAnim2d {
+            anim_path,
+            spritesheet_path: sheet_from_json,
+        }
     }))
 }
 
@@ -287,10 +333,13 @@ pub fn build_standalone_bundle(
         } else {
             None
         };
-        let tilemap_2d = if output_manifest.shape == ProductShape::Topdown2d {
-            copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?
+        let (tilemap_2d, sprite_anim_2d) = if output_manifest.shape == ProductShape::Topdown2d {
+            (
+                copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
+                copy_and_detect_sprite_anim_2d(&inner_req.source_package_dir, &stage_dir)?,
+            )
         } else {
-            None
+            (None, None)
         };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
@@ -303,6 +352,7 @@ pub fn build_standalone_bundle(
             output_manifest,
             ui_presentation,
             tilemap_2d,
+            sprite_anim_2d,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),

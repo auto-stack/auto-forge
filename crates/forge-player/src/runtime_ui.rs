@@ -101,6 +101,8 @@ pub struct PlayerIcedUi {
     pub(crate) ui_presentation: Option<BundleUiPresentation>,
     pub(crate) tilemap: Option<PlayerTileMapDoc>,
     pub(crate) tileset: Option<TileSetV2>,
+    pub actor_frame: Option<ImageHandle>,
+    pub anim_hud: Option<String>,
     pub physics_hud: Option<String>,
 }
 
@@ -318,6 +320,9 @@ impl SurfaceUi for PlayerIcedUi {
             if let Some(phys) = &self.physics_hud {
                 hud_row = hud_row.push(text(phys).size(12).color(tokens.primary));
             }
+            if let Some(anim) = &self.anim_hud {
+                hud_row = hud_row.push(text(anim).size(12).color(tokens.secondary_foreground));
+            }
             hud_row = hud_row.push(
                 text("WASD / Arrows to move · Esc to quit")
                     .size(12)
@@ -348,6 +353,7 @@ impl SurfaceUi for PlayerIcedUi {
                     Canvas::new(PlayerCanvas2d {
                         rows: self.rows.clone(),
                         sprites: self.sprite_handles.clone(),
+                        actor_frame: self.actor_frame.clone(),
                         tilemap: self.tilemap.clone(),
                         tileset: self.tileset.clone(),
                     })
@@ -519,6 +525,7 @@ impl SurfaceUi for PlayerIcedUi {
 struct PlayerCanvas2d {
     rows: Vec<HostRow>,
     sprites: BTreeMap<String, ImageHandle>,
+    actor_frame: Option<ImageHandle>,
     tilemap: Option<PlayerTileMapDoc>,
     tileset: Option<TileSetV2>,
 }
@@ -647,7 +654,12 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
                 Point::new(cx - w_px * 0.5, cy - h_px * 0.5),
                 Size::new(w_px, h_px),
             );
-            if let Some(sprite) = find_player_canvas_sprite(row, &self.sprites) {
+            let sprite_opt = if row.ordinal == 1 && self.actor_frame.is_some() {
+                self.actor_frame.as_ref()
+            } else {
+                find_player_canvas_sprite(row, &self.sprites)
+            };
+            if let Some(sprite) = sprite_opt {
                 frame.draw_image(rect, sprite);
             } else {
                 let color = if row.ordinal == 1 {
@@ -836,6 +848,8 @@ pub(crate) fn run_offscreen_smoke_frames(
                 ui_presentation,
                 tilemap: None,
                 tileset: None,
+                actor_frame: None,
+                anim_hud: None,
                 physics_hud: None,
             };
             if send_messages.is_empty() {
@@ -886,6 +900,10 @@ pub(crate) fn run_offscreen_smoke_frames(
                 ui_presentation: None,
                 tilemap: topdown.tilemap().cloned(),
                 tileset: topdown.tileset().cloned(),
+                actor_frame: topdown
+                    .actor_frame_rgba()
+                    .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba)),
+                anim_hud: topdown.anim_hud(),
                 physics_hud: topdown.physics_hud(),
             };
             for _ in 0..n {
@@ -893,6 +911,10 @@ pub(crate) fn run_offscreen_smoke_frames(
                 events_dispatched.push("tick".into());
                 ui.rows = topdown.rows().to_vec();
                 ui.tick_world = topdown.scout_world();
+                ui.actor_frame = topdown
+                    .actor_frame_rgba()
+                    .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba));
+                ui.anim_hud = topdown.anim_hud();
                 ui.physics_hud = topdown.physics_hud();
                 surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
             }
@@ -1118,6 +1140,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                     ui_presentation: self.ui_presentation.clone(),
                     tilemap: None,
                     tileset: None,
+                    actor_frame: None,
+                    anim_hud: None,
                     physics_hud: None,
                 };
                 WindowGfx::Iced {
@@ -1160,6 +1184,10 @@ impl ApplicationHandler for WindowedPlayerApp {
                     ui_presentation: None,
                     tilemap: topdown.tilemap().cloned(),
                     tileset: topdown.tileset().cloned(),
+                    actor_frame: topdown
+                        .actor_frame_rgba()
+                        .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba)),
+                    anim_hud: topdown.anim_hud(),
                     physics_hud: topdown.physics_hud(),
                 };
                 WindowGfx::Iced {
@@ -1450,9 +1478,15 @@ impl ApplicationHandler for WindowedPlayerApp {
                         }
                         if ix != 0.0 || iy != 0.0 {
                             let _ = topdown.tick(ix, iy, dt);
+                        } else if topdown.anim_hud().is_some() {
+                            let _ = topdown.tick(0.0, 0.0, dt);
                         }
                         ui.rows = topdown.rows().to_vec();
                         ui.tick_world = topdown.scout_world();
+                        ui.actor_frame = topdown
+                            .actor_frame_rgba()
+                            .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba));
+                        ui.anim_hud = topdown.anim_hud();
                         ui.physics_hud = topdown.physics_hud();
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         let _ = target.present_frame(gpu, |view| {

@@ -24,6 +24,7 @@ use ace_native::acmod::AcmodEntryKind;
 use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule, Receipt};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::physics2d::world::{BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, PhysicsWorld2d};
+use agp::render2d::anim2d::{AnimClipDef, FacingDir, SpriteAnimGraph};
 use agp::render2d::tileset::TileSetV2;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
@@ -112,6 +113,12 @@ pub(crate) struct BundleTileMap2d {
     pub map_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleSpriteAnim2d {
+    pub anim_path: String,
+    pub spritesheet_path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -126,6 +133,8 @@ struct StandaloneBundleManifest {
     ui_presentation: Option<BundleUiPresentation>,
     #[serde(default)]
     tilemap_2d: Option<BundleTileMap2d>,
+    #[serde(default)]
+    sprite_anim_2d: Option<BundleSpriteAnim2d>,
 }
 
 fn default_true() -> bool {
@@ -1018,6 +1027,105 @@ impl ColdPhysicsWorld {
     }
 }
 
+pub(crate) struct ColdSpriteAnim {
+    pub graph: SpriteAnimGraph,
+    pub sheet: image::RgbaImage,
+    pub cur_frame: Option<(u32, u32, Vec<u8>)>,
+    pub hud_tag: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlayerSpriteAnimDoc {
+    spritesheet_path: String,
+    default_state: String,
+    #[serde(default)]
+    clips: BTreeMap<String, AnimClipDef>,
+}
+
+fn crop_player_anim_frame(
+    sheet: &image::RgbaImage,
+    rect: [u32; 4],
+    flip_x: bool,
+) -> (u32, u32, Vec<u8>) {
+    let sw = sheet.width();
+    let sh = sheet.height();
+    if sw == 0 || sh == 0 || rect[2] == 0 || rect[3] == 0 {
+        return (1, 1, vec![0, 0, 0, 0]);
+    }
+    let rx = rect[0].min(sw - 1);
+    let ry = rect[1].min(sh - 1);
+    let rw = rect[2].min(sw - rx).max(1);
+    let rh = rect[3].min(sh - ry).max(1);
+    let mut out = Vec::with_capacity((rw * rh * 4) as usize);
+    for dy in 0..rh {
+        for dx in 0..rw {
+            let sx = if flip_x { rx + (rw - 1 - dx) } else { rx + dx };
+            let px = sheet.get_pixel(sx, ry + dy).0;
+            out.extend_from_slice(&px);
+        }
+    }
+    (rw, rh, out)
+}
+
+fn load_cold_sprite_anim(bundle_dir: &Path) -> Option<ColdSpriteAnim> {
+    let manifest_anim = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())
+        .and_then(|bm| bm.sprite_anim_2d);
+    let anim_rel = manifest_anim
+        .as_ref()
+        .map(|a| a.anim_path.clone())
+        .unwrap_or_else(|| "assets/anims/default.anim.json".to_string());
+    let raw = fs::read_to_string(bundle_dir.join(&anim_rel)).ok()?;
+    let doc: PlayerSpriteAnimDoc = serde_json::from_str(&raw).ok()?;
+    let sheet_rel = if !doc.spritesheet_path.trim().is_empty() {
+        doc.spritesheet_path.clone()
+    } else if let Some(a) = manifest_anim {
+        a.spritesheet_path
+    } else {
+        "assets/atlas.png".to_string()
+    };
+    let bytes = fs::read(bundle_dir.join(&sheet_rel)).ok()?;
+    let sheet = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let mut graph = SpriteAnimGraph::new(doc.default_state);
+    for (k, clip) in doc.clips {
+        graph.add_clip(k, clip);
+    }
+    let mut anim = ColdSpriteAnim {
+        graph,
+        sheet,
+        cur_frame: None,
+        hud_tag: None,
+    };
+    anim.step(0.0, 0.0, 0.0);
+    Some(anim)
+}
+
+impl ColdSpriteAnim {
+    fn step(&mut self, dx: f32, dy: f32, dt: f32) {
+        let moving = dx.abs() > 0.01 || dy.abs() > 0.01;
+        if let Some(dir) = FacingDir::from_delta(dx, -dy, false) {
+            self.graph.facing = dir;
+        }
+        if moving {
+            self.graph.set_state("walk", None);
+        } else {
+            self.graph.set_state("idle", None);
+        }
+        if dt > 0.0 {
+            let _ = self.graph.step(dt.min(0.1));
+        }
+        if let Some(sample) = self.graph.sample() {
+            self.cur_frame = Some(crop_player_anim_frame(
+                &self.sheet,
+                sample.rect,
+                sample.flip_x,
+            ));
+            self.hud_tag = Some(format!("Anim {}#{}", sample.state, sample.frame_index + 1));
+        }
+    }
+}
+
 pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
     scene_node: String,
@@ -1027,6 +1135,7 @@ pub(crate) struct TopdownBackend {
     tilemap: Option<PlayerTileMapDoc>,
     tileset: Option<TileSetV2>,
     physics: Option<ColdPhysicsWorld>,
+    sprite_anim: Option<ColdSpriteAnim>,
 }
 
 impl TopdownBackend {
@@ -1141,6 +1250,8 @@ impl TopdownBackend {
             None => None,
         };
 
+        let sprite_anim = load_cold_sprite_anim(bundle_dir);
+
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
             scene_node: discovered.scene_node,
@@ -1150,6 +1261,7 @@ impl TopdownBackend {
             tilemap,
             tileset,
             physics,
+            sprite_anim,
         })
     }
 
@@ -1178,6 +1290,9 @@ impl TopdownBackend {
                 actor.world = phys.player_pos;
             }
         }
+        if let Some(anim) = self.sprite_anim.as_mut() {
+            anim.step(dx, dy, dt);
+        }
         Ok(())
     }
 
@@ -1201,6 +1316,14 @@ impl TopdownBackend {
 
     pub fn tileset(&self) -> Option<&TileSetV2> {
         self.tileset.as_ref()
+    }
+
+    pub fn actor_frame_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
+        self.sprite_anim.as_ref().and_then(|a| a.cur_frame.clone())
+    }
+
+    pub fn anim_hud(&self) -> Option<String> {
+        self.sprite_anim.as_ref().and_then(|a| a.hud_tag.clone())
     }
 
     pub fn physics_hud(&self) -> Option<String> {
