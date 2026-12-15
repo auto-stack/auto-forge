@@ -132,8 +132,29 @@ pub struct BundleGameplay2d {
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_path: Option<String>,
     #[serde(default)]
     pub view_tree: Vec<BundleWidgetNode>,
+}
+
+fn extract_window_title_from_sources(sources: &BTreeMap<String, String>) -> Option<String> {
+    for src in sources.values() {
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("var title ") || trimmed.starts_with("var window_title ") {
+                if let Some((_, rhs)) = trimmed.split_once('=') {
+                    let clean = rhs.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !clean.is_empty() && clean != "Untitled App" {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_bundle_ui_presentation(req: &OutputRequest) -> Option<BundleUiPresentation> {
@@ -142,6 +163,12 @@ fn extract_bundle_ui_presentation(req: &OutputRequest) -> Option<BundleUiPresent
         return None;
     }
     let (fam_opt, mode_opt) = extract_project_theme_directive(&sources);
+    let window_title = extract_window_title_from_sources(&sources);
+    let icon_path = req
+        .source_package_dir
+        .join("assets/logo.png")
+        .is_file()
+        .then(|| "assets/logo.png".to_string());
     let verified = LanguagePort::verify_project(&sources).ok()?;
     let view_tree = match verified.kind {
         VerifiedKind::UiWidget { view_tree, .. } => view_tree
@@ -153,6 +180,8 @@ fn extract_bundle_ui_presentation(req: &OutputRequest) -> Option<BundleUiPresent
     Some(BundleUiPresentation {
         theme_family: fam_opt.unwrap_or_else(|| "scaffold".to_string()),
         theme_mode: mode_opt.unwrap_or_else(|| "light".to_string()),
+        window_title,
+        icon_path,
         view_tree,
     })
 }

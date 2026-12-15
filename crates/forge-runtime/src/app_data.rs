@@ -19,13 +19,38 @@ pub struct AppListItem {
     pub tag: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppTimerState {
+    pub duration_secs: f32,
+    pub remaining_secs: f32,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub completed_count: u32,
+}
+
+impl Default for AppTimerState {
+    fn default() -> Self {
+        Self {
+            duration_secs: 1500.0,
+            remaining_secs: 1500.0,
+            running: false,
+            completed_count: 0,
+        }
+    }
+}
+
+pub const APP_TAG_CYCLE: &[&str] = &["Focus", "Work", "Study", "Personal", "UI", "App"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppDataStore {
     pub schema: String,
     #[serde(default)]
     pub kv: BTreeMap<String, String>,
     #[serde(default)]
     pub lists: BTreeMap<String, Vec<AppListItem>>,
+    #[serde(default)]
+    pub timers: BTreeMap<String, AppTimerState>,
 }
 
 impl Default for AppDataStore {
@@ -33,6 +58,10 @@ impl Default for AppDataStore {
         let mut kv = BTreeMap::new();
         kv.insert("active_page".to_string(), "tasks".to_string());
         kv.insert("filter".to_string(), "All".to_string());
+        kv.insert("tag_filter".to_string(), "All".to_string());
+        kv.insert("new_tag".to_string(), "Focus".to_string());
+        kv.insert("search".to_string(), String::new());
+        kv.insert("sessions_done".to_string(), "0".to_string());
         kv.insert("compact_mode".to_string(), "false".to_string());
         kv.insert("notify_enabled".to_string(), "true".to_string());
         kv.insert("font_scale".to_string(), "16".to_string());
@@ -56,10 +85,14 @@ impl Default for AppDataStore {
             ],
         );
 
+        let mut timers = BTreeMap::new();
+        timers.insert("pomodoro".to_string(), AppTimerState::default());
+
         Self {
             schema: APP_DATA_SCHEMA.to_string(),
             kv,
             lists,
+            timers,
         }
     }
 }
@@ -213,6 +246,16 @@ impl AppDataStore {
             .get("filter")
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_else(|| "all".to_string());
+        let tag_filter = self
+            .kv
+            .get("tag_filter")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| "all".to_string());
+        let search = self
+            .kv
+            .get("search")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
         self.list_items(list_name)
             .iter()
             .filter(|it| match filter.as_str() {
@@ -220,7 +263,90 @@ impl AppDataStore {
                 "done" => it.done,
                 _ => true,
             })
+            .filter(|it| {
+                tag_filter.is_empty()
+                    || tag_filter == "all"
+                    || it.tag.eq_ignore_ascii_case(&tag_filter)
+            })
+            .filter(|it| {
+                search.is_empty()
+                    || it.title.to_ascii_lowercase().contains(&search)
+                    || it.tag.to_ascii_lowercase().contains(&search)
+            })
             .collect()
+    }
+
+    pub fn cycle_list_item_tag(&mut self, list_name: &str, id: &str) -> bool {
+        let Some(entries) = self.lists.get_mut(list_name) else {
+            return false;
+        };
+        if let Some(item) = entries.iter_mut().find(|it| it.id == id) {
+            let cur_idx = APP_TAG_CYCLE
+                .iter()
+                .position(|t| t.eq_ignore_ascii_case(&item.tag));
+            let next_idx = cur_idx.map(|i| (i + 1) % APP_TAG_CYCLE.len()).unwrap_or(0);
+            item.tag = APP_TAG_CYCLE[next_idx].to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn has_running_timers(&self) -> bool {
+        self.timers.values().any(|t| t.running)
+    }
+
+    pub fn tick_timers(&mut self, dt: f32) -> Vec<String> {
+        let step = if dt.is_finite() && dt > 0.0 {
+            dt.min(3600.0)
+        } else {
+            0.0
+        };
+        if step <= 0.0 {
+            return Vec::new();
+        }
+        let mut completed = Vec::new();
+        for (id, t) in &mut self.timers {
+            if !t.running {
+                continue;
+            }
+            t.remaining_secs = (t.remaining_secs - step).max(0.0);
+            if t.remaining_secs <= 0.001 {
+                t.running = false;
+                t.remaining_secs = t.duration_secs.max(1.0);
+                t.completed_count += 1;
+                completed.push(id.clone());
+            }
+        }
+        if !completed.is_empty() {
+            let cur = self
+                .kv
+                .get("sessions_done")
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            self.kv.insert(
+                "sessions_done".to_string(),
+                (cur + completed.len() as i64).to_string(),
+            );
+        }
+        completed
+    }
+
+    pub fn timer_mmss(&self, id: &str) -> String {
+        let secs = self
+            .timers
+            .get(id)
+            .map(|t| t.remaining_secs.ceil().max(0.0) as u32)
+            .unwrap_or(0);
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+
+    pub fn timer_ratio(&self, id: &str) -> f32 {
+        let Some(t) = self.timers.get(id) else {
+            return 0.0;
+        };
+        let dur = t.duration_secs.max(1.0);
+        (1.0 - (t.remaining_secs / dur)).clamp(0.0, 1.0)
     }
 
     /// Evaluates simple widget conditional expressions such as `compact_mode == true`,
@@ -283,6 +409,24 @@ impl AppDataStore {
                     .replace(&format!("{prefix}{list_name}.pct}}"), &format!("{pct}%"));
             }
         }
+        for (timer_id, timer) in &self.timers {
+            let mmss = self.timer_mmss(timer_id);
+            let state = if timer.running { "Running" } else { "Paused" };
+            let pct = (self.timer_ratio(timer_id) * 100.0).round() as u32;
+            let ratio_str = format!("{:.2}", self.timer_ratio(timer_id));
+            let completed = timer.completed_count.to_string();
+            for prefix in ["#{", "${"] {
+                out = out
+                    .replace(&format!("{prefix}timer.{timer_id}.mmss}}"), &mmss)
+                    .replace(&format!("{prefix}timer.{timer_id}.state}}"), state)
+                    .replace(&format!("{prefix}timer.{timer_id}.completed}}"), &completed)
+                    .replace(
+                        &format!("{prefix}timer.{timer_id}.pct}}"),
+                        &format!("{pct}%"),
+                    )
+                    .replace(&format!("{prefix}timer.{timer_id}.ratio}}"), &ratio_str);
+            }
+        }
         out
     }
 
@@ -294,10 +438,11 @@ impl AppDataStore {
             return true;
         }
         if let Some(rest) = act.strip_prefix("@list:add:") {
-            // Format: `@list:add:<list_name>:<input_field_or_literal_title>`
-            let parts: Vec<&str> = rest.splitn(2, ':').collect();
-            let list_name = parts.first().copied().unwrap_or("todos");
-            let source = parts.get(1).copied().unwrap_or("new_task");
+            // Format: `@list:add:<list_name>:<input_field_or_literal_title>[:<tag_kv>]`
+            let mut parts = rest.splitn(3, ':');
+            let list_name = parts.next().unwrap_or("todos");
+            let source = parts.next().unwrap_or("new_task");
+            let tag_source = parts.next();
             let title = drafts
                 .get(source)
                 .cloned()
@@ -310,9 +455,91 @@ impl AppDataStore {
                         String::new()
                     }
                 });
-            if self.add_list_item(list_name, &title, "Task").is_some() {
+            let tag = tag_source
+                .and_then(|ts| {
+                    drafts
+                        .get(ts)
+                        .cloned()
+                        .or_else(|| self.kv.get(ts).cloned())
+                        .or_else(|| {
+                            ts.strip_prefix('=')
+                                .map(str::to_string)
+                                .or_else(|| (!ts.trim().is_empty()).then(|| ts.trim().to_string()))
+                        })
+                })
+                .filter(|t| !t.trim().is_empty() && !t.eq_ignore_ascii_case("all"))
+                .unwrap_or_else(|| "Task".to_string());
+            if self.add_list_item(list_name, &title, &tag).is_some() {
                 drafts.insert(source.to_string(), String::new());
                 self.set_str(source, "");
+                return true;
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@list:cycle_tag:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                return self.cycle_list_item_tag(parts[0], parts[1]);
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@timer:start:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            let id = parts.first().copied().unwrap_or("pomodoro").trim();
+            let custom_secs = parts
+                .get(1)
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let entry = self.timers.entry(id.to_string()).or_default();
+            if let Some(secs) = custom_secs {
+                if !entry.running
+                    && ((entry.duration_secs - secs).abs() > 0.1
+                        || entry.remaining_secs <= 0.001
+                        || (entry.remaining_secs - entry.duration_secs).abs() < 0.1)
+                {
+                    entry.duration_secs = secs;
+                    entry.remaining_secs = secs;
+                }
+            }
+            if entry.remaining_secs <= 0.001 {
+                entry.remaining_secs = entry.duration_secs.max(1.0);
+            }
+            entry.running = true;
+            return true;
+        }
+        if let Some(id) = act.strip_prefix("@timer:pause:") {
+            if let Some(t) = self.timers.get_mut(id.trim()) {
+                t.running = false;
+                return true;
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@timer:reset:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            let id = parts.first().copied().unwrap_or("pomodoro").trim();
+            let custom_secs = parts
+                .get(1)
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let entry = self.timers.entry(id.to_string()).or_default();
+            if let Some(secs) = custom_secs {
+                entry.duration_secs = secs;
+            }
+            entry.running = false;
+            entry.remaining_secs = entry.duration_secs.max(1.0);
+            return true;
+        }
+        if let Some(rest) = act.strip_prefix("@kv:inc:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                let key = parts[0].trim();
+                let delta = parts[1].trim().parse::<i64>().unwrap_or(1);
+                let cur = self
+                    .kv
+                    .get(key)
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .unwrap_or(0);
+                self.set_str(key, (cur + delta).to_string());
                 return true;
             }
             return false;
@@ -395,5 +622,47 @@ mod tests {
             "Done 2/3"
         );
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn timers_search_tag_cycle_and_kv_inc_work() {
+        let mut store = AppDataStore::default();
+        let mut drafts = BTreeMap::new();
+        assert_eq!(store.timer_mmss("pomodoro"), "25:00");
+        assert!(store.dispatch_action("@timer:start:pomodoro:120", &mut drafts));
+        assert_eq!(store.timer_mmss("pomodoro"), "02:00");
+        let done_none = store.tick_timers(30.0);
+        assert!(done_none.is_empty());
+        assert_eq!(store.timer_mmss("pomodoro"), "01:30");
+        assert!((store.timer_ratio("pomodoro") - 0.25).abs() < 0.02);
+        assert_eq!(
+            store.interpolate_template("#{timer.pomodoro.mmss} #{timer.pomodoro.state}"),
+            "01:30 Running"
+        );
+        assert!(store.dispatch_action("@timer:pause:pomodoro", &mut drafts));
+        assert!(store.tick_timers(10.0).is_empty());
+        assert!(store.dispatch_action("@timer:start:pomodoro", &mut drafts));
+        let finished = store.tick_timers(95.0);
+        assert_eq!(finished, vec!["pomodoro"]);
+        assert_eq!(store.timers["pomodoro"].completed_count, 1);
+        assert_eq!(store.get_str("sessions_done"), Some("1"));
+        assert_eq!(store.timer_mmss("pomodoro"), "02:00");
+
+        assert!(store.dispatch_action("@kv:inc:sessions_done:2", &mut drafts));
+        assert_eq!(store.get_str("sessions_done"), Some("3"));
+
+        drafts.insert("new_task".into(), "Deep work sprint".into());
+        store.set_str("new_tag", "Focus");
+        assert!(store.dispatch_action("@list:add:todos:new_task:new_tag", &mut drafts));
+        assert_eq!(store.list_items("todos")[2].tag, "Focus");
+
+        store.set_str("search", "sprint");
+        assert_eq!(store.filtered_list_items("todos").len(), 1);
+        store.set_str("search", "");
+        store.set_str("tag_filter", "Focus");
+        assert_eq!(store.filtered_list_items("todos").len(), 1);
+        assert!(store.dispatch_action("@list:cycle_tag:todos:3", &mut drafts));
+        assert_ne!(store.list_items("todos")[2].tag, "Focus");
+        assert_eq!(store.filtered_list_items("todos").len(), 0);
     }
 }

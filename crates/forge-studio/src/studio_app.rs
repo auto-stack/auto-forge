@@ -486,10 +486,13 @@ fn render_product_node<'a>(
                 for item in items {
                     let item_id = item.id.clone();
                     let list_toggle = list_name.clone();
+                    let list_tag = list_name.clone();
                     let list_del = list_name.clone();
                     let toggle_act = format!("@list:toggle:{list_toggle}:{item_id}");
+                    let tag_act = format!("@list:cycle_tag:{list_tag}:{item_id}");
                     let del_act = format!("@list:delete:{list_del}:{item_id}");
                     let tb_row = tokens.clone();
+                    let tb_tag = tokens.clone();
                     let tb_del = tokens.clone();
                     let tag_lbl = item.tag.clone();
                     let title_col = if item.done {
@@ -505,7 +508,13 @@ fn render_product_node<'a>(
                                 .text_size(13)
                                 .on_toggle(move |_| ProductMsg::AppAction(toggle_act.clone())),
                             Space::new().width(Length::Fill),
-                            text(format!("[{tag_lbl}]")).size(11).color(title_col),
+                            container(
+                                button(text(format!("[{tag_lbl}]")).size(11).color(title_col))
+                                    .padding([2, 6])
+                                    .on_press(ProductMsg::AppAction(tag_act))
+                                    .style(move |_, status| tb_tag.button_secondary_style(status)),
+                            )
+                            .id(Id::from(format!("product-list-tag-{item_id}"))),
                             container(
                                 button(text("Del").size(11))
                                     .padding([2, 8])
@@ -631,7 +640,12 @@ fn render_product_node<'a>(
         }
         "progress" | "progress_bar" => {
             let field = node.bind_field.as_deref().unwrap_or("@todos.ratio");
-            let val = if let Some(list_expr) = field.strip_prefix('@') {
+            let val = if let Some(timer_id) = field
+                .strip_prefix("@timer.")
+                .and_then(|rest| rest.strip_suffix(".ratio"))
+            {
+                app_data.timer_ratio(timer_id)
+            } else if let Some(list_expr) = field.strip_prefix('@') {
                 let list_name = list_expr.split('.').next().unwrap_or("todos");
                 app_data.completion_ratio(list_name)
             } else {
@@ -697,11 +711,22 @@ fn render_product_node<'a>(
                 .unwrap_or("");
             let id_key = format!("product-input-{field_key}");
             let t_in = tokens.clone();
-            let ti = text_input(placeholder, current)
+            let submit_action = node.onclick_msg.clone().or_else(|| {
+                (field_key == "new_task").then(|| "@list:add:todos:new_task:new_tag".to_string())
+            });
+            let mut ti = text_input(placeholder, current)
                 .on_input(move |v| ProductMsg::InputChanged(field_key.clone(), v))
                 .style(move |_, status| t_in.text_input_style(status))
                 .padding(6)
                 .size(box_style.text_size.unwrap_or(14.0));
+            if let Some(sub) = submit_action {
+                let sub_msg = if sub.starts_with('@') {
+                    ProductMsg::AppAction(sub)
+                } else {
+                    ProductMsg::Interact(sub)
+                };
+                ti = ti.on_submit(sub_msg);
+            }
             container(ti)
                 .id(Id::from(id_key))
                 .width(Length::Fill)
@@ -973,6 +998,7 @@ impl SurfaceUi for ProductSurfaceUi {
             ProductMsg::InputChanged(field, val) => {
                 self.input_drafts.insert(field.clone(), val.clone());
                 self.states.insert(field.clone(), val.clone());
+                self.app_data.set_str(&field, &val);
                 self.pending_input = Some((field, val));
             }
             ProductMsg::AppAction(act) => {
@@ -4571,6 +4597,19 @@ impl StudioRuntime {
         self.product_events_dispatched += 1;
     }
 
+    pub fn tick_app_timers(&mut self, dt: f32) -> Vec<String> {
+        let finished = self.app_data.tick_timers(dt);
+        if self.app_data.has_running_timers() || !finished.is_empty() {
+            let path = self.session.project.roots.root.join(DEFAULT_APP_DATA_REL);
+            let _ = self.app_data.save(&path);
+            if !finished.is_empty() {
+                self.trigger_audio_event("victory");
+            }
+            self.sync_surfaces();
+        }
+        finished
+    }
+
     pub fn set_provider_override(&mut self, provider: Arc<dyn AgentPort>) {
         self.provider_override = Some(provider);
     }
@@ -7894,6 +7933,11 @@ impl StudioRuntime {
                 kind_name = "toggle_play_debug".to_string();
                 self.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug)?;
                 receiver = "studio_overlay".to_string();
+            }
+            StudioScriptAction::TickAppTimers { secs } => {
+                kind_name = format!("tick_app_timers:{secs:.2}");
+                let _ = self.tick_app_timers(*secs);
+                receiver = "product".to_string();
             }
             StudioScriptAction::AppAction { command: action } => {
                 kind_name = format!("app_action:{action}");

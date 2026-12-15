@@ -552,7 +552,8 @@ fn collect_widget_tree(
                 for child in &el.items {
                     if let ComponentViewItem::Entry(entry) = child {
                         match entry.key.as_str() {
-                            "onclick" | "onaction" | "onchange" | "ontoggle" => {
+                            "onclick" | "onaction" | "onchange" | "ontoggle" | "onsubmit"
+                            | "on_submit" => {
                                 if let Some((ident, _)) = entry.message_call() {
                                     onclick_msg = Some(ident.name.clone());
                                 } else if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) = &entry.value {
