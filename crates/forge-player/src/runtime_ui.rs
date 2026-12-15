@@ -4,9 +4,9 @@
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
     check_non_blank_png, is_player_cell_solid, parse_player_cell_key, BundleUiPresentation,
-    BundleWidgetNode, ColdAppDataStore, ColdDebugDrawState, ColdFxDrawState, ColdRuntime,
-    OutputBackend, PlayerError, PlayerSmokeReport, PlayerTileMapDoc, ProductShape,
-    SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    BundleWidgetNode, ColdAppDataStore, ColdCollectibleKind, ColdDebugDrawState, ColdFxDrawState,
+    ColdGameplay2dDrawState, ColdGameplay2dOutcome, ColdRuntime, OutputBackend, PlayerError,
+    PlayerSmokeReport, PlayerTileMapDoc, ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -114,6 +114,9 @@ pub struct PlayerIcedUi {
     pub physics_hud: Option<String>,
     pub(crate) fx_draw: Option<ColdFxDrawState>,
     pub(crate) debug_draw: Option<ColdDebugDrawState>,
+    pub(crate) gameplay_draw: Option<ColdGameplay2dDrawState>,
+    pub(crate) gameplay_hud: Option<String>,
+    pub(crate) camera_pan: Option<[f32; 2]>,
     pub(crate) app_data: ColdAppDataStore,
     pub(crate) app_data_path: PathBuf,
 }
@@ -731,7 +734,7 @@ impl SurfaceUi for PlayerIcedUi {
                 hud_row = hud_row.push(text(anim).size(12).color(tokens.secondary_foreground));
             }
             hud_row = hud_row.push(
-                text("WASD / Arrows to move · Esc to quit")
+                text("WASD Move · R Restart · Esc Quit")
                     .size(12)
                     .color(tokens.muted_foreground),
             );
@@ -765,6 +768,9 @@ impl SurfaceUi for PlayerIcedUi {
                         tileset: self.tileset.clone(),
                         fx_draw: self.fx_draw.clone(),
                         debug_draw: self.debug_draw.clone(),
+                        gameplay_draw: self.gameplay_draw.clone(),
+                        gameplay_hud: self.gameplay_hud.clone(),
+                        camera_pan: self.camera_pan,
                     })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -967,6 +973,9 @@ struct PlayerCanvas2d {
     tileset: Option<TileSetV2>,
     fx_draw: Option<ColdFxDrawState>,
     debug_draw: Option<ColdDebugDrawState>,
+    gameplay_draw: Option<ColdGameplay2dDrawState>,
+    gameplay_hud: Option<String>,
+    camera_pan: Option<[f32; 2]>,
 }
 
 fn player_tile_fill_color(tile_id: u32, terrain: Option<u8>, solid: bool) -> Color {
@@ -992,11 +1001,8 @@ fn find_player_canvas_sprite<'a>(
     row: &HostRow,
     sprites: &'a BTreeMap<String, ImageHandle>,
 ) -> Option<&'a ImageHandle> {
-    if sprites.is_empty() || row.ordinal == 0 && !sprites.contains_key("assets/ground.png") {
-        // Row 0 in topdown-2d is the backdrop tile unless an explicit ground sprite exists.
-        if row.ordinal == 0 {
-            return None;
-        }
+    if sprites.is_empty() || row.ordinal != 1 {
+        return None;
     }
     sprites
         .iter()
@@ -1050,13 +1056,17 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             }
         }
 
-        let (pan_x, pan_y, zoom) = if min_x.is_finite() {
+        let (fitted_pan_x, fitted_pan_y, zoom) = if min_x.is_finite() {
             let span_x = (max_x - min_x).max(0.5);
             let span_y = (max_y - min_y).max(0.5);
             let z = ((bounds.width / span_x).min(bounds.height / span_y) * 0.72).clamp(1.0, 96.0);
             ((min_x + max_x) * 0.5, (min_y + max_y) * 0.5, z)
         } else {
             (0.0, 0.0, 24.0)
+        };
+        let (pan_x, pan_y) = match self.camera_pan {
+            Some([cx, cy]) => (cx, cy),
+            None => (fitted_pan_x, fitted_pan_y),
         };
 
         let grid_step = if let Some(tm) = &self.tilemap {
@@ -1084,9 +1094,14 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             gy += grid_step;
         }
 
-        let draw_row = |frame: &mut canvas::Frame<iced_wgpu::Renderer>, row: &HostRow| {
+        let draw_row = |frame: &mut canvas::Frame<iced_wgpu::Renderer>,
+                        row: &HostRow,
+                        hero_center: &mut Option<Point>| {
             let cx = bounds.width * 0.5 + (row.world[0] - pan_x) * zoom;
             let cy = bounds.height * 0.5 - (row.world[1] - pan_y) * zoom;
+            if row.ordinal == 1 {
+                *hero_center = Some(Point::new(cx, cy));
+            }
             let w_px = (row.half[0] * 2.0 * zoom).max(10.0);
             let h_px = (row.half[1] * 2.0 * zoom).max(10.0);
             let rect = Rectangle::new(
@@ -1112,8 +1127,9 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             }
         };
 
+        let mut hero_center: Option<Point> = None;
         for row in self.rows.iter().filter(|r| r.visible && r.ordinal == 0) {
-            draw_row(&mut frame, row);
+            draw_row(&mut frame, row, &mut hero_center);
         }
 
         if let Some(tilemap) = &self.tilemap {
@@ -1164,7 +1180,7 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
         }
 
         for row in self.rows.iter().filter(|r| r.visible && r.ordinal != 0) {
-            draw_row(&mut frame, row);
+            draw_row(&mut frame, row, &mut hero_center);
         }
 
         if let Some(fx) = &self.fx_draw {
@@ -1218,6 +1234,211 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
                     frame.fill(&canvas::Path::circle(Point::new(sx, sy), p.radius), col);
                 }
             }
+        }
+
+        if let Some(gp) = &self.gameplay_draw {
+            let portal_c = Point::new(
+                bounds.width * 0.5 + (gp.portal_pos[0] - pan_x) * zoom,
+                bounds.height * 0.5 - (gp.portal_pos[1] - pan_y) * zoom,
+            );
+            let portal_r = (gp.portal_radius * zoom).clamp(10.0, 34.0);
+            let portal_col = if gp.portal_unlocked {
+                Color::from_rgba(0.24, 0.94, 0.62, 0.88)
+            } else {
+                Color::from_rgba(0.45, 0.48, 0.56, 0.52)
+            };
+            frame.fill(&canvas::Path::circle(portal_c, portal_r * 0.72), portal_col);
+            frame.stroke(
+                &canvas::Path::circle(portal_c, portal_r),
+                canvas::Stroke::default()
+                    .with_color(if gp.portal_unlocked {
+                        Color::from_rgb(0.65, 1.0, 0.82)
+                    } else {
+                        Color::from_rgb(0.70, 0.74, 0.80)
+                    })
+                    .with_width(2.4),
+            );
+            frame.fill_text(canvas::Text {
+                content: if gp.portal_unlocked { "EXIT" } else { "LOCKED" }.to_string(),
+                position: Point::new(portal_c.x - 18.0, portal_c.y - portal_r - 16.0),
+                color: Color::from_rgb(0.95, 0.98, 1.0),
+                size: 11.0.into(),
+                ..Default::default()
+            });
+
+            for item in &gp.collectibles {
+                let ic = Point::new(
+                    bounds.width * 0.5 + (item.pos[0] - pan_x) * zoom,
+                    bounds.height * 0.5 - (item.pos[1] - pan_y) * zoom,
+                );
+                let ir = (item.radius * zoom).clamp(7.0, 20.0);
+                match item.kind {
+                    ColdCollectibleKind::Coin => {
+                        frame.fill(
+                            &canvas::Path::circle(ic, ir),
+                            Color::from_rgb(0.98, 0.82, 0.22),
+                        );
+                        frame.stroke(
+                            &canvas::Path::circle(ic, ir),
+                            canvas::Stroke::default()
+                                .with_color(Color::from_rgb(1.0, 0.95, 0.68))
+                                .with_width(1.6),
+                        );
+                    }
+                    ColdCollectibleKind::Key => {
+                        frame.fill(
+                            &canvas::Path::circle(ic, ir * 0.82),
+                            Color::from_rgb(0.35, 0.88, 0.98),
+                        );
+                        frame.fill_rectangle(
+                            Point::new(ic.x - 3.0, ic.y),
+                            Size::new(6.0, ir * 0.95),
+                            Color::from_rgb(0.62, 0.94, 1.0),
+                        );
+                    }
+                    ColdCollectibleKind::Chest => {
+                        let cw = ir * 1.8;
+                        let ch = ir * 1.4;
+                        frame.fill_rectangle(
+                            Point::new(ic.x - cw * 0.5, ic.y - ch * 0.5),
+                            Size::new(cw, ch),
+                            Color::from_rgb(0.74, 0.48, 0.22),
+                        );
+                        frame.stroke(
+                            &canvas::Path::rectangle(
+                                Point::new(ic.x - cw * 0.5, ic.y - ch * 0.5),
+                                Size::new(cw, ch),
+                            ),
+                            canvas::Stroke::default()
+                                .with_color(Color::from_rgb(0.96, 0.80, 0.36))
+                                .with_width(2.0),
+                        );
+                    }
+                    ColdCollectibleKind::Potion => {
+                        frame.fill(
+                            &canvas::Path::circle(ic, ir),
+                            Color::from_rgb(0.28, 0.92, 0.54),
+                        );
+                        frame.stroke(
+                            &canvas::Path::circle(ic, ir),
+                            canvas::Stroke::default()
+                                .with_color(Color::from_rgb(0.76, 1.0, 0.86))
+                                .with_width(1.8),
+                        );
+                    }
+                }
+            }
+
+            for hz in &gp.hazards {
+                let hc = Point::new(
+                    bounds.width * 0.5 + (hz.pos[0] - pan_x) * zoom,
+                    bounds.height * 0.5 - (hz.pos[1] - pan_y) * zoom,
+                );
+                let hr = (hz.radius * zoom).clamp(8.0, 22.0);
+                frame.fill(
+                    &canvas::Path::circle(hc, hr),
+                    Color::from_rgba(0.92, 0.24, 0.32, 0.90),
+                );
+                frame.stroke(
+                    &canvas::Path::circle(hc, hr),
+                    canvas::Stroke::default()
+                        .with_color(Color::from_rgb(1.0, 0.62, 0.66))
+                        .with_width(1.8),
+                );
+            }
+
+            for dot in &gp.bursts {
+                let dc = Point::new(
+                    bounds.width * 0.5 + (dot.pos[0] - pan_x) * zoom,
+                    bounds.height * 0.5 - (dot.pos[1] - pan_y) * zoom,
+                );
+                let col = Color::from_rgba(
+                    dot.rgba[0].clamp(0.0, 1.0),
+                    dot.rgba[1].clamp(0.0, 1.0),
+                    dot.rgba[2].clamp(0.0, 1.0),
+                    dot.rgba[3].clamp(0.05, 0.98),
+                );
+                frame.fill(&canvas::Path::circle(dc, dot.radius.clamp(2.0, 6.0)), col);
+            }
+
+            if gp.invuln_active {
+                if let Some(hero_c) = hero_center {
+                    frame.stroke(
+                        &canvas::Path::circle(hero_c, (19.0 * zoom).clamp(14.0, 32.0)),
+                        canvas::Stroke::default()
+                            .with_color(Color::from_rgba(1.0, 0.94, 0.42, 0.9))
+                            .with_width(2.5),
+                    );
+                }
+            }
+
+            if gp.outcome != ColdGameplay2dOutcome::Playing {
+                let title = if gp.outcome == ColdGameplay2dOutcome::Victory {
+                    "VICTORY!"
+                } else {
+                    "GAME OVER"
+                };
+                let subtitle = format!(
+                    "Score {}  Relics {}/{}  HP {}/{}  |  Press R to Restart",
+                    gp.score, gp.collected_count, gp.total_collectibles, gp.hp, gp.max_hp
+                );
+                let bw = 420.0f32.min((bounds.width - 36.0).max(260.0));
+                let bh = 88.0;
+                let bx = (bounds.width - bw) * 0.5;
+                let by = 54.0;
+                let border_col = if gp.outcome == ColdGameplay2dOutcome::Victory {
+                    Color::from_rgb(0.28, 0.92, 0.58)
+                } else {
+                    Color::from_rgb(0.95, 0.34, 0.38)
+                };
+                frame.fill_rectangle(
+                    Point::new(bx, by),
+                    Size::new(bw, bh),
+                    Color::from_rgba(0.06, 0.08, 0.14, 0.96),
+                );
+                frame.stroke(
+                    &canvas::Path::rectangle(Point::new(bx, by), Size::new(bw, bh)),
+                    canvas::Stroke::default()
+                        .with_color(border_col)
+                        .with_width(2.2),
+                );
+                frame.fill_text(canvas::Text {
+                    content: title.to_string(),
+                    position: Point::new(bx + 22.0, by + 18.0),
+                    color: border_col,
+                    size: 24.0.into(),
+                    ..Default::default()
+                });
+                frame.fill_text(canvas::Text {
+                    content: subtitle,
+                    position: Point::new(bx + 22.0, by + 56.0),
+                    color: Color::from_rgb(0.92, 0.95, 1.0),
+                    size: 13.0.into(),
+                    ..Default::default()
+                });
+            }
+        }
+
+        if let Some(hud) = &self.gameplay_hud {
+            let hud_w = (hud.len() as f32 * 7.6 + 24.0).clamp(220.0, bounds.width - 24.0);
+            frame.fill_rectangle(
+                Point::new(14.0, 14.0),
+                Size::new(hud_w, 30.0),
+                Color::from_rgba(0.06, 0.09, 0.15, 0.86),
+            );
+            frame.stroke(
+                &canvas::Path::rectangle(Point::new(14.0, 14.0), Size::new(hud_w, 30.0)),
+                canvas::Stroke::default()
+                    .with_color(Color::from_rgb(0.35, 0.62, 0.96))
+                    .with_width(1.2),
+            );
+            frame.fill_text(canvas::Text {
+                content: hud.clone(),
+                position: Point::new(24.0, 21.0),
+                color: Color::from_rgb(0.95, 0.97, 1.0),
+                size: 13.0.into(),
+                ..Default::default()
+            });
         }
 
         if let Some(dbg) = &self.debug_draw {
@@ -1293,6 +1514,7 @@ pub(crate) struct OffscreenSmokeSpec {
     pub data_file: Option<PathBuf>,
     pub send_messages: Vec<String>,
     pub app_actions: Vec<String>,
+    pub input_script: Vec<(u32, u32, String)>,
     pub debug_overlay: bool,
     pub frames: u32,
     pub width: u32,
@@ -1314,6 +1536,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         data_file,
         send_messages,
         app_actions,
+        input_script,
         debug_overlay,
         frames,
         width,
@@ -1324,7 +1547,7 @@ pub(crate) fn run_offscreen_smoke_frames(
     let n = frames.max(1);
     let (sprite_handles, mut _audio) = load_bundle_media(&bundle_dir);
     let mut events_dispatched = Vec::new();
-    let (texts, tick_world, png_bytes, rgba_raw) = match &mut runtime {
+    let (texts, tick_world, gameplay_summary, png_bytes, rgba_raw) = match &mut runtime {
         ColdRuntime::Scene3d(scene) => {
             for msg in &send_messages {
                 scene
@@ -1362,6 +1585,7 @@ pub(crate) fn run_offscreen_smoke_frames(
             (
                 vec![format!("Scene3d {backend:?} rendered {n} GPU frames")],
                 None,
+                None,
                 png,
                 img.into_raw(),
             )
@@ -1394,6 +1618,9 @@ pub(crate) fn run_offscreen_smoke_frames(
                 physics_hud: None,
                 fx_draw: None,
                 debug_draw: None,
+                gameplay_draw: None,
+                gameplay_hud: None,
+                camera_pan: None,
                 app_data,
                 app_data_path: app_data_path.clone(),
             };
@@ -1433,7 +1660,7 @@ pub(crate) fn run_offscreen_smoke_frames(
             }
             let (png, rgba) = capture_png(&gpu, &target)
                 .map_err(|e| PlayerError::Runtime(format!("capture PNG failed: {e}")))?;
-            (ui.texts, None, png, rgba.into_raw())
+            (ui.texts, None, None, png, rgba.into_raw())
         }
         ColdRuntime::Topdown(topdown) => {
             let gpu = GpuDevice::new()
@@ -1442,6 +1669,9 @@ pub(crate) fn run_offscreen_smoke_frames(
             let mut surface = IcedSurface::new_borrowed(&gpu, logical, 1.0);
             let target = OffscreenTarget::new_sampled(&gpu, width.max(320), height.max(240))
                 .map_err(|e| PlayerError::Runtime(format!("offscreen target failed: {e}")))?;
+
+            let (cam_follow, cam_smooth) = topdown.gameplay_camera_config();
+            let initial_pan = cam_follow.then(|| topdown.scout_world().unwrap_or([0.0, 0.0]));
 
             let mut ui = PlayerIcedUi {
                 product_name: product_name.clone(),
@@ -1465,11 +1695,32 @@ pub(crate) fn run_offscreen_smoke_frames(
                 physics_hud: topdown.physics_hud(),
                 fx_draw: topdown.fx_draw_state(),
                 debug_draw: debug_overlay.then(|| topdown.debug_draw_state(true, 0.016)),
+                gameplay_draw: topdown.gameplay_draw(),
+                gameplay_hud: topdown.gameplay_hud(),
+                camera_pan: initial_pan,
                 app_data,
                 app_data_path,
             };
-            for _ in 0..n {
-                topdown.tick(1.0, 0.0, 0.016)?;
+            let mut prev_r = false;
+            for f in 0..n {
+                let dt = 1.0 / 60.0;
+                if input_script.is_empty() {
+                    topdown.tick(1.0, 0.0, dt)?;
+                } else {
+                    let mut keys = HashSet::new();
+                    for (sf, ef, k) in &input_script {
+                        if f >= *sf && f <= *ef {
+                            keys.insert(k.clone());
+                        }
+                    }
+                    let r_now = keys.contains("r");
+                    if r_now && !prev_r {
+                        topdown.restart()?;
+                    }
+                    prev_r = r_now;
+                    let [ix, iy] = topdown.eval_input_axes(&keys, dt);
+                    topdown.tick(ix, iy, dt)?;
+                }
                 events_dispatched.push("tick".into());
                 ui.rows = topdown.rows().to_vec();
                 ui.tick_world = topdown.scout_world();
@@ -1479,7 +1730,16 @@ pub(crate) fn run_offscreen_smoke_frames(
                 ui.anim_hud = topdown.anim_hud();
                 ui.physics_hud = topdown.physics_hud();
                 ui.fx_draw = topdown.fx_draw_state();
-                ui.debug_draw = debug_overlay.then(|| topdown.debug_draw_state(true, 0.016));
+                ui.debug_draw = debug_overlay.then(|| topdown.debug_draw_state(true, dt));
+                ui.gameplay_draw = topdown.gameplay_draw();
+                ui.gameplay_hud = topdown.gameplay_hud();
+                if cam_follow {
+                    if let (Some(pos), Some(cam)) = (ui.tick_world, ui.camera_pan.as_mut()) {
+                        let alpha = (cam_smooth * dt).clamp(0.05, 1.0);
+                        cam[0] += (pos[0] - cam[0]) * alpha;
+                        cam[1] += (pos[1] - cam[1]) * alpha;
+                    }
+                }
                 surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
             }
             let (png, rgba) = capture_png(&gpu, &target)
@@ -1487,6 +1747,7 @@ pub(crate) fn run_offscreen_smoke_frames(
             (
                 vec![format!("Topdown2D {backend:?} rendered {n} GPU frames")],
                 ui.tick_world,
+                ui.gameplay_hud.clone(),
                 png,
                 rgba.into_raw(),
             )
@@ -1513,6 +1774,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         texts,
         events_dispatched,
         tick_world,
+        gameplay_summary,
         passed: true,
     })
 }
@@ -1725,6 +1987,9 @@ impl ApplicationHandler for WindowedPlayerApp {
                     physics_hud: None,
                     fx_draw: None,
                     debug_draw: None,
+                    gameplay_draw: None,
+                    gameplay_hud: None,
+                    camera_pan: None,
                     app_data: self.app_data.clone(),
                     app_data_path: self.app_data_path.clone(),
                 };
@@ -1775,6 +2040,12 @@ impl ApplicationHandler for WindowedPlayerApp {
                     physics_hud: topdown.physics_hud(),
                     fx_draw: topdown.fx_draw_state(),
                     debug_draw: Some(topdown.debug_draw_state(self.debug_overlay, 0.016)),
+                    gameplay_draw: topdown.gameplay_draw(),
+                    gameplay_hud: topdown.gameplay_hud(),
+                    camera_pan: topdown
+                        .gameplay_camera_config()
+                        .0
+                        .then(|| topdown.scout_world().unwrap_or([0.0, 0.0])),
                     app_data: self.app_data.clone(),
                     app_data_path: self.app_data_path.clone(),
                 };
@@ -1918,6 +2189,11 @@ impl ApplicationHandler for WindowedPlayerApp {
                 let scene3d_eye = self.current_scene3d_eye();
                 match self.runtime.as_mut() {
                     Some(ColdRuntime::Topdown(td)) => {
+                        if matches!(&event.logical_key, Key::Character(ch) if ch.eq_ignore_ascii_case("r"))
+                        {
+                            let _ = td.restart();
+                            return;
+                        }
                         let (ix, iy) = match &event.logical_key {
                             Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
                                 "w" => (0.0, 1.0),
@@ -2058,7 +2334,11 @@ impl ApplicationHandler for WindowedPlayerApp {
                             .unwrap_or(1.0 / 60.0);
                         self.last_tick = Some(now);
                         let [ix, iy] = topdown.eval_input_axes(&self.pressed_keys, dt);
-                        if ix != 0.0 || iy != 0.0 || topdown.anim_hud().is_some() {
+                        if ix != 0.0
+                            || iy != 0.0
+                            || topdown.anim_hud().is_some()
+                            || topdown.gameplay_draw().is_some()
+                        {
                             let _ = topdown.tick(ix, iy, dt);
                         }
                         ui.rows = topdown.rows().to_vec();
@@ -2070,6 +2350,17 @@ impl ApplicationHandler for WindowedPlayerApp {
                         ui.physics_hud = topdown.physics_hud();
                         ui.fx_draw = topdown.fx_draw_state();
                         ui.debug_draw = Some(topdown.debug_draw_state(self.debug_overlay, dt));
+                        ui.gameplay_draw = topdown.gameplay_draw();
+                        ui.gameplay_hud = topdown.gameplay_hud();
+                        let (cam_follow, cam_smooth) = topdown.gameplay_camera_config();
+                        if cam_follow {
+                            if let Some(pos) = ui.tick_world {
+                                let cam = ui.camera_pan.get_or_insert(pos);
+                                let alpha = (cam_smooth * dt).clamp(0.05, 1.0);
+                                cam[0] += (pos[0] - cam[0]) * alpha;
+                                cam[1] += (pos[1] - cam[1]) * alpha;
+                            }
+                        }
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         let _ = target.present_frame(gpu, |view| {
                             let mut encoder = gpu.device().create_command_encoder(

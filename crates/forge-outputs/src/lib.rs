@@ -13,9 +13,9 @@ pub mod scene3d;
 pub use a2r::{build_a2r_output, A2rTopdownRunner, A2rWidgetRunner};
 pub use ac::{build_ac_output, AcTopdownRunner, AcWidgetRunner};
 pub use bundle::{
-    build_standalone_bundle, BundleCharacter2d, BundleFxConfig2d, BundleRig2d, BundleSpriteAnim2d,
-    BundleTileMap2d, BundleUiPresentation, StandaloneBundleManifest, StandaloneBundleRequest,
-    STANDALONE_BUNDLE_FORMAT,
+    build_standalone_bundle, BundleCharacter2d, BundleFxConfig2d, BundleGameplay2d, BundleRig2d,
+    BundleSpriteAnim2d, BundleTileMap2d, BundleUiPresentation, StandaloneBundleManifest,
+    StandaloneBundleRequest, STANDALONE_BUNDLE_FORMAT,
 };
 pub use gate::{
     assert_clean_output_tree, scan_unbound_creation_slot, GateError, UnboundSlotDiagnostic,

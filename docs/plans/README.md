@@ -39,7 +39,7 @@
 | [033](archive/033-fx-lighting-inputmap-and-play-debug-overlay.md) | AutoForge FX, InputMap & Debug · 粒子光影、键位映射与Play调试叠层 | r1 | completed 7/7 (archived) |
 | [034](archive/034-production-app-controls-lists-and-persistence.md) | AutoForge Production App Controls · 实用App动态控件、列表渲染与本地持久化 | r1 | completed 7/7 (archived) |
 | [035](archive/035-one-sentence-ai-pipeline-wave4-dsl-and-async-repair.md) | AutoForge One-Sentence AI Pipeline · 一句话 AI 生成链路、Wave 4 DSL 提示词与后台自动修错 | r1 | completed 7/7 (archived) |
-| [036](036-real-2d-game-loop-and-torchkeep-showcase.md) | AutoForge Real 2D Gameplay & TorchKeep · 2D 完整玩法闭环与 TorchKeep 小游戏实战 | r1 | planned (0/7) |
+| [036](archive/036-real-2d-game-loop-and-torchkeep-showcase.md) | AutoForge Real 2D Gameplay & TorchKeep · 2D 完整玩法闭环与 TorchKeep 小游戏实战 | r1 | completed 7/7 (archived) |
 | [037](037-real-desktop-app-timers-ergonomics-and-focusflow-showcase.md) | AutoForge Desktop App Timers & FocusFlow · 实用桌面 App 计时器/检索手感与 FocusFlow 实战 | r1 | planned (0/7) |
 | [038](038-windows-ux-polish-cjk-hardening-and-real-acceptance.md) | AutoForge Windows UX & Real Acceptance · Windows 边界体验收官、中文加固与综合验收 | r1 | planned (0/7) |
 

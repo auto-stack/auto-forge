@@ -1886,6 +1886,11 @@ node Hero {
     if let Ok(fx_bytes) = serde_json::to_vec_pretty(&forge_runtime::ForgeFxLightingDoc::default()) {
         assets.insert(forge_runtime::DEFAULT_FX_DOC_REL.into(), fx_bytes);
     }
+    if let Ok(gp_bytes) =
+        serde_json::to_vec_pretty(&forge_runtime::ForgeGameplay2dDoc::torchkeep_preset())
+    {
+        assets.insert(forge_runtime::DEFAULT_GAMEPLAY2D_REL.into(), gp_bytes);
+    }
 
     let content_sha256 = TemplateSpec::compute_sha256(&files, &assets);
     TemplateSpec {

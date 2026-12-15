@@ -123,6 +123,11 @@ pub struct BundleFxConfig2d {
     pub audio_map_path: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleGameplay2d {
+    pub gameplay_path: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
@@ -174,6 +179,8 @@ pub struct StandaloneBundleManifest {
     pub rig_2d: Option<BundleRig2d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_config: Option<BundleFxConfig2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gameplay_2d: Option<BundleGameplay2d>,
 }
 
 fn sync_bundle_asset_ext(
@@ -377,6 +384,23 @@ fn copy_and_detect_fx_config(
     }))
 }
 
+fn copy_and_detect_gameplay_2d(
+    source_pkg_dir: &Path,
+    stage_dir: &Path,
+) -> Result<Option<BundleGameplay2d>, OutputError> {
+    let Some(gameplay_path) = sync_bundle_asset_ext(
+        source_pkg_dir,
+        stage_dir,
+        "gameplay",
+        "json",
+        "assets/gameplay/default.gameplay2d.json",
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(BundleGameplay2d { gameplay_path }))
+}
+
 fn validate_product_name(name: &str) -> Result<(), OutputError> {
     if name.trim().is_empty()
         || name.contains('/')
@@ -504,7 +528,7 @@ pub fn build_standalone_bundle(
         } else {
             None
         };
-        let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d, fx_config) =
+        let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d, fx_config, gameplay_2d) =
             if output_manifest.shape == ProductShape::Topdown2d {
                 (
                     copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
@@ -512,9 +536,10 @@ pub fn build_standalone_bundle(
                     copy_and_detect_character_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_rig_2d(&inner_req.source_package_dir, &stage_dir)?,
                     copy_and_detect_fx_config(&inner_req.source_package_dir, &stage_dir)?,
+                    copy_and_detect_gameplay_2d(&inner_req.source_package_dir, &stage_dir)?,
                 )
             } else {
-                (None, None, None, None, None)
+                (None, None, None, None, None, None)
             };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
@@ -531,6 +556,7 @@ pub fn build_standalone_bundle(
             character_2d,
             rig_2d,
             fx_config,
+            gameplay_2d,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),
