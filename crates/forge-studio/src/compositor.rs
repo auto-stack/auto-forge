@@ -36,7 +36,7 @@ use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::{mouse, Event, Point, Size, SmolStr};
 use iced_wgpu::wgpu;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -800,6 +800,10 @@ impl StudioCompositor {
             "studio-ai-bar",
             "studio-scope-modal",
             "studio-export-modal",
+            "studio-settings-modal",
+            "studio-studios-menu",
+            "tileset-studio-modal",
+            "tilemap-brush-bar",
         ];
         ids.iter()
             .filter_map(|wid| {
@@ -839,6 +843,13 @@ impl StudioCompositor {
                 && logical_pt[1] <= y + h
         }) {
             return Ok(WindowClickOutcome::StudioOverlay);
+        }
+
+        if runtime.session.live.profile == ProjectProfileKind::Scene2D
+            && runtime.tilemap.active_paint
+        {
+            runtime.paint_tile_at_logical(logical_pt);
+            return Ok(WindowClickOutcome::Picked2d { instance: None });
         }
 
         let is_pick_gesture = runtime.session.dispatcher.mode == InteractionMode::Edit || alt_held;
@@ -1613,6 +1624,9 @@ pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
         active_left_target: None,
         pending_product_events: Vec::new(),
         pending_studio_events: Vec::new(),
+        pressed_keys: BTreeSet::new(),
+        last_play_tick: None,
+        left_painting_tiles: false,
     };
     let event_loop = EventLoop::new().map_err(|e| StudioError::EventLoop(e.to_string()))?;
     event_loop
@@ -1708,6 +1722,9 @@ struct WindowedStudioApp {
     active_left_target: Option<ActivePointerTarget>,
     pending_product_events: Vec<Event>,
     pending_studio_events: Vec<Event>,
+    pressed_keys: BTreeSet<String>,
+    last_play_tick: Option<Instant>,
+    left_painting_tiles: bool,
 }
 
 impl ApplicationHandler for WindowedStudioApp {
@@ -1812,6 +1829,21 @@ impl ApplicationHandler for WindowedStudioApp {
                     }
                     return;
                 }
+                if self.left_painting_tiles {
+                    if let (Some(comp), Some(shell)) =
+                        (self.compositor.as_mut(), self.shell.as_mut())
+                    {
+                        if let Some(rt) = shell.runtime.as_mut() {
+                            if rt.tilemap.active_paint
+                                && rt.session.live.profile == ProjectProfileKind::Scene2D
+                                && !comp.point_hits_overlay(rt, logical_pt)
+                            {
+                                rt.paint_tile_at_logical(logical_pt);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if let Some(comp) = self.compositor.as_mut() {
                     if let Some(v3d) = comp.view3d.as_mut() {
                         if self.right_dragging {
@@ -1828,6 +1860,9 @@ impl ApplicationHandler for WindowedStudioApp {
                 self.active_gizmo_2d = None;
                 self.active_gizmo_3d = None;
                 self.active_left_target = None;
+                self.left_painting_tiles = false;
+                self.pressed_keys.clear();
+                self.last_play_tick = None;
             }
             WindowEvent::MouseInput { state, button, .. } => match button {
                 MouseButton::Left => match state {
@@ -1900,7 +1935,15 @@ impl ApplicationHandler for WindowedStudioApp {
                                         WindowClickOutcome::Picked3d { .. }
                                         | WindowClickOutcome::Picked2d { .. }
                                         | WindowClickOutcome::PickedUi { .. },
-                                    ) => ActivePointerTarget::ViewportPick,
+                                    ) => {
+                                        if rt.tilemap.active_paint
+                                            && rt.session.live.profile
+                                                == ProjectProfileKind::Scene2D
+                                        {
+                                            self.left_painting_tiles = true;
+                                        }
+                                        ActivePointerTarget::ViewportPick
+                                    }
                                     Err(_) => ActivePointerTarget::StudioOverlay,
                                 }
                             } else {
@@ -1922,6 +1965,7 @@ impl ApplicationHandler for WindowedStudioApp {
                         }
                     }
                     ElementState::Released => {
+                        self.left_painting_tiles = false;
                         if let Some(g2d) = self.active_gizmo_2d.take() {
                             self.active_left_target = None;
                             if let Some(shell) = self.shell.as_mut() {
@@ -2018,6 +2062,24 @@ impl ApplicationHandler for WindowedStudioApp {
                         self.pending_studio_events.push(Event::Keyboard(kb_ev));
                     }
                 }
+                let key_token: Option<String> = match &event.logical_key {
+                    Key::Character(ch) => Some(ch.to_ascii_lowercase()),
+                    Key::Named(
+                        NamedKey::ArrowUp
+                        | NamedKey::ArrowDown
+                        | NamedKey::ArrowLeft
+                        | NamedKey::ArrowRight
+                        | NamedKey::Space,
+                    ) => Some(format!("{:?}", event.logical_key).to_ascii_lowercase()),
+                    _ => None,
+                };
+                if let Some(kt) = &key_token {
+                    if pressed {
+                        self.pressed_keys.insert(kt.clone());
+                    } else {
+                        self.pressed_keys.remove(kt);
+                    }
+                }
                 if pressed {
                     if let Some(shell) = self.shell.as_mut() {
                         if let Some(rt) = shell.runtime.as_mut() {
@@ -2026,12 +2088,16 @@ impl ApplicationHandler for WindowedStudioApp {
                                     self.active_left_target = None;
                                     self.right_dragging = false;
                                     self.middle_dragging = false;
+                                    self.pressed_keys.clear();
+                                    self.last_play_tick = None;
                                     rt.session.set_mode(InteractionMode::Create);
                                     rt.sync_surfaces();
                                 } else if let Key::Character(ref ch) = event.logical_key {
                                     rt.product_keys_received.push(ch.to_string());
-                                    rt.handle_play_key(ch.as_str());
-                                    rt.sync_surfaces();
+                                    if rt.session.live.profile != ProjectProfileKind::Scene2D {
+                                        rt.handle_play_key(ch.as_str());
+                                        rt.sync_surfaces();
+                                    }
                                 } else if matches!(
                                     event.logical_key,
                                     Key::Named(
@@ -2044,8 +2110,10 @@ impl ApplicationHandler for WindowedStudioApp {
                                 ) {
                                     let k = format!("{:?}", event.logical_key);
                                     rt.product_keys_received.push(k.clone());
-                                    rt.handle_play_key(&k);
-                                    rt.sync_surfaces();
+                                    if rt.session.live.profile != ProjectProfileKind::Scene2D {
+                                        rt.handle_play_key(&k);
+                                        rt.sync_surfaces();
+                                    }
                                 }
                             } else if self.modifiers.control() {
                                 if let Key::Character(ref ch) = event.logical_key {
@@ -2090,6 +2158,20 @@ impl ApplicationHandler for WindowedStudioApp {
                 let prod_events = std::mem::take(&mut self.pending_product_events);
                 let stud_events = std::mem::take(&mut self.pending_studio_events);
                 if let Some(rt) = shell.runtime.as_mut() {
+                    if rt.session.dispatcher.mode == InteractionMode::Play
+                        && rt.session.live.profile == ProjectProfileKind::Scene2D
+                    {
+                        let now = Instant::now();
+                        let dt = self
+                            .last_play_tick
+                            .map(|prev| now.duration_since(prev).as_secs_f32())
+                            .unwrap_or(1.0 / 60.0)
+                            .clamp(0.001, 0.05);
+                        self.last_play_tick = Some(now);
+                        rt.step_play_frame(dt, &self.pressed_keys);
+                    } else {
+                        self.last_play_tick = None;
+                    }
                     if rt.overlay_drawn() {
                         comp.render_frame(rt, &prod_events, &stud_events, logical_cursor);
                     } else {

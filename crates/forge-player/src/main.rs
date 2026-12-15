@@ -23,6 +23,8 @@ use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::AcmodEntryKind;
 use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule, Receipt};
 use agp::host::surface_runtime::SurfaceRuntime;
+use agp::physics2d::world::{BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, PhysicsWorld2d};
+use agp::render2d::tileset::TileSetV2;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
 use autographics_auto_driver::a2r_asset::{A2rAssetGuest, A2rAssetModule};
@@ -104,6 +106,12 @@ pub(crate) struct BundleUiPresentation {
     pub view_tree: Vec<BundleWidgetNode>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleTileMap2d {
+    pub tileset_path: String,
+    pub map_path: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -116,6 +124,89 @@ struct StandaloneBundleManifest {
     output_manifest: OutputManifest,
     #[serde(default)]
     ui_presentation: Option<BundleUiPresentation>,
+    #[serde(default)]
+    tilemap_2d: Option<BundleTileMap2d>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PlayerTileCell {
+    pub tile_id: u32,
+    #[serde(default)]
+    pub terrain: Option<u8>,
+    #[serde(default)]
+    pub mask: u8,
+    #[serde(default)]
+    pub solid_override: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PlayerTileLayer {
+    pub name: String,
+    #[serde(default)]
+    pub z_index: i32,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub cells: BTreeMap<String, PlayerTileCell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PlayerTileMapDoc {
+    pub schema: String,
+    pub tileset_path: String,
+    pub tile_size: f32,
+    #[serde(default)]
+    pub layers: Vec<PlayerTileLayer>,
+}
+
+pub(crate) fn parse_player_cell_key(key: &str) -> Option<(i32, i32)> {
+    let (x, y) = key.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+pub(crate) fn is_player_cell_solid(tileset: Option<&TileSetV2>, cell: &PlayerTileCell) -> bool {
+    cell.solid_override.unwrap_or_else(|| {
+        tileset
+            .and_then(|ts| ts.tile(cell.tile_id))
+            .map(|t| t.solid)
+            .unwrap_or(false)
+    })
+}
+
+fn load_bundle_tilemap_and_tileset(
+    bundle_dir: &Path,
+) -> (Option<PlayerTileMapDoc>, Option<TileSetV2>) {
+    let manifest_meta = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())
+        .and_then(|bm| bm.tilemap_2d);
+    let (map_rel, ts_rel) = match manifest_meta {
+        Some(tm) => (tm.map_path, Some(tm.tileset_path)),
+        None => (
+            "assets/maps/default.tilemap.json".to_string(),
+            Some("assets/tilesets/default.tileset.json".to_string()),
+        ),
+    };
+    let map_path = bundle_dir.join(&map_rel);
+    let Ok(map_raw) = fs::read_to_string(&map_path) else {
+        return (None, None);
+    };
+    let Ok(tilemap) = serde_json::from_str::<PlayerTileMapDoc>(&map_raw) else {
+        return (None, None);
+    };
+    let effective_ts_rel = if !tilemap.tileset_path.trim().is_empty() {
+        tilemap.tileset_path.clone()
+    } else {
+        ts_rel.unwrap_or_else(|| "assets/tilesets/default.tileset.json".to_string())
+    };
+    let tileset = fs::read(bundle_dir.join(effective_ts_rel))
+        .ok()
+        .and_then(|bytes| TileSetV2::from_json_bytes(&bytes).ok());
+    (Some(tilemap), tileset)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -826,12 +917,116 @@ enum TopdownGuest {
     },
 }
 
+pub(crate) struct ColdPhysicsWorld {
+    pub physics: PhysicsWorld2d,
+    pub player_body: BodyId2d,
+    pub player_pos: [f32; 2],
+    pub on_wall: bool,
+    pub steps_total: u64,
+    pub wall_hit_count: u64,
+    was_on_wall: bool,
+}
+
+impl ColdPhysicsWorld {
+    fn from_tilemap(
+        map: &PlayerTileMapDoc,
+        tileset: Option<&TileSetV2>,
+        start_pos: [f32; 2],
+        player_half_extents: [f32; 2],
+    ) -> Result<Self, PlayerError> {
+        let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
+        let ts = map.tile_size.max(8.0);
+        let half = ts * 0.5;
+        for (li, layer) in map.layers.iter().enumerate() {
+            if !layer.visible {
+                continue;
+            }
+            for (k, cell) in &layer.cells {
+                let Some((cx, cy)) = parse_player_cell_key(k) else {
+                    continue;
+                };
+                if is_player_cell_solid(tileset, cell) {
+                    let center = [(cx as f32 + 0.5) * ts, (cy as f32 + 0.5) * ts];
+                    physics
+                        .add_body(BodySpec2d {
+                            kind: BodyKind2d::Static,
+                            pos: center,
+                            shape: ColliderShape2d::Box {
+                                half_extents: [half, half],
+                            },
+                            is_sensor: false,
+                            base_elevation: 0.0,
+                            height: 1.0,
+                            tag: format!("tile:{li}:{cx},{cy}"),
+                        })
+                        .map_err(PlayerError::Runtime)?;
+                }
+            }
+        }
+        let player_body = physics
+            .add_body(BodySpec2d {
+                kind: BodyKind2d::Kinematic,
+                pos: start_pos,
+                shape: ColliderShape2d::Box {
+                    half_extents: [
+                        player_half_extents[0].max(2.0),
+                        player_half_extents[1].max(2.0),
+                    ],
+                },
+                is_sensor: false,
+                base_elevation: 0.0,
+                height: 1.0,
+                tag: "player".to_string(),
+            })
+            .map_err(PlayerError::Runtime)?;
+        Ok(Self {
+            physics,
+            player_body,
+            player_pos: start_pos,
+            on_wall: false,
+            steps_total: 0,
+            wall_hit_count: 0,
+            was_on_wall: false,
+        })
+    }
+
+    fn step(&mut self, dx: f32, dy: f32, dt: f32) -> Result<(), PlayerError> {
+        let step_dt = if dt.is_finite() && dt > 0.0 {
+            dt.min(0.1)
+        } else {
+            1.0 / 60.0
+        };
+        let len = (dx * dx + dy * dy).sqrt();
+        let (nx, ny) = if len > 1e-4 {
+            (dx / len, dy / len)
+        } else {
+            (0.0, 0.0)
+        };
+        let desired = [nx * 160.0 * step_dt, ny * 160.0 * step_dt];
+        let mv = self
+            .physics
+            .move_character_2d(self.player_body, desired, 0.0, step_dt)
+            .map_err(PlayerError::Runtime)?;
+        self.player_pos = mv.pos;
+        self.on_wall = mv.hit_obstacle;
+        if self.on_wall && !self.was_on_wall {
+            self.wall_hit_count += 1;
+        }
+        self.was_on_wall = self.on_wall;
+        self.steps_total += 1;
+        Ok(())
+    }
+}
+
 pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
     scene_node: String,
     host_rows: Vec<HostRow>,
     instances: Vec<CheckedSceneInstance>,
     guest: TopdownGuest,
+    tilemap: Option<PlayerTileMapDoc>,
+    tileset: Option<TileSetV2>,
+    physics: Option<ColdPhysicsWorld>,
 }
 
 impl TopdownBackend {
@@ -928,12 +1123,33 @@ impl TopdownBackend {
             OutputBackend::Av => unreachable!(),
         };
 
+        let (tilemap, tileset) = load_bundle_tilemap_and_tileset(bundle_dir);
+        let physics = match &tilemap {
+            Some(doc) => {
+                let start_row = host_rows.get(1).or_else(|| host_rows.first());
+                let (start_pos, half_ext) = match start_row {
+                    Some(r) => (r.world, [r.half[0] * 0.9, r.half[1] * 0.9]),
+                    None => ([16.0, 16.0], [10.0, 10.0]),
+                };
+                Some(ColdPhysicsWorld::from_tilemap(
+                    doc,
+                    tileset.as_ref(),
+                    start_pos,
+                    half_ext,
+                )?)
+            }
+            None => None,
+        };
+
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
             scene_node: discovered.scene_node,
             host_rows,
             instances,
             guest,
+            tilemap,
+            tileset,
+            physics,
         })
     }
 
@@ -955,6 +1171,13 @@ impl TopdownBackend {
                 .map_err(|e| PlayerError::Runtime(e.to_string()))?,
         }
         self.host_rows = shared.lock().unwrap().rows().to_vec();
+        if let Some(phys) = self.physics.as_mut() {
+            phys.step(dx, dy, dt)?;
+            let actor_idx = if self.host_rows.len() > 1 { 1 } else { 0 };
+            if let Some(actor) = self.host_rows.get_mut(actor_idx) {
+                actor.world = phys.player_pos;
+            }
+        }
         Ok(())
     }
 
@@ -963,10 +1186,35 @@ impl TopdownBackend {
     }
 
     pub fn scout_world(&self) -> Option<[f32; 2]> {
+        if let Some(phys) = &self.physics {
+            return Some(phys.player_pos);
+        }
         self.host_rows
             .get(1)
             .or_else(|| self.host_rows.first())
             .map(|r| r.world)
+    }
+
+    pub fn tilemap(&self) -> Option<&PlayerTileMapDoc> {
+        self.tilemap.as_ref()
+    }
+
+    pub fn tileset(&self) -> Option<&TileSetV2> {
+        self.tileset.as_ref()
+    }
+
+    pub fn physics_hud(&self) -> Option<String> {
+        let phys = self.physics.as_ref()?;
+        let state = if phys.on_wall { "WALL" } else { "60Hz" };
+        let tiles = self
+            .tilemap
+            .as_ref()
+            .map(|m| m.layers.iter().map(|l| l.cells.len()).sum::<usize>())
+            .unwrap_or(0);
+        Some(format!(
+            "Tiles {tiles} | Pos ({:.1}, {:.1}) | {state} | Hits {}",
+            phys.player_pos[0], phys.player_pos[1], phys.wall_hit_count
+        ))
     }
 
     pub fn scene_node_name(&self) -> &str {
@@ -1164,7 +1412,7 @@ impl Scene3dBackend {
 
 pub(crate) enum ColdRuntime {
     Widget(WidgetBackend),
-    Topdown(TopdownBackend),
+    Topdown(Box<TopdownBackend>),
     Scene3d(Box<Scene3dBackend>),
 }
 
@@ -1189,9 +1437,9 @@ fn open_cold_runtime(
         (OutputBackend::A2r, ProductShape::WidgetApp) => {
             Ok(ColdRuntime::Widget(WidgetBackend::open_a2r(bundle_dir)?))
         }
-        (_, ProductShape::Topdown2d) => Ok(ColdRuntime::Topdown(TopdownBackend::open(
+        (_, ProductShape::Topdown2d) => Ok(ColdRuntime::Topdown(Box::new(TopdownBackend::open(
             bundle_dir, manifest,
-        )?)),
+        )?))),
         (_, ProductShape::Scene3d) => Ok(ColdRuntime::Scene3d(Box::new(Scene3dBackend::open(
             bundle_dir,
             manifest.backend,

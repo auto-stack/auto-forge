@@ -94,6 +94,16 @@ pub enum StudioScriptAction {
     ZoomCamera { delta: f32 },
     /// Perform same-frame 3D viewport `raycast` pick at normalized screen coordinates.
     Pick3d { norm_x: f32, norm_y: f32 },
+    /// Paint / autotile / erase a single TileMap grid cell `(cx, cy)` using current `TileMapEditorState`.
+    PaintTileCell { cx: i32, cy: i32 },
+    /// Advance 2D real-time fixed-step Play loop for `frames` ticks while holding `keys`.
+    StepPlay {
+        frames: u32,
+        #[serde(default)]
+        keys: Vec<String>,
+        #[serde(default = "default_play_dt")]
+        dt: f32,
+    },
     /// Resize the compositor surface and all attached 2D/3D viewports cleanly.
     ResizeViewport { width: u32, height: u32 },
     /// Capture the composited GPU frame to a PNG file immediately after rendering.
@@ -102,6 +112,10 @@ pub enum StudioScriptAction {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_play_dt() -> f32 {
+    1.0 / 60.0
 }
 
 /// Recorded routing & state evidence for one executed script step.

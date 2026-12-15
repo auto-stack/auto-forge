@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-029
-status: drafting
+status: completed
 feature_name: 2D Real-Time Loop, Physics & TileMap/AutoTile Studio · 2D实时主循环、物理碰撞与TileMap/AutoTile工坊
 author: [Codex]
 created_at: 2026-12-15
 updated_at: 2026-12-15
 plan_revision: 1
-current_step: 0
+current_step: 8
 total_steps: 8
 depends_on: [auto-forge/PLAN-022, auto-forge/PLAN-024, auto-forge/PLAN-028]
 supersedes_spec_components: []
@@ -38,15 +38,16 @@ touched_goals: []
 
 ## 2. 验收标准与执行步骤
 
-- [ ] T-01 / work（前置）在独立三仓 worktree `D:\autostack\.wt\forge-029` 验证 `agp::physics2d` 与 `agp::render2d::{tileset, autotile}` 公共接口（只读 `auto-lang`/`auto-ui`）。
-- [ ] T-02 / work（T-01）在 `crates/forge-runtime/src/tilemap2d.rs` 实现 `ForgeTileMapDoc`、默认 `TileSetV2`（含 `Blob47`/`Cardinal4` 与 `solid` 墙体）、AutoTile 绘制/擦除与 `Play2dWorld` 固定步长碰撞求解及单测。
-- [ ] T-03 / work（T-02）实现 `crates/forge-studio/src/tilemap_studio.rs`、扩展 `canvas2d.rs` 分层与网格/碰撞绘制，并在 `studio_app.rs`/`compositor.rs` 接入 `Studios` 菜单、`TileSet Studio` 弹窗、画布 `tilemap-brush-bar` 与连续 `Play` 帧循环。
-- [ ] T-04 / work（T-02, T-03）扩展 `crates/forge-outputs/src/bundle.rs`（`BundleTileMap2d`）及 `crates/forge-player/src/{main.rs, runtime_ui.rs}`，打通冷包渲染、连续 `dt` 碰撞循环与 `cargo tree -p forge-player` 零禁用依赖守护。
-- [ ] T-05 / work（T-03, T-04）编写并跑通 `crates/forge-studio/tests/plan029_tilemap_and_play_loop.rs` 及回归测试（`fmt --check`、`clippy -D warnings`）。
-- [ ] T-06 / review（T-05）抓取并逐张目检 `TileSet Studio` 弹窗、AutoTile 画布刷图、Studio 60fps 碰撞与 `forge-player` 4 张真实截图，修补视觉问题。
-- [ ] T-07 / merge（T-06）沉淀 `docs/specs/2d-tilemap-and-play-loop.md`、更新台账/路线图并 `--no-ff` 合入 `main`。
-- [ ] T-08 / merge（T-07）`wt-guard.ps1` 清树、归档本计划并在游离 `main` worktree 上完成干净复验。
+- [x] T-01 / work（前置）在独立三仓 worktree `D:\autostack\.wt\forge-029` 验证 `agp::physics2d` 与 `agp::render2d::{tileset, autotile}` 公共接口（只读 `auto-lang`/`auto-ui`）。
+- [x] T-02 / work（T-01）在 `crates/forge-runtime/src/tilemap2d.rs` 实现 `ForgeTileMapDoc`、默认 `TileSetV2`（含 `Blob47`/`Cardinal4` 与 `solid` 墙体）、AutoTile 绘制/擦除与 `Play2dWorld` 固定步长碰撞求解及单测。
+- [x] T-03 / work（T-02）实现 `crates/forge-studio/src/tilemap_studio.rs`、扩展 `canvas2d.rs` 分层与网格/碰撞绘制，并在 `studio_app.rs`/`compositor.rs` 接入 `Studios` 菜单、`TileSet Studio` 弹窗、画布 `tilemap-brush-bar` 与连续 `Play` 帧循环。
+- [x] T-04 / work（T-02, T-03）扩展 `crates/forge-outputs/src/bundle.rs`（`BundleTileMap2d`）及 `crates/forge-player/src/{main.rs, runtime_ui.rs}`，打通冷包渲染、连续 `dt` 碰撞循环与 `cargo tree -p forge-player` 零禁用依赖守护。
+- [x] T-05 / work（T-03, T-04）编写并跑通 `crates/forge-studio/tests/plan029_tilemap_and_play_loop.rs` 及回归测试（`fmt --check`、`clippy -D warnings`）。
+- [x] T-06 / review（T-05）抓取并逐张目检 `TileSet Studio` 弹窗、AutoTile 画布刷图、Studio 60fps 碰撞与 `forge-player` 4 张真实截图，修补视觉问题。
+- [x] T-07 / merge（T-06）沉淀 `docs/specs/2d-tilemap-and-play-loop.md`、更新台账/路线图并 `--no-ff` 合入 `main`。
+- [x] T-08 / merge（T-07）`wt-guard.ps1` 清树、归档本计划并在游离 `main` worktree 上完成干净复验。
 
 ## 3. 复审记录
 
 - 2026-12-15 · stage: new · PLAN-029 r1 · outcome: pass（Wave 4 首个计划起草完成，立即进入实施）。
+- 2026-12-15 · stage: review · PLAN-029 r1 · outcome: pass（全套验证与 4 张真实截图目检全绿：`clippy -D warnings` 0 告警、`forge-player` 0 禁用依赖、`plan029_tilemap_and_play_loop` `3/3`、`forge-runtime` `2/2`、回归套件 `plan022`/`024`/`026`/`027`/`028`/`012`/`019` 全绿；已沉淀 `SD-TILE2D-01` 并归档合入 `main`）。

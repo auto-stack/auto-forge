@@ -4,8 +4,8 @@ use crate::authoring::{
     build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
 use crate::canvas2d::{
-    decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical, Canvas2dProgram,
-    Gizmo2dDrag, GizmoAxis,
+    decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical,
+    screen_to_tile_cell, Canvas2dProgram, Gizmo2dDrag, GizmoAxis,
 };
 use crate::editor_highlight::{at_highlight_format, AtSyntaxHighlighter};
 use crate::export_modal::ExportModalState;
@@ -14,9 +14,11 @@ use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
 use crate::theme::{contrast_fg_on, AutoUiBoxStyle, ResolvedThemeTokens, ThemeFamily, ThemeMode};
+use crate::tilemap_studio::{TileMapEditorState, TileTool};
 use crate::workbench::{WorkbenchTab, WorkbenchUiState};
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
+use agp::render2d::tileset::{AutoTileMode, TileSetV2};
 use forge_agent::{
     AgentOrchestrator, AgentPort, AsyncJobPreparation, CancelToken, JobState, ProviderConfig,
     RealHttpProvider, SecretString, TargetScope,
@@ -31,8 +33,9 @@ use forge_outputs::OutputBackend;
 use forge_project::{EditIntent, EditKind, SourceEntryKind, SourceKey};
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
 use forge_runtime::{
-    extract_project_theme_directive, ComponentFieldValue, ProjectProfileKind, TopdownAvSession,
-    VerifiedSceneShape, VerifiedWidgetElement, ViewportTransform,
+    extract_project_theme_directive, ComponentFieldValue, ForgeTileMapDoc, MotionMode2d,
+    Play2dWorld, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape, VerifiedWidgetElement,
+    ViewportTransform,
 };
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
@@ -43,7 +46,7 @@ use iced_wgpu::core::keyboard;
 use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::{mouse, Event, Point, SmolStr};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -88,6 +91,10 @@ pub struct ProductSurfaceUi {
     pub input_drafts: BTreeMap<String, String>,
     pub sprite_handles: BTreeMap<String, ImageHandle>,
     pub sprite_cache_rev: u64,
+    pub tilemap: Option<ForgeTileMapDoc>,
+    pub tileset: Option<TileSetV2>,
+    pub tilemap_paint_active: bool,
+    pub play_hud_line: Option<String>,
     pub scene_shapes: Vec<VerifiedSceneShape>,
     pub viewport: ViewportTransform,
     pub selected_node: Option<String>,
@@ -119,6 +126,10 @@ impl Default for ProductSurfaceUi {
             input_drafts: BTreeMap::new(),
             sprite_handles: BTreeMap::new(),
             sprite_cache_rev: 0,
+            tilemap: None,
+            tileset: None,
+            tilemap_paint_active: false,
+            play_hud_line: None,
             scene_shapes: Vec::new(),
             viewport: ViewportTransform::default(),
             selected_node: None,
@@ -383,6 +394,14 @@ impl SurfaceUi for ProductSurfaceUi {
                     gizmo_preview_pos: self.gizmo_preview_pos.clone(),
                     accent_rgb: self.accent_rgb,
                     sprites: self.sprite_handles.clone(),
+                    tilemap: self.tilemap.clone(),
+                    tileset: self.tileset.clone(),
+                    show_tile_grid: self.tilemap_paint_active && self.hud_visible,
+                    play_hud_line: if !self.hud_visible {
+                        self.play_hud_line.clone()
+                    } else {
+                        None
+                    },
                 })
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -649,6 +668,24 @@ pub enum StudioOverlayMsg {
     ExportBackendSelected(OutputBackend),
     BuildExportBundle,
     CancelExport,
+    ToggleStudiosMenu,
+    CloseStudiosMenu,
+    OpenTileSetStudio,
+    CloseTileSetStudio,
+    ToggleTileMapPaint,
+    CloseTileMapPaint,
+    SetTileTool(TileTool),
+    SelectTileId(u32),
+    SelectTileTerrain(u8),
+    SelectTileLayer(usize),
+    SetTileGridSize(u32),
+    SetAutoTileMode(AutoTileMode),
+    SetMotionMode2d(MotionMode2d),
+    ToggleSelectedTileSolid,
+    TileMapUndo,
+    TileMapRedo,
+    SaveTileSet,
+    SaveTileMap,
 }
 
 /// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
@@ -689,6 +726,8 @@ pub struct StudioOverlayUi {
     pub export_status: String,
     pub inspector_open: bool,
     pub settings_open: bool,
+    pub studios_menu_open: bool,
+    pub tilemap: TileMapEditorState,
     pub has_selection: bool,
     pub has_pending_preview: bool,
     pub is_view3d: bool,
@@ -713,6 +752,8 @@ impl Default for StudioOverlayUi {
             export_status: String::new(),
             inspector_open: false,
             settings_open: false,
+            studios_menu_open: false,
+            tilemap: TileMapEditorState::default(),
             has_selection: false,
             has_pending_preview: false,
             is_view3d: false,
@@ -838,6 +879,14 @@ impl SurfaceUi for StudioOverlayUi {
                 StudioOverlayMsg::ToggleInspector,
                 self.inspector_visible(),
                 "inspector-toggle",
+            ))
+            .push(tb_btn(
+                "Studios".into(),
+                StudioOverlayMsg::ToggleStudiosMenu,
+                self.studios_menu_open
+                    || self.tilemap.tileset_modal_open
+                    || self.tilemap.active_paint,
+                "studio-studios-toggle",
             ))
             .push(tb_btn(
                 "Export".into(),
@@ -1352,6 +1401,293 @@ impl SurfaceUi for StudioOverlayUi {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .into()
+        } else if self.tilemap.tileset_modal_open {
+            let tt_cls = tokens.clone();
+            let tt_sv = tokens.clone();
+            let tt_sol = tokens.clone();
+            let tt_pop = tokens.clone();
+            let size_btn = |px: u32, label: &'static str, id_name: &'static str| {
+                let act = self.tilemap.tile_px == px;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::SetTileGridSize(px))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let mode_btn = |mode: AutoTileMode, label: &'static str, id_name: &'static str| {
+                let act = self.tilemap.autotile_mode == mode;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::SetAutoTileMode(mode))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let phys_btn = |pm: MotionMode2d, label: &'static str, id_name: &'static str| {
+                let act = self.tilemap.motion_mode == pm;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 9])
+                        .on_press(StudioOverlayMsg::SetMotionMode2d(pm))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let tile_btn = |tid: u32, label: &'static str, id_name: &'static str| {
+                let act = self.tilemap.selected_tile_id == tid;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::SelectTileId(tid))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let is_solid = self.tilemap.selected_tile_solid();
+            let modal_col = column![
+                row![
+                    text("TileSet Studio").size(16),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Close").size(12))
+                            .padding([5, 10])
+                            .on_press(StudioOverlayMsg::CloseTileSetStudio)
+                            .style(move |_, status| tt_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("tileset-close-btn")),
+                ]
+                .align_y(Alignment::Center),
+                row![
+                    text("Grid px:")
+                        .size(12)
+                        .color(tokens.muted_foreground)
+                        .width(86),
+                    size_btn(16, "16px", "tileset-size-16"),
+                    size_btn(32, "32px", "tileset-size-32"),
+                    size_btn(64, "64px", "tileset-size-64"),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text("AutoTile:")
+                        .size(12)
+                        .color(tokens.muted_foreground)
+                        .width(86),
+                    mode_btn(
+                        AutoTileMode::Cardinal4,
+                        "Cardinal4",
+                        "tileset-mode-cardinal4"
+                    ),
+                    mode_btn(AutoTileMode::Blob47, "Blob47", "tileset-mode-blob47"),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text("Physics:")
+                        .size(12)
+                        .color(tokens.muted_foreground)
+                        .width(86),
+                    phys_btn(
+                        MotionMode2d::Floating,
+                        "TopDown",
+                        "tileset-physics-floating"
+                    ),
+                    phys_btn(
+                        MotionMode2d::Grounded,
+                        "Platformer",
+                        "tileset-physics-grounded"
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text("Tile:")
+                        .size(12)
+                        .color(tokens.muted_foreground)
+                        .width(86),
+                    tile_btn(1, "#1 Grass", "tileset-tile-1"),
+                    tile_btn(2, "#2 Floor", "tileset-tile-2"),
+                    tile_btn(3, "#3 Water", "tileset-tile-3"),
+                    tile_btn(4, "#4 Wall", "tileset-tile-4"),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    container(
+                        button(text(if is_solid { "Solid: ON" } else { "Solid: OFF" }).size(12))
+                            .padding([6, 12])
+                            .on_press(StudioOverlayMsg::ToggleSelectedTileSolid)
+                            .style(move |_, status| tt_sol.button_tab_style(is_solid, status)),
+                    )
+                    .id(Id::from("tileset-toggle-solid")),
+                    container(
+                        button(text("Save TileSet").size(12))
+                            .padding([6, 14])
+                            .on_press(StudioOverlayMsg::SaveTileSet)
+                            .style(move |_, status| tt_sv.button_primary_style(status)),
+                    )
+                    .id(Id::from("tileset-save-btn")),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(if self.tilemap.status.is_empty() {
+                    "Configure grid size, AutoTile mode, and solid tile colliders."
+                } else {
+                    self.tilemap.status.as_str()
+                })
+                .size(11)
+                .color(tokens.muted_foreground),
+            ]
+            .spacing(10);
+
+            container(
+                container(modal_col)
+                    .padding(18)
+                    .width(Length::Fixed(500.0))
+                    .style(move |_| tt_pop.surface_popover()),
+            )
+            .id(Id::from("tileset-studio-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
+        } else if self.studios_menu_open {
+            let tm_ts = tokens.clone();
+            let tm_pt = tokens.clone();
+            let tm_cl = tokens.clone();
+            let tm_pop = tokens.clone();
+            let menu_col = column![
+                row![
+                    text("Studios").size(15),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseStudiosMenu)
+                            .style(move |_, status| tm_cl.button_secondary_style(status)),
+                    )
+                    .id(Id::from("studios-menu-close")),
+                ]
+                .align_y(Alignment::Center),
+                row![
+                    container(
+                        button(text("TileSet Studio").size(12))
+                            .padding([7, 14])
+                            .on_press(StudioOverlayMsg::OpenTileSetStudio)
+                            .style(move |_, status| tm_ts.button_primary_style(status)),
+                    )
+                    .id(Id::from("open-tileset-studio")),
+                    container(
+                        button(
+                            text(if self.tilemap.active_paint {
+                                "Exit TileMap Paint"
+                            } else {
+                                "TileMap Paint"
+                            })
+                            .size(12)
+                        )
+                        .padding([7, 14])
+                        .on_press(StudioOverlayMsg::ToggleTileMapPaint)
+                        .style(move |_, status| tm_pt
+                            .button_tab_style(self.tilemap.active_paint, status)),
+                    )
+                    .id(Id::from("toggle-tilemap-paint")),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10);
+
+            container(
+                container(menu_col)
+                    .padding(16)
+                    .width(Length::Fixed(340.0))
+                    .style(move |_| tm_pop.surface_popover()),
+            )
+            .id(Id::from("studio-studios-menu"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
+        } else if self.tilemap.active_paint {
+            let tool_btn = |t: TileTool, label: &'static str, id_name: &'static str| {
+                let act = self.tilemap.tool == t;
+                let tb = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::SetTileTool(t))
+                        .style(move |_, status| tb.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let terr_btn = |tid: u8, layer: usize, label: &'static str, id_name: &'static str| {
+                let act =
+                    self.tilemap.selected_terrain == tid && self.tilemap.selected_layer == layer;
+                let tb = tokens.clone();
+                container(
+                    button(text(label).size(11))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::SelectTileTerrain(tid))
+                        .style(move |_, status| tb.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let tu = tokens.clone();
+            let ts = tokens.clone();
+            let td = tokens.clone();
+            let tbar = tokens.clone();
+            let bar = container(
+                row![
+                    tool_btn(TileTool::Brush, "Brush", "tilemap-tool-brush"),
+                    tool_btn(TileTool::AutoTile, "AutoTile", "tilemap-tool-autotile"),
+                    tool_btn(TileTool::Erase, "Erase", "tilemap-tool-erase"),
+                    tool_btn(TileTool::Eyedrop, "Pick", "tilemap-tool-eyedrop"),
+                    terr_btn(1, 0, "Ground", "tilemap-terrain-ground"),
+                    terr_btn(2, 1, "Wall", "tilemap-terrain-wall"),
+                    container(
+                        button(text("Undo").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::TileMapUndo)
+                            .style(move |_, status| tu.button_secondary_style(status)),
+                    )
+                    .id(Id::from("tilemap-undo-btn")),
+                    container(
+                        button(text("Save").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::SaveTileMap)
+                            .style(move |_, status| ts.button_primary_style(status)),
+                    )
+                    .id(Id::from("tilemap-save-btn")),
+                    container(
+                        button(text("Done").size(11))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::CloseTileMapPaint)
+                            .style(move |_, status| td.button_secondary_style(status)),
+                    )
+                    .id(Id::from("tilemap-paint-close")),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .id(Id::from("tilemap-brush-bar"))
+            .padding([6, 10])
+            .style(move |_| tbar.surface_toolbar());
+
+            container(bar)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Top)
+                .into()
         } else {
             container(text("")).width(Length::Fill).into()
         };
@@ -2173,6 +2509,9 @@ pub struct StudioRuntime {
     pub authoring: AuthoringUiState,
     pub workbench: WorkbenchUiState,
     pub export_modal: ExportModalState,
+    pub tilemap: TileMapEditorState,
+    pub play_2d_world: Option<Play2dWorld>,
+    pub play_hud_summary: Option<String>,
     pub jobs: BackgroundJobManager,
     pub audio: AudioEngine,
     pub product_events_dispatched: usize,
@@ -2238,6 +2577,7 @@ impl StudioRuntime {
             }
         }
 
+        let tilemap = TileMapEditorState::load_for_project(project_root);
         let mut rt = Self {
             session,
             topdown,
@@ -2255,6 +2595,9 @@ impl StudioRuntime {
             authoring: AuthoringUiState::default(),
             workbench: WorkbenchUiState::default(),
             export_modal: ExportModalState::default(),
+            tilemap,
+            play_2d_world: None,
+            play_hud_summary: None,
             jobs: BackgroundJobManager::new(),
             audio,
             product_events_dispatched: 0,
@@ -2422,8 +2765,104 @@ impl StudioRuntime {
         self.authoring.scope_modal = None;
         self.export_modal.open = false;
         self.overlay_ui.settings_open = false;
+        self.overlay_ui.studios_menu_open = false;
+        self.tilemap.tileset_modal_open = false;
         self.workbench.rename_preview = None;
         self.sync_surfaces();
+    }
+
+    pub fn paint_tile_at_logical(&mut self, logical_pt: [f32; 2]) -> [i32; 2] {
+        let [cx, cy] = screen_to_tile_cell(
+            &self.session.viewport,
+            logical_pt,
+            self.tilemap.tilemap.tile_size,
+        );
+        self.tilemap.apply_at(cx, cy);
+        self.sync_surfaces();
+        [cx, cy]
+    }
+
+    pub fn step_play_frame(&mut self, dt: f32, pressed_keys: &BTreeSet<String>) {
+        if self.session.dispatcher.mode != InteractionMode::Play
+            || self.session.live.profile != ProjectProfileKind::Scene2D
+        {
+            return;
+        }
+        if self.play_2d_world.is_none() {
+            self.ensure_play_2d_world();
+        }
+        let mut ix = 0.0_f32;
+        let mut iy = 0.0_f32;
+        let mut jump = false;
+        for raw in pressed_keys {
+            match raw.to_ascii_lowercase().as_str() {
+                "a" | "arrowleft" => ix -= 1.0,
+                "d" | "arrowright" => ix += 1.0,
+                "w" | "arrowup" => iy += 1.0,
+                "s" | "arrowdown" => iy -= 1.0,
+                "space" | " " => jump = true,
+                _ => {}
+            }
+        }
+        let mut audio_cue = false;
+        if let Some(world) = self.play_2d_world.as_mut() {
+            if let Ok(step) = world.step_fixed(dt, [ix, iy], jump, 160.0) {
+                audio_cue = step.hit_wall_just_now;
+                let state_tag = if step.on_wall {
+                    "WALL"
+                } else if step.on_floor {
+                    "FLOOR"
+                } else {
+                    "MOVE"
+                };
+                self.play_hud_summary = Some(format!(
+                    "PLAY 60Hz | Pos ({:.0}, {:.0}) | {} | Steps {} | Hits {}",
+                    step.pos[0], step.pos[1], state_tag, world.steps_total, world.wall_hit_count
+                ));
+            }
+        }
+        if audio_cue {
+            let sfx_key = self
+                .session
+                .project
+                .asset_files
+                .keys()
+                .find(|k| {
+                    let l = k.to_ascii_lowercase();
+                    l.ends_with(".wav") || l.ends_with(".ogg")
+                })
+                .cloned();
+            if let Some(k) = sfx_key {
+                let _ = self.audio.play_sfx(&k, 0.5, 1.0);
+            }
+        }
+        self.sync_surfaces();
+    }
+
+    fn ensure_play_2d_world(&mut self) {
+        let start = self
+            .product_ui
+            .scene_shapes
+            .iter()
+            .find(|s| s.instance_name == "scout" || s.instance_name == "player")
+            .or_else(|| {
+                self.product_ui.scene_shapes.iter().find(|s| {
+                    !s.instance_name.contains("ground") && !s.instance_name.contains("floor")
+                })
+            })
+            .or_else(|| self.product_ui.scene_shapes.first());
+        let (start_pos, half_ext) = match start {
+            Some(s) => ([s.x, s.y], [s.width * 0.45, s.height * 0.45]),
+            None => ([16.0, 16.0], [10.0, 10.0]),
+        };
+        self.play_2d_world = Play2dWorld::from_tilemap(
+            &self.tilemap.tilemap,
+            &self.tilemap.tileset,
+            start_pos,
+            half_ext,
+            self.tilemap.motion_mode,
+        )
+        .ok();
     }
 
     pub(crate) fn pick_2d_canvas_at(&mut self, logical_pt: [f32; 2]) -> Option<String> {
@@ -2655,7 +3094,23 @@ impl StudioRuntime {
         self.product_ui.hud_visible = self.session.dispatcher.mode != InteractionMode::Play;
         self.product_ui.workbench_open = self.workbench.open;
         self.product_ui.sync_from_session(&mut self.session);
-        if let Some(td) = &self.topdown {
+        if self.session.dispatcher.mode != InteractionMode::Play {
+            self.play_2d_world = None;
+            self.play_hud_summary = None;
+        }
+        if let Some(world) = &self.play_2d_world {
+            let [sx, sy] = world.player_pos;
+            let actor_idx = self
+                .product_ui
+                .scene_shapes
+                .iter()
+                .position(|s| s.instance_name == "scout" || s.instance_name == "player")
+                .or_else(|| (self.product_ui.scene_shapes.len() > 1).then_some(1));
+            if let Some(actor) = actor_idx.and_then(|i| self.product_ui.scene_shapes.get_mut(i)) {
+                actor.x = sx;
+                actor.y = sy;
+            }
+        } else if let Some(td) = &self.topdown {
             let [sx, sy] = td.player_pos();
             let actor_idx = self
                 .product_ui
@@ -2668,8 +3123,13 @@ impl StudioRuntime {
                 actor.y = sy;
             }
         }
+        self.product_ui.tilemap = Some(self.tilemap.tilemap.clone());
+        self.product_ui.tileset = Some(self.tilemap.tileset.clone());
+        self.product_ui.tilemap_paint_active = self.tilemap.active_paint;
+        self.product_ui.play_hud_line = self.play_hud_summary.clone();
         self.overlay_ui.theme_family = self.settings.theme_family.clone();
         self.overlay_ui.theme_mode = self.settings.theme_mode.clone();
+        self.overlay_ui.tilemap = self.tilemap.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -2789,6 +3249,16 @@ impl StudioRuntime {
         match msg {
             StudioOverlayMsg::SetMode(mode) => {
                 self.session.set_mode(mode);
+                if mode == InteractionMode::Play {
+                    self.play_2d_world = None;
+                    if self.session.live.profile == ProjectProfileKind::Scene2D {
+                        self.ensure_play_2d_world();
+                        self.play_hud_summary = Some("PLAY 60Hz | Ready (WASD/Arrows)".into());
+                    }
+                } else {
+                    self.play_2d_world = None;
+                    self.play_hud_summary = None;
+                }
             }
             StudioOverlayMsg::CycleThemeFamily => {
                 let next = ThemeFamily::from_name(&self.settings.theme_family).next();
@@ -2815,6 +3285,8 @@ impl StudioRuntime {
                 self.overlay_ui.settings_open = !self.overlay_ui.settings_open;
                 if self.overlay_ui.settings_open {
                     self.export_modal.open = false;
+                    self.overlay_ui.studios_menu_open = false;
+                    self.tilemap.tileset_modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseSettingsModal => {
@@ -2830,12 +3302,16 @@ impl StudioRuntime {
                 self.export_modal.backend = OutputBackend::Ac;
                 self.export_modal.open = true;
                 self.overlay_ui.settings_open = false;
+                self.overlay_ui.studios_menu_open = false;
+                self.tilemap.tileset_modal_open = false;
                 self.overlay_ui.export_status = "Export AC ready via Studio".into();
             }
             StudioOverlayMsg::ExportA2r => {
                 self.export_modal.backend = OutputBackend::A2r;
                 self.export_modal.open = true;
                 self.overlay_ui.settings_open = false;
+                self.overlay_ui.studios_menu_open = false;
+                self.tilemap.tileset_modal_open = false;
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
@@ -3049,6 +3525,8 @@ impl StudioRuntime {
                 self.export_modal.open = !self.export_modal.open;
                 if self.export_modal.open {
                     self.overlay_ui.settings_open = false;
+                    self.overlay_ui.studios_menu_open = false;
+                    self.tilemap.tileset_modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseExportModal => {
@@ -3076,6 +3554,94 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::CancelExport => {
                 self.cancel_export_bundle();
+            }
+            StudioOverlayMsg::ToggleStudiosMenu => {
+                self.overlay_ui.studios_menu_open = !self.overlay_ui.studios_menu_open;
+                if self.overlay_ui.studios_menu_open {
+                    self.overlay_ui.settings_open = false;
+                    self.export_modal.open = false;
+                    self.tilemap.tileset_modal_open = false;
+                }
+            }
+            StudioOverlayMsg::CloseStudiosMenu => {
+                self.overlay_ui.studios_menu_open = false;
+            }
+            StudioOverlayMsg::OpenTileSetStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = true;
+            }
+            StudioOverlayMsg::CloseTileSetStudio => {
+                self.tilemap.tileset_modal_open = false;
+            }
+            StudioOverlayMsg::ToggleTileMapPaint => {
+                self.overlay_ui.studios_menu_open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.tilemap.active_paint = !self.tilemap.active_paint;
+            }
+            StudioOverlayMsg::CloseTileMapPaint => {
+                self.tilemap.active_paint = false;
+            }
+            StudioOverlayMsg::SetTileTool(tool) => {
+                self.tilemap.tool = tool;
+            }
+            StudioOverlayMsg::SelectTileId(tid) => {
+                self.tilemap.selected_tile_id = tid;
+            }
+            StudioOverlayMsg::SelectTileTerrain(tid) => {
+                self.tilemap.selected_terrain = tid;
+                if tid == 1 {
+                    self.tilemap.selected_tile_id = 1;
+                    self.tilemap.selected_layer = 0;
+                } else {
+                    self.tilemap.selected_tile_id = 4;
+                    self.tilemap.selected_layer = if self.tilemap.tilemap.layers.len() > 1 {
+                        1
+                    } else {
+                        0
+                    };
+                }
+            }
+            StudioOverlayMsg::SelectTileLayer(layer_idx) => {
+                if layer_idx < self.tilemap.tilemap.layers.len() {
+                    self.tilemap.selected_layer = layer_idx;
+                }
+            }
+            StudioOverlayMsg::SetTileGridSize(px) => {
+                self.tilemap.set_tile_px(px);
+            }
+            StudioOverlayMsg::SetAutoTileMode(mode) => {
+                self.tilemap.set_autotile_mode(mode);
+            }
+            StudioOverlayMsg::SetMotionMode2d(pm) => {
+                self.tilemap.motion_mode = pm;
+                self.tilemap.status = format!("Physics mode: {:?}", pm);
+            }
+            StudioOverlayMsg::ToggleSelectedTileSolid => {
+                self.tilemap.toggle_selected_tile_solid();
+            }
+            StudioOverlayMsg::TileMapUndo => {
+                let _ = self.tilemap.undo();
+            }
+            StudioOverlayMsg::TileMapRedo => {
+                let _ = self.tilemap.redo();
+            }
+            StudioOverlayMsg::SaveTileSet => {
+                let root = self.session.project.roots.root.clone();
+                if let Err(err) = self.tilemap.save_tileset(&root) {
+                    self.tilemap.status = format!("TileSet save failed: {err}");
+                } else {
+                    self.sync_tilemap_project_assets();
+                }
+            }
+            StudioOverlayMsg::SaveTileMap => {
+                let root = self.session.project.roots.root.clone();
+                if let Err(err) = self.tilemap.save_all(&root) {
+                    self.tilemap.status = format!("TileMap save failed: {err}");
+                } else {
+                    self.sync_tilemap_project_assets();
+                }
             }
         }
         self.sync_surfaces();
@@ -3630,7 +4196,29 @@ impl StudioRuntime {
         self.poll_background_jobs();
     }
 
+    fn sync_tilemap_project_assets(&mut self) {
+        let root = self.session.project.roots.root.clone();
+        for rel in [
+            forge_runtime::tilemap2d::DEFAULT_TILESET_REL,
+            forge_runtime::tilemap2d::DEFAULT_TILEMAP_REL,
+        ] {
+            if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                self.session
+                    .project
+                    .asset_files
+                    .insert(rel.to_string(), bytes);
+            }
+        }
+    }
+
     fn start_export_bundle_async(&mut self) {
+        if self.session.live.profile == ProjectProfileKind::Scene2D {
+            let root = self.session.project.roots.root.clone();
+            if self.tilemap.tilemap.tile_count() > 0 || self.tilemap.dirty {
+                let _ = self.tilemap.save_all(&root);
+            }
+            self.sync_tilemap_project_assets();
+        }
         self.export_modal.last_error = None;
         match self.export_modal.prepare_bundle_request(&self.session) {
             Ok((req, stage_dir)) => {
@@ -4358,6 +4946,23 @@ impl StudioRuntime {
                     error = Some(format!("unknown workspace input `{id}`"));
                 }
             }
+            StudioScriptAction::PaintTileCell { cx, cy } => {
+                kind_name = format!("paint_tile:{cx},{cy}");
+                self.tilemap.apply_at(*cx, *cy);
+                receiver = "tilemap_studio".to_string();
+            }
+            StudioScriptAction::StepPlay { frames, keys, dt } => {
+                kind_name = format!("step_play:{frames}");
+                if self.session.dispatcher.mode != InteractionMode::Play {
+                    self.handle_overlay_msg(StudioOverlayMsg::SetMode(InteractionMode::Play))?;
+                }
+                let held: BTreeSet<String> = keys.iter().cloned().collect();
+                let step_dt = if *dt > 0.0 { *dt } else { 1.0 / 60.0 };
+                for _ in 0..(*frames).max(1) {
+                    self.step_play_frame(step_dt, &held);
+                }
+                receiver = "product".to_string();
+            }
             StudioScriptAction::CapturePng { .. }
             | StudioScriptAction::OrbitCamera { .. }
             | StudioScriptAction::PanCamera { .. }
@@ -4597,6 +5202,40 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "return-home" => Some(StudioOverlayMsg::ReturnHome),
         "studio-theme-family" => Some(StudioOverlayMsg::CycleThemeFamily),
         "studio-theme-mode" => Some(StudioOverlayMsg::ToggleThemeMode),
+        "studio-studios-toggle" => Some(StudioOverlayMsg::ToggleStudiosMenu),
+        "studios-menu-close" => Some(StudioOverlayMsg::CloseStudiosMenu),
+        "open-tileset-studio" => Some(StudioOverlayMsg::OpenTileSetStudio),
+        "tileset-close-btn" => Some(StudioOverlayMsg::CloseTileSetStudio),
+        "tileset-size-16" => Some(StudioOverlayMsg::SetTileGridSize(16)),
+        "tileset-size-32" => Some(StudioOverlayMsg::SetTileGridSize(32)),
+        "tileset-size-64" => Some(StudioOverlayMsg::SetTileGridSize(64)),
+        "tileset-mode-cardinal4" => {
+            Some(StudioOverlayMsg::SetAutoTileMode(AutoTileMode::Cardinal4))
+        }
+        "tileset-mode-blob47" => Some(StudioOverlayMsg::SetAutoTileMode(AutoTileMode::Blob47)),
+        "tileset-physics-floating" => {
+            Some(StudioOverlayMsg::SetMotionMode2d(MotionMode2d::Floating))
+        }
+        "tileset-physics-grounded" => {
+            Some(StudioOverlayMsg::SetMotionMode2d(MotionMode2d::Grounded))
+        }
+        "tileset-tile-1" => Some(StudioOverlayMsg::SelectTileId(1)),
+        "tileset-tile-2" => Some(StudioOverlayMsg::SelectTileId(2)),
+        "tileset-tile-3" => Some(StudioOverlayMsg::SelectTileId(3)),
+        "tileset-tile-4" => Some(StudioOverlayMsg::SelectTileId(4)),
+        "tileset-toggle-solid" => Some(StudioOverlayMsg::ToggleSelectedTileSolid),
+        "tileset-save-btn" => Some(StudioOverlayMsg::SaveTileSet),
+        "toggle-tilemap-paint" => Some(StudioOverlayMsg::ToggleTileMapPaint),
+        "tilemap-paint-close" => Some(StudioOverlayMsg::CloseTileMapPaint),
+        "tilemap-tool-brush" => Some(StudioOverlayMsg::SetTileTool(TileTool::Brush)),
+        "tilemap-tool-autotile" => Some(StudioOverlayMsg::SetTileTool(TileTool::AutoTile)),
+        "tilemap-tool-erase" => Some(StudioOverlayMsg::SetTileTool(TileTool::Erase)),
+        "tilemap-tool-eyedrop" => Some(StudioOverlayMsg::SetTileTool(TileTool::Eyedrop)),
+        "tilemap-terrain-ground" => Some(StudioOverlayMsg::SelectTileTerrain(1)),
+        "tilemap-terrain-wall" => Some(StudioOverlayMsg::SelectTileTerrain(2)),
+        "tilemap-undo-btn" => Some(StudioOverlayMsg::TileMapUndo),
+        "tilemap-redo-btn" => Some(StudioOverlayMsg::TileMapRedo),
+        "tilemap-save-btn" => Some(StudioOverlayMsg::SaveTileMap),
         "inspector-toggle" => Some(StudioOverlayMsg::ToggleInspector),
         "studio-settings-toggle" => Some(StudioOverlayMsg::ToggleSettingsModal),
         "studio-settings-close" => Some(StudioOverlayMsg::CloseSettingsModal),

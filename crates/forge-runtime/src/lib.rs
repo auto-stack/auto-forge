@@ -7,6 +7,7 @@ pub mod language;
 pub mod live;
 pub mod preview;
 pub mod selection;
+pub mod tilemap2d;
 pub mod topdown;
 pub mod view3d_gpu;
 pub mod world3d;
@@ -22,5 +23,11 @@ pub use preview::{
 };
 pub use selection::{
     pick_at, validate_selection, HitElement, HitLayer, Selection, ViewportTransform,
+};
+pub use tilemap2d::{
+    cell_key, default_tileset_v2, load_tileset_or_default, parse_cell_key,
+    rebuild_tileset_for_settings, ForgeTileCell, ForgeTileLayer, ForgeTileMapDoc, MotionMode2d,
+    Play2dStepResult, Play2dWorld, DEFAULT_TILEMAP_REL, DEFAULT_TILESET_REL, FIXED_PLAY_DT,
+    TILEMAP_SCHEMA_V1,
 };
 pub use topdown::{TopdownAvSession, TopdownTickResult};
