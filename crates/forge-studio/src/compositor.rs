@@ -2212,6 +2212,17 @@ impl ApplicationHandler for WindowedStudioApp {
                         self.last_play_tick = Some(now);
                         rt.anim_studio.step_preview(dt);
                         rt.sync_surfaces();
+                    } else if rt.session.live.profile == ProjectProfileKind::UiWidget
+                        && rt.app_data.has_running_timers()
+                    {
+                        let now = Instant::now();
+                        let dt = self
+                            .last_play_tick
+                            .map(|prev| now.duration_since(prev).as_secs_f32())
+                            .unwrap_or(1.0 / 60.0)
+                            .clamp(0.001, 0.25);
+                        self.last_play_tick = Some(now);
+                        let _ = rt.tick_app_timers(dt);
                     } else {
                         self.last_play_tick = None;
                     }

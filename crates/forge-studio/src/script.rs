@@ -118,6 +118,8 @@ pub enum StudioScriptAction {
     TogglePlayDebug,
     /// Dispatch a structured App UI action (`@page:...`, `@list:add:...`, `@kv:set:...`, etc.).
     AppAction { command: String },
+    /// Advance active App countdown timers (`@timer:*`) by `secs`.
+    TickAppTimers { secs: f32 },
     /// Resize the compositor surface and all attached 2D/3D viewports cleanly.
     ResizeViewport { width: u32, height: u32 },
     /// Capture the composited GPU frame to a PNG file immediately after rendering.

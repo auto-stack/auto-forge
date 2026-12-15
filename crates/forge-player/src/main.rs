@@ -128,6 +128,10 @@ pub(crate) struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
     #[serde(default)]
+    pub window_title: Option<String>,
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    #[serde(default)]
     pub view_tree: Vec<BundleWidgetNode>,
 }
 
@@ -692,6 +696,8 @@ pub struct PlayerSmokeReport {
     pub tick_world: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gameplay_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_summary: Option<String>,
     pub passed: bool,
 }
 
@@ -721,6 +727,7 @@ struct CliArgs {
     send_messages: Vec<String>,
     app_actions: Vec<String>,
     input_script: Vec<(u32, u32, String)>,
+    tick_secs: f32,
     width: u32,
     height: u32,
 }
@@ -743,6 +750,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
     let mut send_messages: Vec<String> = Vec::new();
     let mut app_actions: Vec<String> = Vec::new();
     let mut input_script: Vec<(u32, u32, String)> = Vec::new();
+    let mut tick_secs: f32 = 0.0;
     let mut width: u32 = 960;
     let mut height: u32 = 640;
 
@@ -761,6 +769,17 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
                     .next()
                     .ok_or_else(|| PlayerError::Arg("missing value for `--app-action`".into()))?;
                 app_actions.push(act);
+            }
+            "--tick-secs" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| PlayerError::Arg("missing value for `--tick-secs`".into()))?;
+                tick_secs = raw
+                    .parse::<f32>()
+                    .map_err(|_| {
+                        PlayerError::Arg(format!("invalid float for `--tick-secs`: `{raw}`"))
+                    })?
+                    .max(0.0);
             }
             "--input-script" => {
                 let raw = args
@@ -859,6 +878,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
         send_messages,
         app_actions,
         input_script,
+        tick_secs,
         width: width.max(320),
         height: height.max(240),
     })
@@ -2821,13 +2841,38 @@ pub(crate) struct ColdAppListItem {
     pub tag: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ColdAppTimerState {
+    pub duration_secs: f32,
+    pub remaining_secs: f32,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub completed_count: u32,
+}
+
+impl Default for ColdAppTimerState {
+    fn default() -> Self {
+        Self {
+            duration_secs: 1500.0,
+            remaining_secs: 1500.0,
+            running: false,
+            completed_count: 0,
+        }
+    }
+}
+
+const COLD_TAG_CYCLE: &[&str] = &["Focus", "Work", "Study", "Personal", "UI", "App"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ColdAppDataStore {
     pub schema: String,
     #[serde(default)]
     pub kv: BTreeMap<String, String>,
     #[serde(default)]
     pub lists: BTreeMap<String, Vec<ColdAppListItem>>,
+    #[serde(default)]
+    pub timers: BTreeMap<String, ColdAppTimerState>,
 }
 
 impl Default for ColdAppDataStore {
@@ -2835,6 +2880,10 @@ impl Default for ColdAppDataStore {
         let mut kv = BTreeMap::new();
         kv.insert("active_page".to_string(), "tasks".to_string());
         kv.insert("filter".to_string(), "All".to_string());
+        kv.insert("tag_filter".to_string(), "All".to_string());
+        kv.insert("new_tag".to_string(), "Focus".to_string());
+        kv.insert("search".to_string(), String::new());
+        kv.insert("sessions_done".to_string(), "0".to_string());
         kv.insert("compact_mode".to_string(), "false".to_string());
         kv.insert("notify_enabled".to_string(), "true".to_string());
         kv.insert("font_scale".to_string(), "16".to_string());
@@ -2856,12 +2905,33 @@ impl Default for ColdAppDataStore {
                 },
             ],
         );
+        let mut timers = BTreeMap::new();
+        timers.insert("pomodoro".to_string(), ColdAppTimerState::default());
         Self {
             schema: "forge.app_data.v1".to_string(),
             kv,
             lists,
+            timers,
         }
     }
+}
+
+pub(crate) fn seed_app_data_path(bundle_dir: &Path, data_file: Option<&Path>) -> PathBuf {
+    let target = data_file
+        .map(PathBuf::from)
+        .unwrap_or_else(|| bundle_dir.join("app_data.json"));
+    if !target.exists() {
+        let seed = bundle_dir.join("app_data.json");
+        if seed.is_file() && seed != target {
+            if let Some(parent) = target.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            let _ = fs::copy(&seed, &target);
+        }
+    }
+    target
 }
 
 impl ColdAppDataStore {
@@ -2934,6 +3004,16 @@ impl ColdAppDataStore {
             .get("filter")
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_else(|| "all".to_string());
+        let tag_filter = self
+            .kv
+            .get("tag_filter")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| "all".to_string());
+        let search = self
+            .kv
+            .get("search")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
         self.lists
             .get(list_name)
             .map(|v| {
@@ -2943,9 +3023,98 @@ impl ColdAppDataStore {
                         "done" => it.done,
                         _ => true,
                     })
+                    .filter(|it| {
+                        tag_filter.is_empty()
+                            || tag_filter == "all"
+                            || it.tag.eq_ignore_ascii_case(&tag_filter)
+                    })
+                    .filter(|it| {
+                        search.is_empty()
+                            || it.title.to_ascii_lowercase().contains(&search)
+                            || it.tag.to_ascii_lowercase().contains(&search)
+                    })
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn has_running_timers(&self) -> bool {
+        self.timers.values().any(|t| t.running)
+    }
+
+    pub fn tick_timers(&mut self, dt: f32) -> Vec<String> {
+        let step = if dt.is_finite() && dt > 0.0 {
+            dt.min(3600.0)
+        } else {
+            0.0
+        };
+        if step <= 0.0 {
+            return Vec::new();
+        }
+        let mut completed = Vec::new();
+        for (id, t) in &mut self.timers {
+            if !t.running {
+                continue;
+            }
+            t.remaining_secs = (t.remaining_secs - step).max(0.0);
+            if t.remaining_secs <= 0.001 {
+                t.running = false;
+                t.remaining_secs = t.duration_secs.max(1.0);
+                t.completed_count += 1;
+                completed.push(id.clone());
+            }
+        }
+        if !completed.is_empty() {
+            let cur = self
+                .kv
+                .get("sessions_done")
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            self.kv.insert(
+                "sessions_done".to_string(),
+                (cur + completed.len() as i64).to_string(),
+            );
+        }
+        completed
+    }
+
+    pub fn timer_mmss(&self, id: &str) -> String {
+        let secs = self
+            .timers
+            .get(id)
+            .map(|t| t.remaining_secs.ceil().max(0.0) as u32)
+            .unwrap_or(0);
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+
+    pub fn timer_ratio(&self, id: &str) -> f32 {
+        let Some(t) = self.timers.get(id) else {
+            return 0.0;
+        };
+        let dur = t.duration_secs.max(1.0);
+        (1.0 - (t.remaining_secs / dur)).clamp(0.0, 1.0)
+    }
+
+    pub fn summary_line(&self) -> String {
+        let vis = self.filtered_list_items("todos").len();
+        let total = self.lists.get("todos").map(|v| v.len()).unwrap_or(0);
+        let completed = self
+            .timers
+            .get("pomodoro")
+            .map(|t| t.completed_count)
+            .unwrap_or(0);
+        format!(
+            "Timer {} ({}) | Sessions {} | Visible {}/{}",
+            self.timer_mmss("pomodoro"),
+            if self.has_running_timers() {
+                "Running"
+            } else {
+                "Paused"
+            },
+            completed,
+            vis,
+            total
+        )
     }
 
     pub fn completion_ratio(&self, list_name: &str) -> f32 {
@@ -3006,6 +3175,24 @@ impl ColdAppDataStore {
                     .replace(&format!("{prefix}{list_name}.pct}}"), &format!("{pct}%"));
             }
         }
+        for (timer_id, timer) in &self.timers {
+            let mmss = self.timer_mmss(timer_id);
+            let state = if timer.running { "Running" } else { "Paused" };
+            let pct = (self.timer_ratio(timer_id) * 100.0).round() as u32;
+            let ratio_str = format!("{:.2}", self.timer_ratio(timer_id));
+            let completed = timer.completed_count.to_string();
+            for prefix in ["#{", "${"] {
+                out = out
+                    .replace(&format!("{prefix}timer.{timer_id}.mmss}}"), &mmss)
+                    .replace(&format!("{prefix}timer.{timer_id}.state}}"), state)
+                    .replace(&format!("{prefix}timer.{timer_id}.completed}}"), &completed)
+                    .replace(
+                        &format!("{prefix}timer.{timer_id}.pct}}"),
+                        &format!("{pct}%"),
+                    )
+                    .replace(&format!("{prefix}timer.{timer_id}.ratio}}"), &ratio_str);
+            }
+        }
         out
     }
 
@@ -3016,9 +3203,10 @@ impl ColdAppDataStore {
             return true;
         }
         if let Some(rest) = act.strip_prefix("@list:add:") {
-            let parts: Vec<&str> = rest.splitn(2, ':').collect();
-            let list_name = parts.first().copied().unwrap_or("todos");
-            let source = parts.get(1).copied().unwrap_or("new_task");
+            let mut parts = rest.splitn(3, ':');
+            let list_name = parts.next().unwrap_or("todos");
+            let source = parts.next().unwrap_or("new_task");
+            let tag_source = parts.next();
             let title = drafts
                 .get(source)
                 .cloned()
@@ -3034,6 +3222,20 @@ impl ColdAppDataStore {
             if clean.is_empty() {
                 return false;
             }
+            let tag = tag_source
+                .and_then(|ts| {
+                    drafts
+                        .get(ts)
+                        .cloned()
+                        .or_else(|| self.kv.get(ts).cloned())
+                        .or_else(|| {
+                            ts.strip_prefix('=')
+                                .map(str::to_string)
+                                .or_else(|| (!ts.trim().is_empty()).then(|| ts.trim().to_string()))
+                        })
+                })
+                .filter(|t| !t.trim().is_empty() && !t.eq_ignore_ascii_case("all"))
+                .unwrap_or_else(|| "Task".to_string());
             let entries = self.lists.entry(list_name.to_string()).or_default();
             let next_num = entries
                 .iter()
@@ -3045,11 +3247,88 @@ impl ColdAppDataStore {
                 id: next_num.to_string(),
                 title: clean.to_string(),
                 done: false,
-                tag: "Task".to_string(),
+                tag,
             });
             drafts.insert(source.to_string(), String::new());
             self.set_str(source, "");
             return true;
+        }
+        if let Some(rest) = act.strip_prefix("@list:cycle_tag:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                if let Some(entries) = self.lists.get_mut(parts[0]) {
+                    if let Some(it) = entries.iter_mut().find(|i| i.id == parts[1]) {
+                        let cur_idx = COLD_TAG_CYCLE
+                            .iter()
+                            .position(|t| t.eq_ignore_ascii_case(&it.tag));
+                        let next_idx = cur_idx.map(|i| (i + 1) % COLD_TAG_CYCLE.len()).unwrap_or(0);
+                        it.tag = COLD_TAG_CYCLE[next_idx].to_string();
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@timer:start:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            let id = parts.first().copied().unwrap_or("pomodoro").trim();
+            let custom_secs = parts
+                .get(1)
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let entry = self.timers.entry(id.to_string()).or_default();
+            if let Some(secs) = custom_secs {
+                if !entry.running
+                    && ((entry.duration_secs - secs).abs() > 0.1
+                        || entry.remaining_secs <= 0.001
+                        || (entry.remaining_secs - entry.duration_secs).abs() < 0.1)
+                {
+                    entry.duration_secs = secs;
+                    entry.remaining_secs = secs;
+                }
+            }
+            if entry.remaining_secs <= 0.001 {
+                entry.remaining_secs = entry.duration_secs.max(1.0);
+            }
+            entry.running = true;
+            return true;
+        }
+        if let Some(id) = act.strip_prefix("@timer:pause:") {
+            if let Some(t) = self.timers.get_mut(id.trim()) {
+                t.running = false;
+                return true;
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("@timer:reset:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            let id = parts.first().copied().unwrap_or("pomodoro").trim();
+            let custom_secs = parts
+                .get(1)
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let entry = self.timers.entry(id.to_string()).or_default();
+            if let Some(secs) = custom_secs {
+                entry.duration_secs = secs;
+            }
+            entry.running = false;
+            entry.remaining_secs = entry.duration_secs.max(1.0);
+            return true;
+        }
+        if let Some(rest) = act.strip_prefix("@kv:inc:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                let key = parts[0].trim();
+                let delta = parts[1].trim().parse::<i64>().unwrap_or(1);
+                let cur = self
+                    .kv
+                    .get(key)
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .unwrap_or(0);
+                self.set_str(key, (cur + delta).to_string());
+                return true;
+            }
+            return false;
         }
         if let Some(rest) = act.strip_prefix("@list:toggle:") {
             let parts: Vec<&str> = rest.splitn(2, ':').collect();
@@ -3127,9 +3406,7 @@ fn run_verify_bundle(
                 }
             }
             if !app_actions.is_empty() {
-                let df_path = data_file
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| bundle_dir.join("app_data.json"));
+                let df_path = seed_app_data_path(bundle_dir, data_file);
                 let mut store = ColdAppDataStore::load_or_default(&df_path);
                 let mut drafts = BTreeMap::new();
                 for act in app_actions {
@@ -3192,6 +3469,10 @@ fn run_verify_bundle(
         ColdRuntime::Topdown(td) => td.gameplay_hud(),
         _ => None,
     };
+    let app_summary = matches!(&rt, ColdRuntime::Widget(_)).then(|| {
+        let df_path = seed_app_data_path(bundle_dir, data_file);
+        ColdAppDataStore::load_or_default(&df_path).summary_line()
+    });
     rt.close();
 
     Ok(PlayerSmokeReport {
@@ -3205,6 +3486,7 @@ fn run_verify_bundle(
         events_dispatched,
         tick_world,
         gameplay_summary,
+        app_summary,
         passed: true,
     })
 }
@@ -3220,6 +3502,7 @@ fn run_smoke_frames_on_dir(
     data_file: Option<PathBuf>,
     app_actions: Vec<String>,
     input_script: Vec<(u32, u32, String)>,
+    tick_secs: f32,
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, ui_presentation) = load_bundle_metadata(bundle_dir)?;
@@ -3236,6 +3519,7 @@ fn run_smoke_frames_on_dir(
             send_messages,
             app_actions,
             input_script,
+            tick_secs,
             debug_overlay,
             frames,
             width,
@@ -3295,6 +3579,7 @@ fn main() -> ExitCode {
         let send_msgs = args.send_messages.clone();
         let app_acts = args.app_actions.clone();
         let input_script = args.input_script.clone();
+        let tick_secs = args.tick_secs;
         let data_f = args.data_file.clone();
         let dbg_on = args.debug_overlay;
         let res = run_spawned("player-smoke-frames", move || {
@@ -3308,6 +3593,7 @@ fn main() -> ExitCode {
                 data_f,
                 app_acts,
                 input_script,
+                tick_secs,
                 &smoke_out,
             )
         });

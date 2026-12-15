@@ -3,10 +3,11 @@
 
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
-    check_non_blank_png, is_player_cell_solid, parse_player_cell_key, BundleUiPresentation,
-    BundleWidgetNode, ColdAppDataStore, ColdCollectibleKind, ColdDebugDrawState, ColdFxDrawState,
-    ColdGameplay2dDrawState, ColdGameplay2dOutcome, ColdRuntime, OutputBackend, PlayerError,
-    PlayerSmokeReport, PlayerTileMapDoc, ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    check_non_blank_png, is_player_cell_solid, parse_player_cell_key, seed_app_data_path,
+    BundleUiPresentation, BundleWidgetNode, ColdAppDataStore, ColdCollectibleKind,
+    ColdDebugDrawState, ColdFxDrawState, ColdGameplay2dDrawState, ColdGameplay2dOutcome,
+    ColdRuntime, OutputBackend, PlayerError, PlayerSmokeReport, PlayerTileMapDoc, ProductShape,
+    SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -385,10 +386,13 @@ fn render_player_bundle_node<'a>(
                 for item in items {
                     let item_id = item.id.clone();
                     let list_toggle = list_name.clone();
+                    let list_tag = list_name.clone();
                     let list_del = list_name.clone();
                     let toggle_act = format!("@list:toggle:{list_toggle}:{item_id}");
+                    let tag_act = format!("@list:cycle_tag:{list_tag}:{item_id}");
                     let del_act = format!("@list:delete:{list_del}:{item_id}");
                     let tb_row = tokens.clone();
+                    let tb_tag = tokens.clone();
                     let tb_del = tokens.clone();
                     let tag_lbl = item.tag.clone();
                     let tag_col = if item.done {
@@ -404,7 +408,22 @@ fn render_player_bundle_node<'a>(
                                 .text_size(13)
                                 .on_toggle(move |_| PlayerUiMsg::AppAction(toggle_act.clone())),
                             Space::new().width(Length::Fill),
-                            text(format!("[{tag_lbl}]")).size(11).color(tag_col),
+                            container(
+                                button(text(format!("[{tag_lbl}]")).size(11).color(tag_col))
+                                    .padding([2, 6])
+                                    .on_press(PlayerUiMsg::AppAction(tag_act))
+                                    .style(move |_, _status| button::Style {
+                                        background: Some(Background::Color(tb_tag.card)),
+                                        text_color: tag_col,
+                                        border: Border {
+                                            color: tb_tag.border,
+                                            width: 1.0,
+                                            radius: 5.0.into(),
+                                        },
+                                        ..Default::default()
+                                    }),
+                            )
+                            .id(Id::from(format!("player-list-tag-{item_id}"))),
                             container(
                                 button(text("Del").size(11))
                                     .padding([2, 8])
@@ -538,7 +557,12 @@ fn render_player_bundle_node<'a>(
         }
         "progress" | "progress_bar" => {
             let field = node.bind_field.as_deref().unwrap_or("@todos.ratio");
-            let val = if let Some(list_expr) = field.strip_prefix('@') {
+            let val = if let Some(timer_id) = field
+                .strip_prefix("@timer.")
+                .and_then(|rest| rest.strip_suffix(".ratio"))
+            {
+                app_data.timer_ratio(timer_id)
+            } else if let Some(list_expr) = field.strip_prefix('@') {
                 let list_name = list_expr.split('.').next().unwrap_or("todos");
                 app_data.completion_ratio(list_name)
             } else {
@@ -603,11 +627,22 @@ fn render_player_bundle_node<'a>(
                 .unwrap_or("");
             let id_key = format!("player-input-{field_key}");
             let t_in = tokens.clone();
-            let ti = text_input(placeholder, current)
+            let submit_action = node.onclick_msg.clone().or_else(|| {
+                (field_key == "new_task").then(|| "@list:add:todos:new_task:new_tag".to_string())
+            });
+            let mut ti = text_input(placeholder, current)
                 .on_input(move |s| PlayerUiMsg::InputChanged(field_key.clone(), s))
                 .style(move |_, status| t_in.text_input_style(status))
                 .padding(8)
                 .size(box_style.text_size.unwrap_or(14.0));
+            if let Some(sub) = submit_action {
+                let sub_msg = if sub.starts_with('@') {
+                    PlayerUiMsg::AppAction(sub)
+                } else {
+                    PlayerUiMsg::TriggerHandler(sub)
+                };
+                ti = ti.on_submit(sub_msg);
+            }
             container(ti)
                 .id(Id::from(id_key))
                 .width(Length::Fill)
@@ -1515,6 +1550,7 @@ pub(crate) struct OffscreenSmokeSpec {
     pub send_messages: Vec<String>,
     pub app_actions: Vec<String>,
     pub input_script: Vec<(u32, u32, String)>,
+    pub tick_secs: f32,
     pub debug_overlay: bool,
     pub frames: u32,
     pub width: u32,
@@ -1537,17 +1573,19 @@ pub(crate) fn run_offscreen_smoke_frames(
         send_messages,
         app_actions,
         input_script,
+        tick_secs,
         debug_overlay,
         frames,
         width,
         height,
     } = spec;
-    let app_data_path = data_file.unwrap_or_else(|| bundle_dir.join("app_data.json"));
+    let app_data_path = seed_app_data_path(&bundle_dir, data_file.as_deref());
     let app_data = ColdAppDataStore::load_or_default(&app_data_path);
     let n = frames.max(1);
     let (sprite_handles, mut _audio) = load_bundle_media(&bundle_dir);
     let mut events_dispatched = Vec::new();
-    let (texts, tick_world, gameplay_summary, png_bytes, rgba_raw) = match &mut runtime {
+    let (texts, tick_world, gameplay_summary, app_summary, png_bytes, rgba_raw) = match &mut runtime
+    {
         ColdRuntime::Scene3d(scene) => {
             for msg in &send_messages {
                 scene
@@ -1584,6 +1622,7 @@ pub(crate) fn run_offscreen_smoke_frames(
             events_dispatched.push("advance".into());
             (
                 vec![format!("Scene3d {backend:?} rendered {n} GPU frames")],
+                None,
                 None,
                 None,
                 png,
@@ -1637,7 +1676,14 @@ pub(crate) fn run_offscreen_smoke_frames(
                 }
                 let _ = ui.app_data.save(&ui.app_data_path);
             }
-            if send_messages.is_empty() && app_actions.is_empty() {
+            if tick_secs > 0.0 {
+                let finished = ui.app_data.tick_timers(tick_secs);
+                if !finished.is_empty() {
+                    events_dispatched.push("timer_done".into());
+                }
+                let _ = ui.app_data.save(&ui.app_data_path);
+            }
+            if send_messages.is_empty() && app_actions.is_empty() && tick_secs <= 0.0 {
                 for idx in 0..n {
                     if idx == 1 {
                         if let Some(first_handler) = ui.handlers.first().cloned() {
@@ -1658,9 +1704,10 @@ pub(crate) fn run_offscreen_smoke_frames(
                     surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
                 }
             }
+            let app_summary = Some(ui.app_data.summary_line());
             let (png, rgba) = capture_png(&gpu, &target)
                 .map_err(|e| PlayerError::Runtime(format!("capture PNG failed: {e}")))?;
-            (ui.texts, None, None, png, rgba.into_raw())
+            (ui.texts, None, None, app_summary, png, rgba.into_raw())
         }
         ColdRuntime::Topdown(topdown) => {
             let gpu = GpuDevice::new()
@@ -1748,6 +1795,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 vec![format!("Topdown2D {backend:?} rendered {n} GPU frames")],
                 ui.tick_world,
                 ui.gameplay_hud.clone(),
+                None,
                 png,
                 rgba.into_raw(),
             )
@@ -1775,6 +1823,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         events_dispatched,
         tick_world,
         gameplay_summary,
+        app_summary,
         passed: true,
     })
 }
@@ -1866,7 +1915,7 @@ impl WindowedPlayerApp {
         debug_overlay: bool,
     ) -> Self {
         let (sprite_handles, audio) = load_bundle_media(&bundle_dir);
-        let app_data_path = data_file.unwrap_or_else(|| bundle_dir.join("app_data.json"));
+        let app_data_path = seed_app_data_path(&bundle_dir, data_file.as_deref());
         let app_data = ColdAppDataStore::load_or_default(&app_data_path);
         let default_eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
         let cam_dist = default_eye.length().max(1.0);
@@ -1916,8 +1965,13 @@ impl ApplicationHandler for WindowedPlayerApp {
         if self.window.is_some() {
             return;
         }
+        let title = self
+            .ui_presentation
+            .as_ref()
+            .and_then(|u| u.window_title.clone())
+            .unwrap_or_else(|| self.product_name.clone());
         let attrs = Window::default_attributes()
-            .with_title(self.product_name.clone())
+            .with_title(title)
             .with_inner_size(winit::dpi::LogicalSize::new(
                 self.width as f64,
                 self.height as f64,
@@ -2301,6 +2355,22 @@ impl ApplicationHandler for WindowedPlayerApp {
                         },
                         ColdRuntime::Widget(widget),
                     ) => {
+                        if ui.app_data.has_running_timers() {
+                            let now = Instant::now();
+                            let dt = self
+                                .last_tick
+                                .map(|prev| {
+                                    now.duration_since(prev).as_secs_f32().clamp(0.001, 0.25)
+                                })
+                                .unwrap_or(1.0 / 60.0);
+                            self.last_tick = Some(now);
+                            let finished = ui.app_data.tick_timers(dt);
+                            if !finished.is_empty() {
+                                let _ = ui.app_data.save(&ui.app_data_path);
+                            }
+                        } else {
+                            self.last_tick = None;
+                        }
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         for msg in ui.pending_dispatches.drain(..) {
                             let _ = widget.dispatch(&msg);

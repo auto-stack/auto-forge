@@ -1624,6 +1624,29 @@ widget App {
                     max: 1
                 }
             }
+            card {
+                row {
+                    style: "gap-3"
+                    text "Focus #{timer.pomodoro.mmss} (#{timer.pomodoro.state}) · Sessions #{kv.sessions_done}" {
+                        style: "text-lg text-primary"
+                    }
+                    progress "Timer" {
+                        bind: "@timer.pomodoro.ratio"
+                        min: 0
+                        max: 1
+                    }
+                    button "Start" {
+                        style: "bg-primary text-primary-foreground px-3 py-1 rounded-md"
+                        onclick: "@timer:start:pomodoro:1500"
+                    }
+                    button "Pause" {
+                        onclick: "@timer:pause:pomodoro"
+                    }
+                    button "Reset" {
+                        onclick: "@timer:reset:pomodoro:1500"
+                    }
+                }
+            }
             tabs {
                 options: "tasks|settings"
                 page "Tasks" {
@@ -1633,19 +1656,35 @@ widget App {
                             style: "gap-2"
                             input "Add item..." {
                                 bind: "new_task"
-                                placeholder: "Write a task or note..."
+                                placeholder: "Write a task & press Enter..."
+                                on_submit: "@list:add:todos:new_task:new_tag"
+                            }
+                            select "Tag" {
+                                bind: "new_tag"
+                                options: "Focus|Work|Study|Personal|UI|App"
                             }
                             button "Add" {
                                 style: "bg-primary text-primary-foreground px-3 py-1 rounded-md"
-                                onclick: "@list:add:todos:new_task"
+                                onclick: "@list:add:todos:new_task:new_tag"
                             }
                             button "Sync" {
                                 onclick: .SyncNow
                             }
                         }
-                        select "Show" {
-                            bind: "filter"
-                            options: "All|Active|Done"
+                        row {
+                            style: "gap-2"
+                            input "Search..." {
+                                bind: "search"
+                                placeholder: "Search tasks or tags..."
+                            }
+                            select "Show" {
+                                bind: "filter"
+                                options: "All|Active|Done"
+                            }
+                            select "TagFilter" {
+                                bind: "tag_filter"
+                                options: "All|Focus|Work|Study|Personal|UI|App"
+                            }
                         }
                         scrollable {
                             list {
