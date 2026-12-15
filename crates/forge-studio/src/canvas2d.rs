@@ -1,7 +1,11 @@
 //! Live `iced::widget::canvas` renderer & hit-testing helpers for `ProjectProfileKind::Scene2D`.
 
+use crate::fx_debug_studio::PlayDebugSnapshot;
 use agp::render2d::tileset::TileSetV2;
-use forge_runtime::{parse_cell_key, ForgeTileMapDoc, VerifiedSceneShape, ViewportTransform};
+use forge_runtime::{
+    parse_cell_key, ForgeFxLightingDoc, ForgeTileMapDoc, Fx2dPresetKind, VerifiedSceneShape,
+    ViewportTransform,
+};
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::image::Handle as ImageHandle;
 use iced::{mouse, Color, Point, Rectangle, Size};
@@ -232,6 +236,14 @@ pub fn apply_gizmo_2d_drag(
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct CanvasParticleDot {
+    pub pos: [f32; 2],
+    pub rgba: [f32; 4],
+    pub radius: f32,
+    pub streak: bool,
+}
+
 /// Real `iced::widget::canvas::Program` drawing all `Scene2D` shapes, selection outlines,
 /// and interactive Edit-mode translation Gizmo handles.
 #[derive(Clone, Debug)]
@@ -248,6 +260,9 @@ pub struct Canvas2dProgram {
     pub tileset: Option<TileSetV2>,
     pub show_tile_grid: bool,
     pub play_hud_line: Option<String>,
+    pub fx_lighting: Option<ForgeFxLightingDoc>,
+    pub fx_particles: Vec<CanvasParticleDot>,
+    pub debug_overlay: Option<PlayDebugSnapshot>,
 }
 
 impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Canvas2dProgram {
@@ -447,6 +462,71 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             }
         }
 
+        // Draw FX 2D lighting modulation, radial point lights, and live particles when enabled.
+        if let Some(fx) = &self.fx_lighting {
+            if fx.ambient_enabled {
+                let amb = fx.day_night_sample().ambient;
+                let darkness = (1.0 - (amb[0] + amb[1] + amb[2]) / 3.0).clamp(0.0, 0.85);
+                if darkness > 0.04 {
+                    frame.fill_rectangle(
+                        Point::ORIGIN,
+                        bounds.size(),
+                        Color::from_rgba(
+                            (amb[0] * 0.18).clamp(0.0, 0.5),
+                            (amb[1] * 0.22).clamp(0.0, 0.5),
+                            (amb[2] * 0.36).clamp(0.0, 0.6),
+                            (darkness * 0.58).clamp(0.05, 0.52),
+                        ),
+                    );
+                }
+            }
+            for light in &fx.lights {
+                let c = world_to_canvas(
+                    self.viewport.pan_x + light.position[0] * 48.0,
+                    self.viewport.pan_y + light.position[1] * 48.0,
+                    &self.viewport,
+                    bounds.size(),
+                );
+                let rad_px = (light.radius * 42.0 * zoom).max(18.0);
+                for (mul, alpha) in [(1.0f32, 0.14f32), (0.60, 0.22), (0.28, 0.36)] {
+                    frame.fill(
+                        &Path::circle(c, rad_px * mul),
+                        Color::from_rgba(
+                            light.color[0].clamp(0.0, 1.0),
+                            light.color[1].clamp(0.0, 1.0),
+                            light.color[2].clamp(0.0, 1.0),
+                            (alpha * light.intensity.clamp(0.2, 2.0)).clamp(0.04, 0.55),
+                        ),
+                    );
+                }
+                if fx.preset != Fx2dPresetKind::None {
+                    frame.fill(&Path::circle(c, 3.5), Color::from_rgb(1.0, 0.94, 0.72));
+                }
+            }
+        }
+        for p in &self.fx_particles {
+            let pt = world_to_canvas(
+                self.viewport.pan_x + p.pos[0],
+                self.viewport.pan_y + p.pos[1],
+                &self.viewport,
+                bounds.size(),
+            );
+            let col = Color::from_rgba(
+                p.rgba[0].clamp(0.0, 1.0),
+                p.rgba[1].clamp(0.0, 1.0),
+                p.rgba[2].clamp(0.0, 1.0),
+                p.rgba[3].clamp(0.05, 0.98),
+            );
+            if p.streak {
+                frame.stroke(
+                    &Path::line(pt, Point::new(pt.x + 2.0, pt.y + 11.0)),
+                    Stroke::default().with_color(col).with_width(1.6),
+                );
+            } else {
+                frame.fill(&Path::circle(pt, p.radius.clamp(1.6, 6.0)), col);
+            }
+        }
+
         if self.show_gizmo {
             if let Some(c) = selected_center {
                 let x_tip = Point::new(c.x + GIZMO_2D_LEN_PX, c.y);
@@ -493,6 +573,106 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                 size: 13.0.into(),
                 ..Default::default()
             });
+        }
+
+        if let Some(dbg) = &self.debug_overlay {
+            if dbg.enabled {
+                for box_rect in &dbg.collider_boxes {
+                    let c =
+                        world_to_canvas(box_rect[0], box_rect[1], &self.viewport, bounds.size());
+                    let bw = (box_rect[2] * zoom).max(6.0);
+                    let bh = (box_rect[3] * zoom).max(6.0);
+                    frame.stroke(
+                        &Path::rectangle(
+                            Point::new(c.x - bw * 0.5, c.y - bh * 0.5),
+                            Size::new(bw, bh),
+                        ),
+                        Stroke::default()
+                            .with_color(Color::from_rgba(0.18, 0.96, 0.56, 0.88))
+                            .with_width(1.6),
+                    );
+                }
+                let p0 = world_to_canvas(
+                    dbg.world_pos[0],
+                    dbg.world_pos[1],
+                    &self.viewport,
+                    bounds.size(),
+                );
+                let p1 = world_to_canvas(
+                    dbg.world_pos[0] + dbg.velocity[0] * 0.25,
+                    dbg.world_pos[1] + dbg.velocity[1] * 0.25,
+                    &self.viewport,
+                    bounds.size(),
+                );
+                frame.stroke(
+                    &Path::line(p0, p1),
+                    Stroke::default()
+                        .with_color(Color::from_rgb(1.0, 0.86, 0.22))
+                        .with_width(2.2),
+                );
+
+                let card_w = 276.0f32.min((bounds.width - 28.0).max(200.0));
+                let card_x = (bounds.width - card_w - 14.0).max(14.0);
+                let card_y = 14.0f32;
+                let lines = [
+                    format!("F3 PLAY DEBUG | FPS {:.1} ({:.2}ms)", dbg.fps, dbg.frame_ms),
+                    format!(
+                        "Pos ({:.1}, {:.1}) Vel ({:.1}, {:.1})",
+                        dbg.world_pos[0], dbg.world_pos[1], dbg.velocity[0], dbg.velocity[1]
+                    ),
+                    format!(
+                        "Move ({:.1},{:.1}) Floor:{} Step:{}",
+                        dbg.move_vec[0], dbg.move_vec[1], dbg.grounded, dbg.step_count
+                    ),
+                    format!(
+                        "Anim: {} | Facing: {} | Boxes: {}",
+                        dbg.anim_clip,
+                        dbg.facing,
+                        dbg.collider_boxes.len()
+                    ),
+                    format!(
+                        "FX Particles: {} | ToD {:.0}% | Amb ({:.2},{:.2},{:.2})",
+                        dbg.active_particles,
+                        dbg.time_of_day * 100.0,
+                        dbg.ambient_rgb[0],
+                        dbg.ambient_rgb[1],
+                        dbg.ambient_rgb[2]
+                    ),
+                    format!(
+                        "Events: {}",
+                        if dbg.recent_events.is_empty() {
+                            "none".to_string()
+                        } else {
+                            dbg.recent_events.join("; ")
+                        }
+                    ),
+                ];
+                let card_h = 18.0 + lines.len() as f32 * 18.0;
+                frame.fill_rectangle(
+                    Point::new(card_x, card_y),
+                    Size::new(card_w, card_h),
+                    Color::from_rgba(0.05, 0.08, 0.14, 0.90),
+                );
+                frame.stroke(
+                    &Path::rectangle(Point::new(card_x, card_y), Size::new(card_w, card_h)),
+                    Stroke::default()
+                        .with_color(Color::from_rgb(0.24, 0.88, 0.72))
+                        .with_width(1.4),
+                );
+                for (i, line) in lines.iter().enumerate() {
+                    frame.fill_text(canvas::Text {
+                        content: line.clone(),
+                        position: Point::new(card_x + 10.0, card_y + 10.0 + i as f32 * 18.0),
+                        color: if i == 0 {
+                            Color::from_rgb(0.34, 0.96, 0.80)
+                        } else {
+                            Color::from_rgb(0.90, 0.94, 0.99)
+                        },
+                        size: 11.5.into(),
+                        ..Default::default()
+                    });
+                }
+            }
         }
 
         vec![frame.into_geometry()]

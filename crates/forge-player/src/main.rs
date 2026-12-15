@@ -24,8 +24,11 @@ use ace_native::acmod::AcmodEntryKind;
 use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule, Receipt};
 use agp::gameplay2d::inventory::{ItemDef, ItemRegistry};
 use agp::host::surface_runtime::SurfaceRuntime;
+use agp::input2d::{InputMapDoc, InputState2D};
 use agp::physics2d::world::{BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, PhysicsWorld2d};
 use agp::render2d::anim2d::{AnimClipDef, AnimSample, FacingDir, PaperDollRig, SpriteAnimGraph};
+use agp::render2d::lighting2d::DayNightCurve2D;
+use agp::render2d::particles2d::{ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
 use agp::render2d::skeleton2d::{BoneWorldPose, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d};
 use agp::render2d::sprite_fx::SpriteEffect;
 use agp::render2d::tileset::TileSetV2;
@@ -134,6 +137,16 @@ pub(crate) struct BundleRig2d {
     pub rig_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BundleFxConfig2d {
+    #[serde(default)]
+    pub fx_path: Option<String>,
+    #[serde(default)]
+    pub inputmap_path: Option<String>,
+    #[serde(default)]
+    pub audio_map_path: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -154,6 +167,8 @@ struct StandaloneBundleManifest {
     character_2d: Option<BundleCharacter2d>,
     #[serde(default)]
     rig_2d: Option<BundleRig2d>,
+    #[serde(default)]
+    fx_config: Option<BundleFxConfig2d>,
 }
 
 fn default_true() -> bool {
@@ -297,6 +312,7 @@ pub enum PlayerError {
 
 struct CliArgs {
     verify: bool,
+    debug_overlay: bool,
     smoke_frames: Option<u32>,
     smoke_out: Option<PathBuf>,
     report: Option<PathBuf>,
@@ -315,6 +331,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn parse_args() -> Result<CliArgs, PlayerError> {
     let mut args = std::env::args().skip(1);
     let mut verify = false;
+    let mut debug_overlay = false;
     let mut smoke_frames: Option<u32> = None;
     let mut smoke_out: Option<PathBuf> = None;
     let mut report: Option<PathBuf> = None;
@@ -326,6 +343,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--verify" | "--smoke" => verify = true,
+            "--debug-overlay" => debug_overlay = true,
             "--smoke-frames" => {
                 let raw = args
                     .next()
@@ -387,6 +405,7 @@ fn parse_args() -> Result<CliArgs, PlayerError> {
 
     Ok(CliArgs {
         verify,
+        debug_overlay,
         smoke_frames,
         smoke_out,
         report,
@@ -1426,6 +1445,209 @@ fn load_cold_rig_2d(bundle_dir: &Path) -> Option<ColdRig2d> {
     Some(rig)
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct ColdFxPointLight {
+    pub position: [f32; 2],
+    pub radius: f32,
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct ColdFxLightingDoc {
+    pub preset: String,
+    pub emission_rate: f32,
+    pub time_of_day: f32,
+    pub ambient_enabled: bool,
+    #[serde(default)]
+    pub day_night_auto: bool,
+    #[serde(default)]
+    pub lights: Vec<ColdFxPointLight>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColdFxParticleDot {
+    pub pos: [f32; 2],
+    pub rgba: [f32; 4],
+    pub radius: f32,
+    pub streak: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColdFxDrawState {
+    pub ambient_enabled: bool,
+    pub ambient_rgb: [f32; 3],
+    pub lights: Vec<ColdFxPointLight>,
+    pub particles: Vec<ColdFxParticleDot>,
+    pub time_of_day: f32,
+    pub particle_count: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ColdDebugDrawState {
+    pub enabled: bool,
+    pub collider_boxes: Vec<[f32; 4]>,
+    pub hud_line: String,
+}
+
+pub(crate) struct ColdFxRuntime {
+    pub fx_doc: Option<ColdFxLightingDoc>,
+    pub emitter: Option<ParticleEmitter2d>,
+    pub input_state: InputState2D,
+}
+
+fn parse_cold_preset(name: &str) -> Option<ParticlePreset> {
+    match name {
+        "fireflies" => Some(ParticlePreset::Fireflies),
+        "rain" => Some(ParticlePreset::Rain),
+        "snow" => Some(ParticlePreset::Snow),
+        "petals" => Some(ParticlePreset::Petals),
+        "soil_burst" => Some(ParticlePreset::SoilBurst),
+        "water_splash" => Some(ParticlePreset::WaterSplash),
+        _ => None,
+    }
+}
+
+impl ColdFxRuntime {
+    pub fn step(&mut self, dt: f32) {
+        if let Some(doc) = self.fx_doc.as_mut() {
+            if doc.day_night_auto {
+                doc.time_of_day = (doc.time_of_day + dt * 0.04).rem_euclid(1.0);
+            }
+        }
+        if let Some(em) = self.emitter.as_mut() {
+            em.step(dt.clamp(0.001, 0.05));
+        }
+    }
+
+    pub fn eval_move_axes(
+        &mut self,
+        keys: &std::collections::HashSet<String>,
+        dt: f32,
+    ) -> [f32; 2] {
+        for code in [
+            "KeyW",
+            "KeyA",
+            "KeyS",
+            "KeyD",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Space",
+        ] {
+            let token = match code {
+                "KeyW" => "w",
+                "KeyA" => "a",
+                "KeyS" => "s",
+                "KeyD" => "d",
+                "ArrowUp" => "arrowup",
+                "ArrowDown" => "arrowdown",
+                "ArrowLeft" => "arrowleft",
+                "ArrowRight" => "arrowright",
+                "Space" => "space",
+                _ => "",
+            };
+            self.input_state.set_key(code, keys.contains(token));
+        }
+        for raw in keys {
+            if raw.len() == 1 && raw.chars().all(|c| c.is_ascii_alphabetic()) {
+                let code = format!("Key{}", raw.to_ascii_uppercase());
+                self.input_state.set_key(&code, true);
+            }
+        }
+        self.input_state.step(dt.clamp(0.001, 0.05));
+        let mv = self
+            .input_state
+            .get_vector("move_left", "move_right", "move_up", "move_down");
+        [mv[0], -mv[1]]
+    }
+
+    pub fn draw_state(&self) -> Option<ColdFxDrawState> {
+        let doc = self.fx_doc.as_ref()?;
+        let sample = DayNightCurve2D::stardew_default().sample(doc.time_of_day);
+        let particles = self
+            .emitter
+            .as_ref()
+            .map(|em| {
+                em.particles()
+                    .iter()
+                    .map(|p| {
+                        let u = (p.age / p.max_age.max(0.01)).clamp(0.0, 1.0);
+                        let c0 = em.config.color_start;
+                        let c1 = em.config.color_end;
+                        ColdFxParticleDot {
+                            pos: [p.pos[0] * 48.0, p.pos[1] * 48.0],
+                            rgba: [
+                                c0[0] + (c1[0] - c0[0]) * u,
+                                c0[1] + (c1[1] - c0[1]) * u,
+                                c0[2] + (c1[2] - c0[2]) * u,
+                                (c0[3] + (c1[3] - c0[3]) * u).clamp(0.1, 0.98),
+                            ],
+                            radius: (2.2 + (1.0 - u) * 2.2).clamp(1.6, 5.0),
+                            streak: doc.preset == "rain",
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let particle_count = self.emitter.as_ref().map(|e| e.active_count()).unwrap_or(0);
+        Some(ColdFxDrawState {
+            ambient_enabled: doc.ambient_enabled,
+            ambient_rgb: sample.ambient,
+            lights: doc.lights.clone(),
+            particles,
+            time_of_day: doc.time_of_day,
+            particle_count,
+        })
+    }
+}
+
+fn load_cold_fx_runtime(bundle_dir: &Path) -> Option<ColdFxRuntime> {
+    let cfg = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())
+        .and_then(|bm| bm.fx_config)?;
+    let fx_doc = cfg
+        .fx_path
+        .as_deref()
+        .and_then(|rel| fs::read_to_string(bundle_dir.join(rel)).ok())
+        .and_then(|raw| serde_json::from_str::<ColdFxLightingDoc>(&raw).ok());
+    let mut emitter = fx_doc.as_ref().and_then(|doc| {
+        let preset = parse_cold_preset(&doc.preset)?;
+        let mut pcfg =
+            ParticleEmitterConfig::preset(preset, "fx_particles", [0, 0, 16, 16], [0.0, 0.0]);
+        pcfg.box_extents = [4.5, 2.8];
+        pcfg.rate = doc.emission_rate.clamp(1.0, 120.0);
+        if matches!(
+            preset,
+            ParticlePreset::Rain | ParticlePreset::Snow | ParticlePreset::Petals
+        ) {
+            pcfg.vel_min[1] = -pcfg.vel_min[1].abs().max(0.4);
+            pcfg.vel_max[1] = -pcfg.vel_max[1].abs().max(0.6);
+            pcfg.gravity[1] = -pcfg.gravity[1].abs();
+        }
+        let mut em = ParticleEmitter2d::new(pcfg);
+        for _ in 0..16 {
+            em.step(1.0 / 30.0);
+        }
+        Some(em)
+    });
+    if let Some(em) = emitter.as_mut() {
+        em.step(1.0 / 60.0);
+    }
+    let input_doc = cfg
+        .inputmap_path
+        .as_deref()
+        .and_then(|rel| InputMapDoc::load_file(&bundle_dir.join(rel)).ok())
+        .unwrap_or_default();
+    Some(ColdFxRuntime {
+        fx_doc,
+        emitter,
+        input_state: InputState2D::new(input_doc),
+    })
+}
+
 fn rig_edge(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
     (c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])
 }
@@ -1554,6 +1776,7 @@ pub(crate) struct TopdownBackend {
     sprite_anim: Option<ColdSpriteAnim>,
     paperdoll: Option<ColdPaperDoll>,
     rig_2d: Option<ColdRig2d>,
+    fx_runtime: Option<ColdFxRuntime>,
 }
 
 impl TopdownBackend {
@@ -1671,6 +1894,7 @@ impl TopdownBackend {
         let sprite_anim = load_cold_sprite_anim(bundle_dir);
         let paperdoll = load_cold_paperdoll(bundle_dir);
         let rig_2d = load_cold_rig_2d(bundle_dir);
+        let fx_runtime = load_cold_fx_runtime(bundle_dir);
 
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
@@ -1684,6 +1908,7 @@ impl TopdownBackend {
             sprite_anim,
             paperdoll,
             rig_2d,
+            fx_runtime,
         })
     }
 
@@ -1718,6 +1943,9 @@ impl TopdownBackend {
             pd.step(dx, dy, dt);
         } else if let Some(anim) = self.sprite_anim.as_mut() {
             anim.step(dx, dy, dt);
+        }
+        if let Some(fx) = self.fx_runtime.as_mut() {
+            fx.step(dt);
         }
         Ok(())
     }
@@ -1772,6 +2000,69 @@ impl TopdownBackend {
             "Tiles {tiles} | Pos ({:.1}, {:.1}) | {state} | Hits {}",
             phys.player_pos[0], phys.player_pos[1], phys.wall_hit_count
         ))
+    }
+
+    pub fn fx_draw_state(&self) -> Option<ColdFxDrawState> {
+        self.fx_runtime.as_ref().and_then(ColdFxRuntime::draw_state)
+    }
+
+    pub fn eval_input_axes(
+        &mut self,
+        keys: &std::collections::HashSet<String>,
+        dt: f32,
+    ) -> [f32; 2] {
+        if let Some(fx) = self.fx_runtime.as_mut() {
+            return fx.eval_move_axes(keys, dt);
+        }
+        let mut ix = 0.0_f32;
+        let mut iy = 0.0_f32;
+        for k in keys {
+            match k.as_str() {
+                "a" | "arrowleft" => ix -= 1.0,
+                "d" | "arrowright" => ix += 1.0,
+                "w" | "arrowup" => iy += 1.0,
+                "s" | "arrowdown" => iy -= 1.0,
+                _ => {}
+            }
+        }
+        [ix, iy]
+    }
+
+    pub fn debug_draw_state(&self, enabled: bool, dt: f32) -> ColdDebugDrawState {
+        let pos = self.scout_world().unwrap_or([0.0, 0.0]);
+        let mut boxes = vec![[pos[0], pos[1], 18.0, 18.0]];
+        if let Some(tilemap) = &self.tilemap {
+            let ts = tilemap.tile_size.max(8.0);
+            for layer in tilemap.layers.iter().filter(|l| l.visible) {
+                for (k, cell) in &layer.cells {
+                    if boxes.len() >= 64 {
+                        break;
+                    }
+                    if is_player_cell_solid(self.tileset.as_ref(), cell) {
+                        if let Some((cx, cy)) = parse_player_cell_key(k) {
+                            boxes.push([(cx as f32 + 0.5) * ts, (cy as f32 + 0.5) * ts, ts, ts]);
+                        }
+                    }
+                }
+            }
+        }
+        let fx = self.fx_draw_state();
+        let particle_count = fx.as_ref().map(|d| d.particle_count).unwrap_or(0);
+        let time_of_day = fx.as_ref().map(|d| d.time_of_day).unwrap_or(0.5);
+        let fps = (1.0 / dt.max(0.001)).clamp(1.0, 240.0);
+        ColdDebugDrawState {
+            enabled,
+            collider_boxes: boxes.clone(),
+            hud_line: format!(
+                "COLD DEBUG | FPS {:.1} | Pos ({:.1}, {:.1}) | Particles {} | ToD {:.0}% | Boxes {}",
+                fps,
+                pos[0],
+                pos[1],
+                particle_count,
+                time_of_day * 100.0,
+                boxes.len()
+            ),
+        }
     }
 
     pub fn scene_node_name(&self) -> &str {
@@ -2111,6 +2402,7 @@ fn run_smoke_frames_on_dir(
     width: u32,
     height: u32,
     send_messages: Vec<String>,
+    debug_overlay: bool,
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, ui_presentation) = load_bundle_metadata(bundle_dir)?;
@@ -2124,6 +2416,7 @@ fn run_smoke_frames_on_dir(
             ui_presentation,
             bundle_dir: bundle_dir.to_path_buf(),
             send_messages,
+            debug_overlay,
             frames,
             width,
             height,
@@ -2180,8 +2473,17 @@ fn main() -> ExitCode {
 
     if let (Some(frames), Some(smoke_out)) = (args.smoke_frames, args.smoke_out) {
         let send_msgs = args.send_messages.clone();
+        let dbg_on = args.debug_overlay;
         let res = run_spawned("player-smoke-frames", move || {
-            run_smoke_frames_on_dir(&dir, frames, args.width, args.height, send_msgs, &smoke_out)
+            run_smoke_frames_on_dir(
+                &dir,
+                frames,
+                args.width,
+                args.height,
+                send_msgs,
+                dbg_on,
+                &smoke_out,
+            )
         });
         return match res {
             Ok(rep) => {
@@ -2247,6 +2549,7 @@ fn main() -> ExitCode {
         rt,
         args.width,
         args.height,
+        args.debug_overlay,
     ) {
         eprintln!("forge-player window failed: {e}");
         return ExitCode::from(1);

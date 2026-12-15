@@ -4,8 +4,8 @@
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
     check_non_blank_png, is_player_cell_solid, parse_player_cell_key, BundleUiPresentation,
-    BundleWidgetNode, ColdRuntime, OutputBackend, PlayerError, PlayerSmokeReport, PlayerTileMapDoc,
-    ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    BundleWidgetNode, ColdDebugDrawState, ColdFxDrawState, ColdRuntime, OutputBackend, PlayerError,
+    PlayerSmokeReport, PlayerTileMapDoc, ProductShape, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
@@ -104,6 +104,8 @@ pub struct PlayerIcedUi {
     pub actor_frame: Option<ImageHandle>,
     pub anim_hud: Option<String>,
     pub physics_hud: Option<String>,
+    pub(crate) fx_draw: Option<ColdFxDrawState>,
+    pub(crate) debug_draw: Option<ColdDebugDrawState>,
 }
 
 fn wrap_player_box<'a, M: 'a>(
@@ -356,6 +358,8 @@ impl SurfaceUi for PlayerIcedUi {
                         actor_frame: self.actor_frame.clone(),
                         tilemap: self.tilemap.clone(),
                         tileset: self.tileset.clone(),
+                        fx_draw: self.fx_draw.clone(),
+                        debug_draw: self.debug_draw.clone(),
                     })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -528,6 +532,8 @@ struct PlayerCanvas2d {
     actor_frame: Option<ImageHandle>,
     tilemap: Option<PlayerTileMapDoc>,
     tileset: Option<TileSetV2>,
+    fx_draw: Option<ColdFxDrawState>,
+    debug_draw: Option<ColdDebugDrawState>,
 }
 
 fn player_tile_fill_color(tile_id: u32, terrain: Option<u8>, solid: bool) -> Color {
@@ -728,6 +734,100 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d 
             draw_row(&mut frame, row);
         }
 
+        if let Some(fx) = &self.fx_draw {
+            if fx.ambient_enabled {
+                let amb = fx.ambient_rgb;
+                let darkness = (1.0 - (amb[0] + amb[1] + amb[2]) / 3.0).clamp(0.0, 0.85);
+                if darkness > 0.04 {
+                    frame.fill_rectangle(
+                        Point::ORIGIN,
+                        bounds.size(),
+                        Color::from_rgba(
+                            (amb[0] * 0.18).clamp(0.0, 0.5),
+                            (amb[1] * 0.22).clamp(0.0, 0.5),
+                            (amb[2] * 0.36).clamp(0.0, 0.6),
+                            (darkness * 0.58).clamp(0.05, 0.52),
+                        ),
+                    );
+                }
+            }
+            for light in &fx.lights {
+                let sx = bounds.width * 0.5 + (light.position[0] * 48.0) * zoom;
+                let sy = bounds.height * 0.5 - (light.position[1] * 48.0) * zoom;
+                let rad_px = (light.radius * 42.0 * zoom).max(16.0);
+                for (mul, alpha) in [(1.0f32, 0.14f32), (0.60, 0.22), (0.28, 0.36)] {
+                    frame.fill(
+                        &canvas::Path::circle(Point::new(sx, sy), rad_px * mul),
+                        Color::from_rgba(
+                            light.color[0].clamp(0.0, 1.0),
+                            light.color[1].clamp(0.0, 1.0),
+                            light.color[2].clamp(0.0, 1.0),
+                            (alpha * light.intensity.clamp(0.2, 2.0)).clamp(0.04, 0.55),
+                        ),
+                    );
+                }
+            }
+            for p in &fx.particles {
+                let sx = bounds.width * 0.5 + (p.pos[0]) * zoom;
+                let sy = bounds.height * 0.5 - (p.pos[1]) * zoom;
+                let col = Color::from_rgba(
+                    p.rgba[0].clamp(0.0, 1.0),
+                    p.rgba[1].clamp(0.0, 1.0),
+                    p.rgba[2].clamp(0.0, 1.0),
+                    p.rgba[3].clamp(0.05, 0.98),
+                );
+                if p.streak {
+                    frame.stroke(
+                        &canvas::Path::line(Point::new(sx, sy), Point::new(sx + 2.0, sy + 10.0)),
+                        canvas::Stroke::default().with_color(col).with_width(1.6),
+                    );
+                } else {
+                    frame.fill(&canvas::Path::circle(Point::new(sx, sy), p.radius), col);
+                }
+            }
+        }
+
+        if let Some(dbg) = &self.debug_draw {
+            if dbg.enabled {
+                for b in &dbg.collider_boxes {
+                    let sx = bounds.width * 0.5 + (b[0] - pan_x) * zoom;
+                    let sy = bounds.height * 0.5 - (b[1] - pan_y) * zoom;
+                    let bw = (b[2] * zoom).max(6.0);
+                    let bh = (b[3] * zoom).max(6.0);
+                    frame.stroke(
+                        &canvas::Path::rectangle(
+                            Point::new(sx - bw * 0.5, sy - bh * 0.5),
+                            Size::new(bw, bh),
+                        ),
+                        canvas::Stroke::default()
+                            .with_color(Color::from_rgba(0.18, 0.96, 0.56, 0.88))
+                            .with_width(1.6),
+                    );
+                }
+                let card_w = (dbg.hud_line.len() as f32 * 6.8 + 20.0)
+                    .clamp(220.0, (bounds.width - 28.0).max(220.0));
+                let card_x = (bounds.width - card_w - 14.0).max(14.0);
+                frame.fill_rectangle(
+                    Point::new(card_x, 14.0),
+                    Size::new(card_w, 30.0),
+                    Color::from_rgba(0.05, 0.08, 0.14, 0.90),
+                );
+                frame.stroke(
+                    &canvas::Path::rectangle(Point::new(card_x, 14.0), Size::new(card_w, 30.0)),
+                    canvas::Stroke::default()
+                        .with_color(Color::from_rgb(0.24, 0.88, 0.72))
+                        .with_width(1.4),
+                );
+                frame.fill_text(canvas::Text {
+                    content: dbg.hud_line.clone(),
+                    position: Point::new(card_x + 10.0, 21.0),
+                    color: Color::from_rgb(0.34, 0.96, 0.80),
+                    size: 11.5.into(),
+                    ..Default::default()
+                });
+            }
+        }
+
         vec![frame.into_geometry()]
     }
 }
@@ -758,6 +858,7 @@ pub(crate) struct OffscreenSmokeSpec {
     pub ui_presentation: Option<BundleUiPresentation>,
     pub bundle_dir: PathBuf,
     pub send_messages: Vec<String>,
+    pub debug_overlay: bool,
     pub frames: u32,
     pub width: u32,
     pub height: u32,
@@ -776,6 +877,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         ui_presentation,
         bundle_dir,
         send_messages,
+        debug_overlay,
         frames,
         width,
         height,
@@ -851,6 +953,8 @@ pub(crate) fn run_offscreen_smoke_frames(
                 actor_frame: None,
                 anim_hud: None,
                 physics_hud: None,
+                fx_draw: None,
+                debug_draw: None,
             };
             if send_messages.is_empty() {
                 for idx in 0..n {
@@ -905,6 +1009,8 @@ pub(crate) fn run_offscreen_smoke_frames(
                     .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba)),
                 anim_hud: topdown.anim_hud(),
                 physics_hud: topdown.physics_hud(),
+                fx_draw: topdown.fx_draw_state(),
+                debug_draw: debug_overlay.then(|| topdown.debug_draw_state(true, 0.016)),
             };
             for _ in 0..n {
                 topdown.tick(1.0, 0.0, 0.016)?;
@@ -916,6 +1022,8 @@ pub(crate) fn run_offscreen_smoke_frames(
                     .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba));
                 ui.anim_hud = topdown.anim_hud();
                 ui.physics_hud = topdown.physics_hud();
+                ui.fx_draw = topdown.fx_draw_state();
+                ui.debug_draw = debug_overlay.then(|| topdown.debug_draw_state(true, 0.016));
                 surface.frame_into(&mut ui, &[], mouse::Cursor::Unavailable, &target);
             }
             let (png, rgba) = capture_png(&gpu, &target)
@@ -953,6 +1061,7 @@ pub(crate) fn run_offscreen_smoke_frames(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_windowed(
     product_name: String,
     backend: OutputBackend,
@@ -961,6 +1070,7 @@ pub fn run_windowed(
     runtime: ColdRuntime,
     width: u32,
     height: u32,
+    debug_overlay: bool,
 ) -> Result<(), PlayerError> {
     let event_loop = EventLoop::new()
         .map_err(|e| PlayerError::Runtime(format!("create winit event loop failed: {e}")))?;
@@ -972,6 +1082,7 @@ pub fn run_windowed(
         runtime,
         width,
         height,
+        debug_overlay,
     );
     event_loop
         .run_app(&mut app)
@@ -1016,9 +1127,11 @@ struct WindowedPlayerApp {
     pending_events: Vec<Event>,
     pressed_keys: HashSet<String>,
     last_tick: Option<Instant>,
+    debug_overlay: bool,
 }
 
 impl WindowedPlayerApp {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         product_name: String,
         backend: OutputBackend,
@@ -1027,6 +1140,7 @@ impl WindowedPlayerApp {
         runtime: ColdRuntime,
         width: u32,
         height: u32,
+        debug_overlay: bool,
     ) -> Self {
         let (sprite_handles, audio) = load_bundle_media(&bundle_dir);
         let default_eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
@@ -1055,6 +1169,7 @@ impl WindowedPlayerApp {
             pending_events: Vec::new(),
             pressed_keys: HashSet::new(),
             last_tick: None,
+            debug_overlay,
         }
     }
 
@@ -1143,6 +1258,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                     actor_frame: None,
                     anim_hud: None,
                     physics_hud: None,
+                    fx_draw: None,
+                    debug_draw: None,
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -1189,6 +1306,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                         .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba)),
                     anim_hud: topdown.anim_hud(),
                     physics_hud: topdown.physics_hud(),
+                    fx_draw: topdown.fx_draw_state(),
+                    debug_draw: Some(topdown.debug_draw_state(self.debug_overlay, 0.016)),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -1321,6 +1440,10 @@ impl ApplicationHandler for WindowedPlayerApp {
                         rt.close();
                     }
                     event_loop.exit();
+                    return;
+                }
+                if matches!(event.logical_key, Key::Named(NamedKey::F3)) {
+                    self.debug_overlay = !self.debug_overlay;
                     return;
                 }
                 let scene3d_eye = self.current_scene3d_eye();
@@ -1465,21 +1588,9 @@ impl ApplicationHandler for WindowedPlayerApp {
                             .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05))
                             .unwrap_or(1.0 / 60.0);
                         self.last_tick = Some(now);
-                        let mut ix = 0.0_f32;
-                        let mut iy = 0.0_f32;
-                        for k in &self.pressed_keys {
-                            match k.as_str() {
-                                "a" | "arrowleft" => ix -= 1.0,
-                                "d" | "arrowright" => ix += 1.0,
-                                "w" | "arrowup" => iy += 1.0,
-                                "s" | "arrowdown" => iy -= 1.0,
-                                _ => {}
-                            }
-                        }
-                        if ix != 0.0 || iy != 0.0 {
+                        let [ix, iy] = topdown.eval_input_axes(&self.pressed_keys, dt);
+                        if ix != 0.0 || iy != 0.0 || topdown.anim_hud().is_some() {
                             let _ = topdown.tick(ix, iy, dt);
-                        } else if topdown.anim_hud().is_some() {
-                            let _ = topdown.tick(0.0, 0.0, dt);
                         }
                         ui.rows = topdown.rows().to_vec();
                         ui.tick_world = topdown.scout_world();
@@ -1488,6 +1599,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                             .map(|(w, h, rgba)| ImageHandle::from_rgba(w, h, rgba));
                         ui.anim_hud = topdown.anim_hud();
                         ui.physics_hud = topdown.physics_hud();
+                        ui.fx_draw = topdown.fx_draw_state();
+                        ui.debug_draw = Some(topdown.debug_draw_state(self.debug_overlay, dt));
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         let _ = target.present_frame(gpu, |view| {
                             let mut encoder = gpu.device().create_command_encoder(
