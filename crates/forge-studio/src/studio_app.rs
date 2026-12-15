@@ -13,6 +13,7 @@ use crate::editor_highlight::{at_highlight_format, AtSyntaxHighlighter};
 use crate::export_modal::ExportModalState;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
+use crate::rig_studio::{RigEditorCanvas, RigStudioState, RigTool};
 use crate::script::{ActionTrace, StudioScriptAction};
 use crate::settings::{resolve_studio_home, LauncherSettings};
 use crate::theme::{contrast_fg_on, AutoUiBoxStyle, ResolvedThemeTokens, ThemeFamily, ThemeMode};
@@ -38,6 +39,7 @@ use forge_runtime::character_gear::{
     GEAR_TINT_PALETTE,
 };
 use forge_runtime::live::{AssetGenerationManager, LiveAcceptOutcome, PreservationAllowlist};
+use forge_runtime::rig_skinning::{RigIkSolver, DEFAULT_BAKED_RIG_SHEET_REL, DEFAULT_RIG_REL};
 use forge_runtime::sprite_anim2d::{
     FacingDir, SpriteAnimGraph, DEFAULT_ANIM_REL, DEFAULT_GENERATED_SHEET_REL,
 };
@@ -738,6 +740,24 @@ pub enum StudioOverlayMsg {
     GearAdjustStat(&'static str, i32),
     GearCycleQuality,
     SaveWardrobeStudio,
+    OpenRigStudio,
+    CloseRigStudio,
+    RigSelectBone(usize),
+    RigSetTool(RigTool),
+    RigToggleWeights,
+    RigRotateBone(f32),
+    RigResizeBone(f32),
+    RigPaintWeightCenter,
+    RigResetPose,
+    RigSetSolver(RigIkSolver),
+    RigSetChain(&'static str),
+    RigNudgeIk(f32, f32),
+    RigSolveIk,
+    RigRecordKeyframe,
+    RigTogglePlay,
+    RigStepClip,
+    RigBakeToAnim,
+    SaveRigStudio,
 }
 
 /// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
@@ -782,6 +802,7 @@ pub struct StudioOverlayUi {
     pub tilemap: TileMapEditorState,
     pub anim_studio: SpriteAnimStudioState,
     pub char_studio: CharacterStudioState,
+    pub rig_studio: RigStudioState,
     pub has_selection: bool,
     pub has_pending_preview: bool,
     pub is_view3d: bool,
@@ -810,6 +831,7 @@ impl Default for StudioOverlayUi {
             tilemap: TileMapEditorState::default(),
             anim_studio: SpriteAnimStudioState::default(),
             char_studio: CharacterStudioState::default(),
+            rig_studio: RigStudioState::default(),
             has_selection: false,
             has_pending_preview: false,
             is_view3d: false,
@@ -944,6 +966,7 @@ impl SurfaceUi for StudioOverlayUi {
                     || self.anim_studio.modal_open
                     || self.char_studio.foundry_open
                     || self.char_studio.wardrobe_open
+                    || self.rig_studio.modal_open
                     || self.tilemap.active_paint,
                 "studio-studios-toggle",
             ))
@@ -2319,12 +2342,301 @@ impl SurfaceUi for StudioOverlayUi {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .into()
+        } else if self.rig_studio.modal_open {
+            let rg_pop = tokens.clone();
+            let rg_cls = tokens.clone();
+            let rg_sv = tokens.clone();
+            let rg_rotd = tokens.clone();
+            let rg_roti = tokens.clone();
+            let rg_lend = tokens.clone();
+            let rg_leni = tokens.clone();
+            let rg_pw = tokens.clone();
+            let rg_rst = tokens.clone();
+            let rg_hm = tokens.clone();
+            let rg_ik_l = tokens.clone();
+            let rg_ik_r = tokens.clone();
+            let rg_ik_u = tokens.clone();
+            let rg_ik_d = tokens.clone();
+            let rg_ik_s = tokens.clone();
+            let rg_rk = tokens.clone();
+            let rg_pl = tokens.clone();
+            let rg_st = tokens.clone();
+            let rg_bk = tokens.clone();
+
+            let header_info = format!(
+                "Bones: {} | {} | 2D err {:.2} | 3D err {:.3} | Keys {}",
+                self.rig_studio.doc.skeleton.bones.len(),
+                self.rig_studio.doc.ik_solver.label(),
+                self.rig_studio.last_ik_err_2d,
+                self.rig_studio.last_ik_err_3d,
+                self.rig_studio.doc.keyframes.len()
+            );
+
+            let mut bone_list = column![text("Hierarchy").size(11).color(tokens.muted_foreground)]
+                .spacing(3)
+                .width(Length::Fixed(165.0));
+            for (idx, bone) in self.rig_studio.doc.skeleton.bones.iter().enumerate() {
+                let depth = self.rig_studio.doc.bone_depth(idx);
+                let indent = "  ".repeat(depth);
+                let act = self.rig_studio.selected_bone == idx;
+                let tc = tokens.clone();
+                bone_list = bone_list.push(
+                    container(
+                        button(text(format!("{indent}{}", bone.name)).size(10))
+                            .width(Length::Fill)
+                            .padding([3, 6])
+                            .on_press(StudioOverlayMsg::RigSelectBone(idx))
+                            .style(move |_, status| tc.button_tab_style(act, status)),
+                    )
+                    .id(Id::from(format!("rig-bone-{idx}"))),
+                );
+            }
+
+            let tool_btn = |tool: RigTool, label: &'static str, id_name: &'static str| {
+                let act = self.rig_studio.tool == tool;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(10))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::RigSetTool(tool))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let solver_btn = |solver: RigIkSolver, label: &'static str, id_name: &'static str| {
+                let act = self.rig_studio.doc.ik_solver == solver;
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(10))
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::RigSetSolver(solver))
+                        .style(move |_, status| tc.button_tab_style(act, status)),
+                )
+                .id(Id::from(id_name))
+            };
+            let chain_btn = |key: &'static str, label: &'static str, id_name: &'static str| {
+                let tc = tokens.clone();
+                container(
+                    button(text(label).size(10))
+                        .padding([4, 7])
+                        .on_press(StudioOverlayMsg::RigSetChain(key))
+                        .style(move |_, status| tc.button_secondary_style(status)),
+                )
+                .id(Id::from(id_name))
+            };
+
+            let center_col = column![
+                row![
+                    tool_btn(RigTool::Pose, "Pose", "rig-tool-pose"),
+                    tool_btn(RigTool::WeightPaint, "Weights", "rig-tool-weight"),
+                    tool_btn(RigTool::IkTarget, "IK Drag", "rig-tool-ik"),
+                    container(
+                        button(
+                            text(if self.rig_studio.show_weights {
+                                "Heatmap: ON"
+                            } else {
+                                "Heatmap"
+                            })
+                            .size(10)
+                        )
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::RigToggleWeights)
+                        .style(move |_, status| {
+                            rg_hm.button_tab_style(self.rig_studio.show_weights, status)
+                        }),
+                    )
+                    .id(Id::from("rig-toggle-weights")),
+                ]
+                .spacing(5),
+                canvas::Canvas::new(RigEditorCanvas::from_state(&self.rig_studio))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(230.0)),
+                row![
+                    container(
+                        button(text("Rot-").size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::RigRotateBone(-0.22))
+                            .style(move |_, status| rg_rotd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-rot-dec")),
+                    container(
+                        button(text("Rot+").size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::RigRotateBone(0.22))
+                            .style(move |_, status| rg_roti.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-rot-inc")),
+                    container(
+                        button(text("Len-").size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::RigResizeBone(-1.5))
+                            .style(move |_, status| rg_lend.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-len-dec")),
+                    container(
+                        button(text("Len+").size(10))
+                            .padding([4, 7])
+                            .on_press(StudioOverlayMsg::RigResizeBone(1.5))
+                            .style(move |_, status| rg_leni.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-len-inc")),
+                    container(
+                        button(text("Paint Wt").size(10))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::RigPaintWeightCenter)
+                            .style(move |_, status| rg_pw.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-paint-weight")),
+                    container(
+                        button(text("Reset").size(10))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::RigResetPose)
+                            .style(move |_, status| rg_rst.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-reset-pose")),
+                ]
+                .spacing(4),
+                row![
+                    text("IK:").size(11).color(tokens.muted_foreground),
+                    solver_btn(RigIkSolver::TwoBone, "TwoBone", "rig-ik-twobone"),
+                    solver_btn(RigIkSolver::Fabrik, "FABRIK", "rig-ik-fabrik"),
+                    solver_btn(RigIkSolver::Ccd, "CCD", "rig-ik-ccd"),
+                    chain_btn("arm_r", "Arm R", "rig-chain-arm-r"),
+                    chain_btn("arm_l", "Arm L", "rig-chain-arm-l"),
+                    chain_btn("spine_arm", "Spine+Arm", "rig-chain-spine-arm"),
+                    chain_btn("leg_r", "Leg R", "rig-chain-leg-r"),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+                row![
+                    container(
+                        button(text("IK L").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::RigNudgeIk(-3.0, 0.0))
+                            .style(move |_, status| rg_ik_l.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-ik-left")),
+                    container(
+                        button(text("IK R").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::RigNudgeIk(3.0, 0.0))
+                            .style(move |_, status| rg_ik_r.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-ik-right")),
+                    container(
+                        button(text("IK Up").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::RigNudgeIk(0.0, 3.0))
+                            .style(move |_, status| rg_ik_u.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-ik-up")),
+                    container(
+                        button(text("IK Dn").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::RigNudgeIk(0.0, -3.0))
+                            .style(move |_, status| rg_ik_d.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-ik-down")),
+                    container(
+                        button(text("Solve IK").size(10))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::RigSolveIk)
+                            .style(move |_, status| rg_ik_s.button_primary_style(status)),
+                    )
+                    .id(Id::from("rig-solve-ik")),
+                    container(
+                        button(text("Record Key").size(10))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::RigRecordKeyframe)
+                            .style(move |_, status| rg_rk.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-record-key")),
+                    container(
+                        button(
+                            text(if self.rig_studio.playing_clip {
+                                "Pause"
+                            } else {
+                                "Play"
+                            })
+                            .size(10)
+                        )
+                        .padding([4, 8])
+                        .on_press(StudioOverlayMsg::RigTogglePlay)
+                        .style(move |_, status| {
+                            rg_pl.button_tab_style(self.rig_studio.playing_clip, status)
+                        }),
+                    )
+                    .id(Id::from("rig-play-toggle")),
+                    container(
+                        button(text("Step").size(10))
+                            .padding([4, 6])
+                            .on_press(StudioOverlayMsg::RigStepClip)
+                            .style(move |_, status| rg_st.button_secondary_style(status)),
+                    )
+                    .id(Id::from("rig-step-clip")),
+                    container(
+                        button(text("Bake Anim").size(10))
+                            .padding([4, 8])
+                            .on_press(StudioOverlayMsg::RigBakeToAnim)
+                            .style(move |_, status| rg_bk.button_primary_style(status)),
+                    )
+                    .id(Id::from("rig-bake-anim")),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(6)
+            .width(Length::Fill);
+
+            let modal_col = column![
+                row![
+                    text("Rig & Skinning Studio").size(15),
+                    container(text(header_info).size(11).color(tokens.muted_foreground))
+                        .padding([0, 8]),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Save & Apply").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::SaveRigStudio)
+                            .style(move |_, status| rg_sv.button_primary_style(status)),
+                    )
+                    .id(Id::from("rig-save")),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseRigStudio)
+                            .style(move |_, status| rg_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("close-rig-studio")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![bone_list, center_col].spacing(12),
+                text(&self.rig_studio.status)
+                    .size(11)
+                    .color(tokens.muted_foreground),
+            ]
+            .spacing(8);
+
+            container(
+                container(modal_col)
+                    .padding(16)
+                    .width(Length::Fixed(760.0))
+                    .style(move |_| rg_pop.surface_popover()),
+            )
+            .id(Id::from("rig-studio-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
         } else if self.studios_menu_open {
             let tm_ts = tokens.clone();
             let tm_pt = tokens.clone();
             let tm_an = tokens.clone();
             let tm_cf = tokens.clone();
             let tm_wd = tokens.clone();
+            let tm_rg = tokens.clone();
             let tm_cl = tokens.clone();
             let tm_pop = tokens.clone();
             let menu_col = column![
@@ -2387,6 +2699,13 @@ impl SurfaceUi for StudioOverlayUi {
                             .style(move |_, status| tm_wd.button_secondary_style(status)),
                     )
                     .id(Id::from("open-wardrobe-studio")),
+                    container(
+                        button(text("Rig & IK Studio").size(12))
+                            .padding([7, 12])
+                            .on_press(StudioOverlayMsg::OpenRigStudio)
+                            .style(move |_, status| tm_rg.button_secondary_style(status)),
+                    )
+                    .id(Id::from("open-rig-studio")),
                 ]
                 .spacing(8),
             ]
@@ -3305,6 +3624,7 @@ pub struct StudioRuntime {
     pub tilemap: TileMapEditorState,
     pub anim_studio: SpriteAnimStudioState,
     pub char_studio: CharacterStudioState,
+    pub rig_studio: RigStudioState,
     pub play_2d_world: Option<Play2dWorld>,
     pub play_anim_graph: Option<SpriteAnimGraph>,
     pub play_actor_frame: Option<ImageHandle>,
@@ -3378,6 +3698,7 @@ impl StudioRuntime {
         let anim_studio =
             SpriteAnimStudioState::load_for_project(project_root, &session.project.asset_files);
         let char_studio = CharacterStudioState::load_for_project(project_root);
+        let rig_studio = RigStudioState::load_for_project(project_root);
         let mut rt = Self {
             session,
             topdown,
@@ -3398,6 +3719,7 @@ impl StudioRuntime {
             tilemap,
             anim_studio,
             char_studio,
+            rig_studio,
             play_2d_world: None,
             play_anim_graph: None,
             play_actor_frame: None,
@@ -3574,6 +3896,7 @@ impl StudioRuntime {
         self.anim_studio.modal_open = false;
         self.char_studio.foundry_open = false;
         self.char_studio.wardrobe_open = false;
+        self.rig_studio.modal_open = false;
         self.workbench.rename_preview = None;
         self.sync_surfaces();
     }
@@ -3616,7 +3939,22 @@ impl StudioRuntime {
         }
         let moving = ix.abs() > 0.01 || iy.abs() > 0.01;
         let mut anim_tag = String::new();
-        if self.char_studio.has_persisted_character {
+        if self.rig_studio.has_persisted_rig {
+            if moving {
+                self.rig_studio.clip_time += dt;
+            } else {
+                self.rig_studio.clip_time = 0.0;
+            }
+            self.rig_studio.doc.apply_pose_at(self.rig_studio.clip_time);
+            let flip_x = ix < -0.05;
+            self.play_actor_frame = Some(self.rig_studio.composite_handle(flip_x));
+            anim_tag = format!(
+                " | Rig {} Keys:{} IK:{}",
+                self.rig_studio.doc.skeleton.id,
+                self.rig_studio.doc.keyframes.len(),
+                self.rig_studio.doc.ik_solver.label()
+            );
+        } else if self.char_studio.has_persisted_character {
             if let Some(dir) = FacingDir::from_delta(ix, -iy, false) {
                 self.char_studio.preview_facing = dir;
             }
@@ -3986,6 +4324,8 @@ impl StudioRuntime {
         self.product_ui.tilemap_paint_active = self.tilemap.active_paint;
         self.product_ui.actor_sprite_override = if self.play_actor_frame.is_some() {
             self.play_actor_frame.clone()
+        } else if self.rig_studio.has_persisted_rig {
+            Some(self.rig_studio.composite_handle(false))
         } else if self.char_studio.has_persisted_character {
             Some(self.char_studio.composite_handle(
                 self.char_studio.preview_frame,
@@ -4000,6 +4340,7 @@ impl StudioRuntime {
         self.overlay_ui.tilemap = self.tilemap.clone();
         self.overlay_ui.anim_studio = self.anim_studio.clone();
         self.overlay_ui.char_studio = self.char_studio.clone();
+        self.overlay_ui.rig_studio = self.rig_studio.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -4128,10 +4469,13 @@ impl StudioRuntime {
                     self.anim_studio.modal_open = false;
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
+                    self.rig_studio.modal_open = false;
                     if self.session.live.profile == ProjectProfileKind::Scene2D {
                         self.ensure_play_2d_world();
                         self.play_anim_graph = Some(self.anim_studio.doc.to_graph());
-                        if self.char_studio.has_persisted_character {
+                        if self.rig_studio.has_persisted_rig {
+                            self.play_actor_frame = Some(self.rig_studio.composite_handle(false));
+                        } else if self.char_studio.has_persisted_character {
                             self.play_actor_frame = Some(self.char_studio.composite_handle(
                                 self.char_studio.preview_frame,
                                 self.char_studio.preview_facing,
@@ -4176,6 +4520,7 @@ impl StudioRuntime {
                     self.anim_studio.modal_open = false;
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
+                    self.rig_studio.modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseSettingsModal => {
@@ -4196,6 +4541,7 @@ impl StudioRuntime {
                 self.anim_studio.modal_open = false;
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
                 self.overlay_ui.export_status = "Export AC ready via Studio".into();
             }
             StudioOverlayMsg::ExportA2r => {
@@ -4207,6 +4553,7 @@ impl StudioRuntime {
                 self.anim_studio.modal_open = false;
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
@@ -4425,6 +4772,7 @@ impl StudioRuntime {
                     self.anim_studio.modal_open = false;
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
+                    self.rig_studio.modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseExportModal => {
@@ -4468,6 +4816,7 @@ impl StudioRuntime {
                     self.anim_studio.modal_open = false;
                     self.char_studio.foundry_open = false;
                     self.char_studio.wardrobe_open = false;
+                    self.rig_studio.modal_open = false;
                 }
             }
             StudioOverlayMsg::CloseStudiosMenu => {
@@ -4480,6 +4829,7 @@ impl StudioRuntime {
                 self.anim_studio.modal_open = false;
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
                 self.tilemap.tileset_modal_open = true;
             }
             StudioOverlayMsg::CloseTileSetStudio => {
@@ -4560,6 +4910,7 @@ impl StudioRuntime {
                 self.tilemap.tileset_modal_open = false;
                 self.char_studio.foundry_open = false;
                 self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
                 self.anim_studio.modal_open = true;
                 let root = self.session.project.roots.root.clone();
                 self.anim_studio
@@ -4623,6 +4974,7 @@ impl StudioRuntime {
                 self.tilemap.tileset_modal_open = false;
                 self.anim_studio.modal_open = false;
                 self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
                 self.char_studio.foundry_open = true;
             }
             StudioOverlayMsg::CloseCharFoundry => {
@@ -4635,6 +4987,7 @@ impl StudioRuntime {
                 self.tilemap.tileset_modal_open = false;
                 self.anim_studio.modal_open = false;
                 self.char_studio.foundry_open = false;
+                self.rig_studio.modal_open = false;
                 self.char_studio.wardrobe_open = true;
             }
             StudioOverlayMsg::CloseWardrobeStudio => {
@@ -4722,6 +5075,94 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::GearCycleQuality => {
                 self.char_studio.cycle_equipped_quality();
+            }
+            StudioOverlayMsg::OpenRigStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = true;
+            }
+            StudioOverlayMsg::CloseRigStudio => {
+                self.rig_studio.modal_open = false;
+            }
+            StudioOverlayMsg::RigSelectBone(idx) => {
+                self.rig_studio.select_bone(idx);
+            }
+            StudioOverlayMsg::RigSetTool(tool) => {
+                self.rig_studio.tool = tool;
+                if tool == RigTool::WeightPaint {
+                    self.rig_studio.show_weights = true;
+                }
+            }
+            StudioOverlayMsg::RigToggleWeights => {
+                self.rig_studio.show_weights = !self.rig_studio.show_weights;
+            }
+            StudioOverlayMsg::RigRotateBone(delta) => {
+                self.rig_studio.rotate_selected(delta);
+            }
+            StudioOverlayMsg::RigResizeBone(delta) => {
+                self.rig_studio.resize_selected_length(delta);
+            }
+            StudioOverlayMsg::RigPaintWeightCenter => {
+                self.rig_studio.paint_selected_center();
+            }
+            StudioOverlayMsg::RigResetPose => {
+                self.rig_studio.reset_pose();
+            }
+            StudioOverlayMsg::RigSetSolver(solver) => {
+                self.rig_studio.set_solver(solver);
+            }
+            StudioOverlayMsg::RigSetChain(key) => match key {
+                "arm_r" => self.rig_studio.set_chain(vec![5, 6], [18.0, 10.0], "Arm R"),
+                "arm_l" => self
+                    .rig_studio
+                    .set_chain(vec![3, 4], [-18.0, 10.0], "Arm L"),
+                "spine_arm" => self
+                    .rig_studio
+                    .set_chain(vec![1, 5, 6], [16.0, 18.0], "Spine+Arm"),
+                _ => self
+                    .rig_studio
+                    .set_chain(vec![9, 10], [8.0, -22.0], "Leg R"),
+            },
+            StudioOverlayMsg::RigNudgeIk(dx, dy) => {
+                self.rig_studio.nudge_ik_target(dx, dy);
+            }
+            StudioOverlayMsg::RigSolveIk => {
+                self.rig_studio.solve_ik_now();
+            }
+            StudioOverlayMsg::RigRecordKeyframe => {
+                self.rig_studio.record_keyframe();
+            }
+            StudioOverlayMsg::RigTogglePlay => {
+                self.rig_studio.playing_clip = !self.rig_studio.playing_clip;
+            }
+            StudioOverlayMsg::RigStepClip => {
+                self.rig_studio.step_clip(0.18);
+            }
+            StudioOverlayMsg::RigBakeToAnim => {
+                let root = self.session.project.roots.root.clone();
+                if let Err(err) = self.rig_studio.bake_to_anim(&root) {
+                    self.rig_studio.status = format!("Bake failed: {err}");
+                } else {
+                    self.anim_studio = SpriteAnimStudioState::load_for_project(
+                        &root,
+                        &self.session.project.asset_files,
+                    );
+                    self.sync_anim_project_assets();
+                    self.sync_rig_project_assets();
+                }
+            }
+            StudioOverlayMsg::SaveRigStudio => {
+                let root = self.session.project.roots.root.clone();
+                if let Err(err) = self.rig_studio.save_all(&root) {
+                    self.rig_studio.status = format!("Rig save failed: {err}");
+                } else {
+                    self.sync_rig_project_assets();
+                }
             }
         }
         self.sync_surfaces();
@@ -5330,6 +5771,18 @@ impl StudioRuntime {
         }
     }
 
+    fn sync_rig_project_assets(&mut self) {
+        let root = self.session.project.roots.root.clone();
+        for rel in [DEFAULT_RIG_REL, DEFAULT_BAKED_RIG_SHEET_REL] {
+            if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                self.session
+                    .project
+                    .asset_files
+                    .insert(rel.to_string(), bytes);
+            }
+        }
+    }
+
     fn start_export_bundle_async(&mut self) {
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             let root = self.session.project.roots.root.clone();
@@ -5342,6 +5795,10 @@ impl StudioRuntime {
             if self.char_studio.has_persisted_character || root.join(DEFAULT_CHAR_REL).is_file() {
                 let _ = self.char_studio.save_all(&root);
                 self.sync_char_project_assets();
+            }
+            if self.rig_studio.has_persisted_rig || root.join(DEFAULT_RIG_REL).is_file() {
+                let _ = self.rig_studio.save_all(&root);
+                self.sync_rig_project_assets();
             }
         }
         self.export_modal.last_error = None;
@@ -6104,6 +6561,16 @@ impl StudioRuntime {
                 }
                 receiver = "anim_studio".to_string();
             }
+            StudioScriptAction::SetRigIkTarget { x, y } => {
+                kind_name = format!("set_rig_ik:{x:.1},{y:.1}");
+                self.rig_studio.set_ik_target(*x, *y);
+                receiver = "rig_studio".to_string();
+            }
+            StudioScriptAction::PaintRigWeight { x, y } => {
+                kind_name = format!("paint_rig_wt:{x:.1},{y:.1}");
+                self.rig_studio.paint_at_selected_bone([*x, *y]);
+                receiver = "rig_studio".to_string();
+            }
             StudioScriptAction::CapturePng { .. }
             | StudioScriptAction::OrbitCamera { .. }
             | StudioScriptAction::PanCamera { .. }
@@ -6430,6 +6897,40 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "gear-hp-dec" => Some(StudioOverlayMsg::GearAdjustStat("hp", -10)),
         "gear-hp-inc" => Some(StudioOverlayMsg::GearAdjustStat("hp", 10)),
         "gear-quality-next" => Some(StudioOverlayMsg::GearCycleQuality),
+        "open-rig-studio" => Some(StudioOverlayMsg::OpenRigStudio),
+        "close-rig-studio" => Some(StudioOverlayMsg::CloseRigStudio),
+        "rig-save" => Some(StudioOverlayMsg::SaveRigStudio),
+        "rig-tool-pose" => Some(StudioOverlayMsg::RigSetTool(RigTool::Pose)),
+        "rig-tool-weight" => Some(StudioOverlayMsg::RigSetTool(RigTool::WeightPaint)),
+        "rig-tool-ik" => Some(StudioOverlayMsg::RigSetTool(RigTool::IkTarget)),
+        "rig-toggle-weights" => Some(StudioOverlayMsg::RigToggleWeights),
+        "rig-rot-dec" => Some(StudioOverlayMsg::RigRotateBone(-0.22)),
+        "rig-rot-inc" => Some(StudioOverlayMsg::RigRotateBone(0.22)),
+        "rig-len-dec" => Some(StudioOverlayMsg::RigResizeBone(-1.5)),
+        "rig-len-inc" => Some(StudioOverlayMsg::RigResizeBone(1.5)),
+        "rig-paint-weight" => Some(StudioOverlayMsg::RigPaintWeightCenter),
+        "rig-reset-pose" => Some(StudioOverlayMsg::RigResetPose),
+        "rig-ik-twobone" => Some(StudioOverlayMsg::RigSetSolver(RigIkSolver::TwoBone)),
+        "rig-ik-fabrik" => Some(StudioOverlayMsg::RigSetSolver(RigIkSolver::Fabrik)),
+        "rig-ik-ccd" => Some(StudioOverlayMsg::RigSetSolver(RigIkSolver::Ccd)),
+        "rig-chain-arm-r" => Some(StudioOverlayMsg::RigSetChain("arm_r")),
+        "rig-chain-arm-l" => Some(StudioOverlayMsg::RigSetChain("arm_l")),
+        "rig-chain-spine-arm" => Some(StudioOverlayMsg::RigSetChain("spine_arm")),
+        "rig-chain-leg-r" => Some(StudioOverlayMsg::RigSetChain("leg_r")),
+        "rig-ik-left" => Some(StudioOverlayMsg::RigNudgeIk(-3.0, 0.0)),
+        "rig-ik-right" => Some(StudioOverlayMsg::RigNudgeIk(3.0, 0.0)),
+        "rig-ik-up" => Some(StudioOverlayMsg::RigNudgeIk(0.0, 3.0)),
+        "rig-ik-down" => Some(StudioOverlayMsg::RigNudgeIk(0.0, -3.0)),
+        "rig-solve-ik" => Some(StudioOverlayMsg::RigSolveIk),
+        "rig-record-key" => Some(StudioOverlayMsg::RigRecordKeyframe),
+        "rig-play-toggle" => Some(StudioOverlayMsg::RigTogglePlay),
+        "rig-step-clip" => Some(StudioOverlayMsg::RigStepClip),
+        "rig-bake-anim" => Some(StudioOverlayMsg::RigBakeToAnim),
+        other if other.starts_with("rig-bone-") => other
+            .trim_start_matches("rig-bone-")
+            .parse::<usize>()
+            .ok()
+            .map(StudioOverlayMsg::RigSelectBone),
         other if other.starts_with("char-skin-") => other
             .trim_start_matches("char-skin-")
             .parse::<u8>()

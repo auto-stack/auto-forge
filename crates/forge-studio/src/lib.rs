@@ -16,6 +16,7 @@ pub mod export_modal;
 pub mod file_dialog;
 pub mod jobs;
 pub mod launcher;
+pub mod rig_studio;
 pub mod script;
 pub mod settings;
 pub mod studio_app;

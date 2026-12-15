@@ -13,7 +13,7 @@ pub mod scene3d;
 pub use a2r::{build_a2r_output, A2rTopdownRunner, A2rWidgetRunner};
 pub use ac::{build_ac_output, AcTopdownRunner, AcWidgetRunner};
 pub use bundle::{
-    build_standalone_bundle, BundleCharacter2d, BundleSpriteAnim2d, BundleTileMap2d,
+    build_standalone_bundle, BundleCharacter2d, BundleRig2d, BundleSpriteAnim2d, BundleTileMap2d,
     BundleUiPresentation, StandaloneBundleManifest, StandaloneBundleRequest,
     STANDALONE_BUNDLE_FORMAT,
 };
