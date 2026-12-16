@@ -66,7 +66,7 @@ use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
 use iced_wgpu::core::widget::Id;
 use iced_wgpu::core::{mouse, Event, Point, SmolStr};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1122,6 +1122,7 @@ pub enum StudioOverlayMsg {
     ExportBackendSelected(OutputBackend),
     BuildExportBundle,
     CancelExport,
+    OpenExportDir,
     ToggleStudiosMenu,
     CloseStudiosMenu,
     OpenTileSetStudio,
@@ -1800,6 +1801,9 @@ impl SurfaceUi for StudioOverlayUi {
                 modal_col =
                     modal_col.push(text(format!("Error: {err}")).size(11).color(tokens.error));
             }
+            if let Some(verify_line) = &self.export_modal.last_verify_status {
+                modal_col = modal_col.push(text(verify_line).size(11).color(tokens.success));
+            }
             if let Some(exe) = &self.export_modal.last_built_exe {
                 modal_col = modal_col.push(
                     text(format!("Output Exe: {}", exe.display()))
@@ -1817,6 +1821,17 @@ impl SurfaceUi for StudioOverlayUi {
             )
             .id(Id::from("export-build-btn"))]
             .spacing(8);
+            if self.export_modal.last_built_exe.is_some() {
+                let te_open = tokens.clone();
+                modal_btns = modal_btns.push(
+                    container(
+                        button(text("Open Output Folder").size(12))
+                            .on_press(StudioOverlayMsg::OpenExportDir)
+                            .style(move |_, status| te_open.button_secondary_style(status)),
+                    )
+                    .id(Id::from("export-open-dir-btn")),
+                );
+            }
             if self.export_modal.in_flight {
                 let te_can = tokens.clone();
                 modal_btns = modal_btns.push(
@@ -1928,7 +1943,7 @@ impl SurfaceUi for StudioOverlayUi {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                text("Shortcuts: Ctrl+S Save Source · Ctrl+Z/Y Undo/Redo · Esc Close Popups")
+                text("Shortcuts: F5 Play/Stop · Ctrl+S Save · Ctrl+Z/Y Undo/Redo · F3 Debug · Esc Close")
                     .size(11)
                     .color(tokens.muted_foreground),
             ]
@@ -5926,6 +5941,30 @@ impl StudioRuntime {
             StudioOverlayMsg::CancelExport => {
                 self.cancel_export_bundle();
             }
+            StudioOverlayMsg::OpenExportDir => {
+                let target_dir = self
+                    .export_modal
+                    .last_bundle_dir
+                    .clone()
+                    .or_else(|| {
+                        self.export_modal
+                            .last_built_exe
+                            .as_ref()
+                            .and_then(|p| p.parent().map(PathBuf::from))
+                    })
+                    .or_else(|| {
+                        (!self.export_modal.output_dir.trim().is_empty())
+                            .then(|| PathBuf::from(self.export_modal.output_dir.trim()))
+                    });
+                if let Some(dir) = target_dir {
+                    self.export_modal.last_opened_dir = Some(dir.clone());
+                    if std::env::var("AUTOFORGE_NO_EXPLORER").ok().as_deref() != Some("1")
+                        && dir.exists()
+                    {
+                        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                    }
+                }
+            }
             StudioOverlayMsg::ToggleStudiosMenu => {
                 self.overlay_ui.studios_menu_open = !self.overlay_ui.studios_menu_open;
                 if self.overlay_ui.studios_menu_open {
@@ -7715,7 +7754,15 @@ impl StudioRuntime {
                 } else {
                     format!("send_key:{key}")
                 };
-                if self.session.dispatcher.mode == InteractionMode::Play {
+                if key.eq_ignore_ascii_case("F5") && !*ctrl {
+                    let next_mode = if self.session.dispatcher.mode == InteractionMode::Play {
+                        InteractionMode::Create
+                    } else {
+                        InteractionMode::Play
+                    };
+                    self.handle_overlay_msg(StudioOverlayMsg::SetMode(next_mode))?;
+                    receiver = "host_command".to_string();
+                } else if self.session.dispatcher.mode == InteractionMode::Play {
                     if key.eq_ignore_ascii_case("Escape") && !*ctrl {
                         self.session.set_mode(InteractionMode::Create);
                         receiver = "host_command".to_string();
@@ -8190,6 +8237,7 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "export-a2r" => Some(StudioOverlayMsg::ExportA2r),
         "export-bundle-toggle" => Some(StudioOverlayMsg::ToggleExportModal),
         "export-cancel-btn" => Some(StudioOverlayMsg::CancelExport),
+        "export-open-dir-btn" => Some(StudioOverlayMsg::OpenExportDir),
         "export-close-btn" => Some(StudioOverlayMsg::CloseExportModal),
         "export-backend-ac" => Some(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac)),
         "export-backend-a2r" => Some(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r)),

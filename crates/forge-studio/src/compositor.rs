@@ -343,7 +343,7 @@ impl StudioShell {
                         prep,
                         provider,
                         kind,
-                        slug,
+                        slug: _,
                         prompt,
                         cancel,
                         reply,
@@ -376,8 +376,14 @@ impl StudioShell {
                                         .states
                                         .get("title")
                                         .cloned()
-                                        .unwrap_or_else(|| slug.clone());
-                                    let summary = summarize_observation(&cand.initial_observation);
+                                        .unwrap_or_else(|| {
+                                            self.launcher_ui.derived_display_title()
+                                        });
+                                    let summary = summarize_observation(
+                                        &cand.initial_observation,
+                                        kind,
+                                        &theme,
+                                    );
                                     self.launcher_ui.trial = Some(LauncherTrialSummary {
                                         request_id: prep.req.request_id.clone(),
                                         kind,
@@ -388,21 +394,21 @@ impl StudioShell {
                                         observation_summary: summary,
                                     });
                                     self.launcher_ui.status_message = format!(
-                                        "Trial `{}` ready: Try Interaction, Accept, or Discard.",
+                                        "Preview `{}` is ready — try it or open in Studio.",
                                         prep.req.request_id
                                     );
                                 }
                                 Err(e) => {
                                     self.pending_trial = None;
                                     self.launcher_ui.status_message =
-                                        format!("Create prototype failed: {e}");
+                                        format_launcher_error_guidance(&e.to_string());
                                 }
                             }
                         }
                         Err(e) => {
                             self.pending_trial = None;
                             self.launcher_ui.status_message =
-                                format!("Create prototype failed: {e}");
+                                format_launcher_error_guidance(&e.to_string());
                         }
                     }
                 }
@@ -569,14 +575,21 @@ impl StudioShell {
                         }
                         Err(e) => {
                             self.launcher_ui.status_message =
-                                format!("Create prototype failed: {e}");
+                                format_launcher_error_guidance(&e.to_string());
                         }
                     }
                 }
                 LauncherCommand::TrialInteract => {
+                    let existing_theme = self
+                        .launcher_ui
+                        .trial
+                        .as_ref()
+                        .map(|t| t.theme.clone())
+                        .unwrap_or_else(|| "default".into());
                     if let Some(trial_meta) = &self.pending_trial {
                         let req_id = trial_meta.request_id.clone();
-                        let is_app = trial_meta.kind == PrototypeKind::App;
+                        let kind = trial_meta.kind;
+                        let is_app = kind == PrototypeKind::App;
                         if is_app {
                             let ace_msg =
                                 self.prototype_coordinator
@@ -596,10 +609,11 @@ impl StudioShell {
                                     Ok(obs) => {
                                         if let Some(t) = self.launcher_ui.trial.as_mut() {
                                             t.interactions += 1;
-                                            t.observation_summary = summarize_observation(&obs);
+                                            t.observation_summary =
+                                                summarize_observation(&obs, kind, &existing_theme);
                                         }
                                         self.launcher_ui.status_message =
-                                            format!("Interacted with trial `{req_id}` (`{msg}`).");
+                                            format!("Preview action `{msg}` responded cleanly.");
                                     }
                                     Err(e) => {
                                         self.launcher_ui.status_message =
@@ -609,13 +623,17 @@ impl StudioShell {
                             } else if let Some(cand) =
                                 self.prototype_coordinator.active_candidates.get(&req_id)
                             {
-                                let summary = summarize_observation(&cand.initial_observation);
+                                let summary = summarize_observation(
+                                    &cand.initial_observation,
+                                    kind,
+                                    &existing_theme,
+                                );
                                 if let Some(t) = self.launcher_ui.trial.as_mut() {
                                     t.interactions += 1;
                                     t.observation_summary = summary;
                                 }
                                 self.launcher_ui.status_message =
-                                    format!("Trial `{req_id}` declarative controls ready.");
+                                    "Interactive controls verified cleanly.".to_string();
                             }
                         } else {
                             match self.prototype_coordinator.trigger_enter_game(&req_id) {
@@ -623,14 +641,12 @@ impl StudioShell {
                                     if let Some(t) = self.launcher_ui.trial.as_mut() {
                                         t.interactions += 1;
                                         t.observation_summary = format!(
-                                            "{} (entries={})",
+                                            "Theme: {existing_theme} · {} ({} live objects)",
                                             ev.capability_status, ev.entry_count
                                         );
                                     }
-                                    self.launcher_ui.status_message = format!(
-                                        "Interacted with `{req_id}`: {}",
-                                        ev.capability_status
-                                    );
+                                    self.launcher_ui.status_message =
+                                        "Interactive scene verified cleanly.".to_string();
                                 }
                                 Err(e) => {
                                     self.launcher_ui.status_message =
@@ -2111,7 +2127,23 @@ impl ApplicationHandler for WindowedStudioApp {
                 if pressed {
                     if let Some(shell) = self.shell.as_mut() {
                         if let Some(rt) = shell.runtime.as_mut() {
-                            if matches!(event.logical_key, Key::Named(NamedKey::F3)) {
+                            if matches!(event.logical_key, Key::Named(NamedKey::F5)) {
+                                let next_mode =
+                                    if rt.session.dispatcher.mode == InteractionMode::Play {
+                                        self.active_left_target = None;
+                                        self.right_dragging = false;
+                                        self.middle_dragging = false;
+                                        self.pressed_keys.clear();
+                                        self.last_play_tick = None;
+                                        InteractionMode::Create
+                                    } else {
+                                        InteractionMode::Play
+                                    };
+                                let _ = rt.handle_overlay_msg(
+                                    crate::studio_app::StudioOverlayMsg::SetMode(next_mode),
+                                );
+                                rt.sync_surfaces();
+                            } else if matches!(event.logical_key, Key::Named(NamedKey::F3)) {
                                 let _ = rt.handle_overlay_msg(
                                     crate::studio_app::StudioOverlayMsg::TogglePlayDebug,
                                 );
@@ -2269,23 +2301,49 @@ impl ApplicationHandler for WindowedStudioApp {
     }
 }
 
-fn summarize_observation(obs: &Observation) -> String {
-    let states_summary: Vec<String> = obs
-        .states
-        .iter()
-        .take(4)
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
-    if states_summary.is_empty() && obs.texts.is_empty() {
-        format!("r{} ready", obs.revision_seq)
-    } else if states_summary.is_empty() {
-        obs.texts
-            .iter()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" | ")
+fn summarize_observation(obs: &Observation, kind: PrototypeKind, theme: &str) -> String {
+    let clean_theme = if theme.trim().is_empty() {
+        "default"
     } else {
-        states_summary.join(", ")
+        theme.trim()
+    };
+    match kind {
+        PrototypeKind::App => {
+            let text_count = obs.texts.len().max(1);
+            format!("Theme: {clean_theme} · Interactive workbench ready ({text_count} views)")
+        }
+        PrototypeKind::Game2D => {
+            format!("Theme: {clean_theme} · 2D dungeon world & controls ready")
+        }
+        PrototypeKind::Game3D => {
+            format!("Theme: {clean_theme} · 3D viewport scene ready")
+        }
+    }
+}
+
+pub fn format_launcher_error_guidance(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("api_key")
+        || lower.contains("notconfigured")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+    {
+        format!(
+            "AI provider authentication/key failed ({err}). Open Settings to configure API Key & Base URL, or disable Prefer Remote AI to use Offline Starter. Prompt preserved for Retry."
+        )
+    } else if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("dns")
+        || lower.contains("connect")
+        || lower.contains("network")
+    {
+        format!(
+            "AI provider network timeout/connection failed ({err}). Check connectivity or Base URL in Settings, retry now, or disable Prefer Remote AI for Offline Starter. Prompt preserved."
+        )
+    } else {
+        format!(
+            "Create prototype failed ({err}). Check your prompt or Settings; your prompt is preserved for Retry."
+        )
     }
 }

@@ -686,14 +686,14 @@ impl SurfaceUi for LauncherSurfaceUi {
                 let trial_card = container(
                     column![
                         text(format!(
-                            "Preview Ready: {} [{}]",
+                            "Preview Ready: {} · {}",
                             trial.title,
                             trial.kind.as_str()
                         ))
                         .size(14),
                         text(format!(
-                            "Interactions ({}): {}",
-                            trial.interactions, trial.observation_summary
+                            "{} · Tried: {}",
+                            trial.observation_summary, trial.interactions
                         ))
                         .size(12)
                         .color(tokens.muted_foreground),
@@ -749,12 +749,53 @@ impl SurfaceUi for LauncherSurfaceUi {
             }
 
             if !self.status_message.is_empty() {
-                let is_err = self.status_message.to_ascii_lowercase().contains("failed");
-                hero = hero.push(text(&self.status_message).size(12).color(if is_err {
-                    tokens.error
+                let lower = self.status_message.to_ascii_lowercase();
+                let is_err = lower.contains("failed")
+                    || lower.contains("error")
+                    || lower.contains("authentication")
+                    || lower.contains("timeout");
+                if is_err && self.trial.is_none() {
+                    let t_err_card = tokens.clone();
+                    let t_retry = tokens.clone();
+                    let t_set = tokens.clone();
+                    let err_card =
+                        container(
+                            column![
+                                text(&self.status_message).size(12).color(tokens.error),
+                                row![
+                                    container(
+                                        button(text("Retry").size(12))
+                                            .padding([5, 12])
+                                            .on_press(LauncherMsg::CreatePrototype)
+                                            .style(move |_, status| t_retry
+                                                .button_primary_style(status)),
+                                    )
+                                    .id(Id::from("launcher-error-retry")),
+                                    container(
+                                        button(text("Open Settings").size(12))
+                                            .padding([5, 12])
+                                            .on_press(LauncherMsg::ToggleSettings)
+                                            .style(move |_, status| t_set
+                                                .button_secondary_style(status)),
+                                    )
+                                    .id(Id::from("launcher-error-settings")),
+                                ]
+                                .spacing(8),
+                            ]
+                            .spacing(8),
+                        )
+                        .id(Id::from("launcher-error-guidance"))
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(move |_| t_err_card.surface_muted_banner(t_err_card.error));
+                    hero = hero.push(err_card);
                 } else {
-                    tokens.muted_foreground
-                }));
+                    hero = hero.push(text(&self.status_message).size(12).color(if is_err {
+                        tokens.error
+                    } else {
+                        tokens.muted_foreground
+                    }));
+                }
             }
 
             container(hero)

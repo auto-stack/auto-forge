@@ -59,6 +59,8 @@ pub struct ExportModalState {
     pub last_error: Option<String>,
     pub last_built_exe: Option<PathBuf>,
     pub last_bundle_dir: Option<PathBuf>,
+    pub last_verify_status: Option<String>,
+    pub last_opened_dir: Option<PathBuf>,
     pub status: String,
     pub in_flight: bool,
     pub job_stage: String,
@@ -77,6 +79,8 @@ impl Default for ExportModalState {
             last_error: None,
             last_built_exe: None,
             last_bundle_dir: None,
+            last_verify_status: None,
+            last_opened_dir: None,
             status: String::new(),
             in_flight: false,
             job_stage: String::new(),
@@ -265,6 +269,14 @@ impl ExportModalState {
                 self.last_error = None;
                 self.last_bundle_dir = Some(bundle_root);
                 self.last_built_exe = Some(exe_path.clone());
+                self.last_verify_status = Some(format!(
+                    "Self-check PASS: clean {} standalone bundle (0 leakage)",
+                    match bundle_manifest.backend {
+                        OutputBackend::Ac => "AC",
+                        OutputBackend::A2r => "A2R",
+                        OutputBackend::Av => "AV",
+                    }
+                ));
                 self.status = format!("Built executable: {}", exe_path.display());
                 Ok(exe_path)
             }

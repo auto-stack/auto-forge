@@ -491,6 +491,30 @@ fn assert_clean_bundle_tree(bundle_dir: &Path, shape: ProductShape) -> Result<()
     walk_bundle(bundle_dir, shape == ProductShape::WidgetApp)
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), OutputError> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else {
+            fs::copy(entry.path(), &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_dir_replacing(src: &Path, dst: &Path) -> Result<(), OutputError> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_dir_recursive(src, dst)?;
+    let _ = fs::remove_dir_all(src);
+    Ok(())
+}
+
 /// Package an AC or A2R output directory together with `forge-player.exe` renamed to
 /// `<product_name>.exe` and a signed `bundle-manifest.json`. Fails closed and preserves
 /// any prior valid `bundle_root` on gate or build error.
@@ -513,7 +537,13 @@ pub fn build_standalone_bundle(
     fs::create_dir_all(parent)?;
 
     let seq = NEXT_BUNDLE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let stage_dir = parent.join(format!(".forge-bundle-stage-{seq}"));
+    let root_str = req.bundle_root.to_string_lossy();
+    let needs_ascii_stage = !root_str.is_ascii() || root_str.contains(' ');
+    let stage_dir = if needs_ascii_stage {
+        std::env::temp_dir().join(format!("autoforge_bundle_stage_{seq}"))
+    } else {
+        parent.join(format!(".forge-bundle-stage-{seq}"))
+    };
     if stage_dir.exists() {
         let _ = fs::remove_dir_all(&stage_dir);
     }
@@ -600,13 +630,13 @@ pub fn build_standalone_bundle(
         }
         let had_previous = req.bundle_root.exists();
         if had_previous {
-            fs::rename(&req.bundle_root, &backup_dir)?;
+            move_dir_replacing(&req.bundle_root, &backup_dir)?;
         }
-        if let Err(err) = fs::rename(&stage_dir, &req.bundle_root) {
+        if let Err(err) = move_dir_replacing(&stage_dir, &req.bundle_root) {
             if had_previous {
-                let _ = fs::rename(&backup_dir, &req.bundle_root);
+                let _ = move_dir_replacing(&backup_dir, &req.bundle_root);
             }
-            return Err(OutputError::Io(err));
+            return Err(err);
         }
         if had_previous {
             let _ = fs::remove_dir_all(&backup_dir);
