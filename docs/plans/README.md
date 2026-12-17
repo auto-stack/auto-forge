@@ -44,7 +44,7 @@
 | [038](archive/038-windows-ux-polish-cjk-hardening-and-real-acceptance.md) | AutoForge Windows UX & Real Acceptance · Windows 边界体验收官、中文加固与综合验收 | r1 | completed 7/7 (archived) |
 | [039](archive/039-3d-character-controller-aabb-physics-and-follow-camera.md) | AutoForge 3D Physics & Follow Camera · 3D 角色控制器、AABB 物理碰撞与跟随相机 | r1 | completed 7/7 (archived) |
 | [040](archive/040-3d-gameplay-loop-vfx-and-level-studio.md) | AutoForge 3D Gameplay & Level Studio · 3D 完整玩法循环、动态 VFX 与 3D 关卡工坊 | r1 | completed 7/7 (archived) |
-| [041](041-production-3d-starter-and-one-sentence-3d-ai-pipeline.md) | AutoForge 3D Starter & AI Pipeline · 生产级 3D 起始模板与一句话 AI 3D 流水线 | r1 | planned (0/7) |
+| [041](archive/041-production-3d-starter-and-one-sentence-3d-ai-pipeline.md) | AutoForge 3D Starter & AI Pipeline · 生产级 3D 起始模板与一句话 AI 3D 流水线 | r1 | completed 7/7 (archived) |
 | [042](042-cold-3d-player-export-and-skybeacon-showcase.md) | AutoForge Cold 3D Player & SkyBeacon · 独立 3D `.exe` 冷运行器与「SkyBeacon」实战验收 | r1 | planned (0/7) |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。

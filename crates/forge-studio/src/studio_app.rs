@@ -7905,6 +7905,15 @@ impl StudioRuntime {
                 if prop.affected_files.iter().any(|p| p.contains("gameplay2d")) {
                     self.gameplay_doc = load_gameplay2d_doc(&root);
                 }
+                if prop.affected_files.iter().any(|p| p.contains("gameplay3d")) {
+                    self.gameplay3d_studio = Gameplay3dStudioState::load_for_project(&root);
+                    self.play_3d_atmosphere = Some(self.gameplay3d_studio.doc.atmosphere);
+                    if self.session.dispatcher.mode == InteractionMode::Play {
+                        self.play_gameplay_3d = Some(Gameplay3dRuntime::from_doc(
+                            self.gameplay3d_studio.doc.clone(),
+                        ));
+                    }
+                }
                 self.restore_selection_after_edit();
                 self.authoring.ai_status = format!("Accepted proposal `{}` cleanly.", prop.job_id);
             }

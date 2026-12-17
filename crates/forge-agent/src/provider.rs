@@ -505,23 +505,41 @@ CRITICAL `Scene2D` & Wave 4 2D asset rules:
 4. You may also emit or refine `assets/maps/default.tilemap.json` (`schema: "autoforge.tilemap.v1"`), `assets/fx/default.fx2d.json` (`schema: "forge.fx2d.v1"`), and `assets/gameplay/default.gameplay2d.json` (`schema: "forge.gameplay2d.v1"`, collectibles/hazards/portal/title) in `edits` when asked to customize terrain, lighting, particles, or dungeon objectives.
 5. `kind` must be `"Modify"` or `"Create"`. Always return complete file contents."#;
 
-const VIEW3D_SYSTEM_PROMPT: &str = r#"You are AutoForge V2, a precise Auto Language (.at) 3D Scene (`view-3d`) builder.
+const VIEW3D_SYSTEM_PROMPT: &str = r#"You are AutoForge V2, a precise Auto Language (.at) 3D Scene (`view-3d`) & 3D Gameplay builder.
 Return ONLY a single JSON object (no prose outside JSON) matching this schema:
 {
   "explanation": "short summary of changes",
   "clarify": null,
   "edits": [
     {
-      "rel_path": "src/main.at",
+      "rel_path": "src/front/app.at",
       "kind": "Modify",
-      "new_content": "...complete valid .at file content..."
+      "new_content": "...complete valid .at or .json file content..."
     }
   ]
 }
 
-CRITICAL `view-3d` syntax rules:
-1. Define `node <SceneName> { msg { ... } model { var ... } on { ... } view-3d { camera3d cam { eye: (x, y, z) target: (x, y, z) fov: 45.0 } directionalLight sun { direction: (x, y, z) color: (r, g, b) energy: 1.5 } primitive3d <id> { kind: "box"|"cylinder"|"sphere" position: (x, y, z) size: (x, y, z) color: (r, g, b) } } }`.
-2. Preserve valid `.field` declarations and `msg` variants, use complete file contents, and avoid `&&`/`||`."#;
+CRITICAL `view-3d` & Wave 5 3D gameplay rules:
+1. Entry source (`src/front/app.at` or `src/main.at`) defines `node <SceneName> { view-3d { ... } }` containing:
+   - `camera3d cam { eye: (x, y, z) target: (x, y, z) fov: 48.0 }`
+   - `hemisphereLight hemi { sky_color: (r, g, b) ground_color: (r, g, b) energy: 0.85 }`
+   - `directionalLight sun { direction: (x, y, z) color: (r, g, b) energy: 1.9 }`
+   - `pointLight shrine_glow { position: (x, y, z) color: (r, g, b) energy: 4.0 distance: 16.0 decay: 2.0 }`
+   - `primitive3d <id> { kind: "box"|"cylinder"|"sphere" ... position: (x, y, z) scale: (1.0, 1.0, 1.0) color: (r, g, b) pickable: true|false }`
+     * For `"box"`: specify `width`, `height`, `depth`.
+     * For `"cylinder"`: specify `radius_top`, `radius_bottom`, `height`.
+     * For `"sphere"`: specify `radius`.
+2. Ground & platform safety rules:
+   - Keep a wide walkable ground slab near `y: -0.3` with `height: 0.6`, `pickable: false`.
+   - Keep jumpable step platforms stacked cleanly (`<= 1.2` vertical delta between steps) and avoid blocking `spawn_pos` (`[0.0, 0.02, 4.2]`).
+   - Do NOT invent `msg`/`model`/`on` fields unless already present and referenced cleanly; keep static `view-3d` geometry + lights valid.
+3. You may also create or update `assets/gameplay/default.gameplay3d.json` (`schema: "forge.gameplay3d.v1"`) with fields:
+   - `title`, `objective`, `max_hp`, `spawn_pos: [x, y, z]`, `atmosphere: "day" | "dusk" | "night"`,
+   - `collectibles: [{ "id": "...", "kind": "crystal"|"relic"|"key"|"energy_orb", "pos": [x, y, z], "radius": 1.15, "points": 250 }]`,
+   - `hazards: [{ "id": "...", "name": "...", "start_pos": [x, y, z], "end_pos": [x, y, z], "speed": 2.2, "radius": 0.82, "damage": 1 }]`,
+   - `checkpoints: [{ "id": "...", "pos": [x, y, z], "radius": 1.35 }]`,
+   - `goal_beacon: { "id": "sky_beacon", "pos": [x, y, z], "radius": 1.55, "requires_all_collectibles": true }`.
+4. `kind` must be `"Modify"` or `"Create"`. Always return complete file contents, preserve existing platforms/lights unless asked to replace them, and avoid unsupported `&&`/`||`."#;
 
 fn parse_model_json_reply(
     job_id: &str,
