@@ -15,6 +15,7 @@ pub mod editor_highlight;
 pub mod export_modal;
 pub mod file_dialog;
 pub mod fx_debug_studio;
+pub mod gameplay3d_studio;
 pub mod jobs;
 pub mod launcher;
 pub mod rig_studio;

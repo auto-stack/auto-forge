@@ -823,11 +823,22 @@ impl StudioCompositor {
                     self.pre_play_3d_camera = Some(v3d.camera_eye_target());
                 }
                 v3d.set_dynamic_visuals(runtime.play_3d_dynamic_visuals.clone())?;
+                v3d.set_atmosphere_override(runtime.play_3d_atmosphere)?;
+                v3d.set_dynamic_point_light(runtime.play_3d_beacon_light)?;
                 if let Some((eye, target)) = runtime.play_3d_camera_override {
                     v3d.set_camera(eye, target)?;
                 }
             } else {
                 v3d.clear_dynamic_visuals()?;
+                let edit_atmo = if runtime.gameplay3d_studio.modal_open
+                    || runtime.gameplay3d_studio.has_persisted_doc
+                {
+                    Some(runtime.gameplay3d_studio.doc.atmosphere)
+                } else {
+                    runtime.play_3d_atmosphere
+                };
+                v3d.set_atmosphere_override(edit_atmo)?;
+                v3d.set_dynamic_point_light(None)?;
                 if let Some((eye, target)) = self.pre_play_3d_camera.take() {
                     v3d.set_camera(eye, target)?;
                 }
@@ -851,6 +862,7 @@ impl StudioCompositor {
             "studio-studios-menu",
             "tileset-studio-modal",
             "anim-studio-modal",
+            "gameplay3d-studio-modal",
             "tilemap-brush-bar",
         ];
         ids.iter()
@@ -1213,7 +1225,9 @@ impl StudioCompositor {
         };
         let draw_3d_play_hud = has_view3d
             && runtime.session.dispatcher.mode == InteractionMode::Play
-            && (runtime.play_hud_summary.is_some() || runtime.play_debug.enabled);
+            && (runtime.play_hud_summary.is_some()
+                || runtime.product_ui.play_3d_banner.is_some()
+                || runtime.play_debug.enabled);
         if !has_view3d || draw_3d_play_hud {
             let _ = self
                 .product_surface

@@ -6,6 +6,7 @@ pub mod app_data;
 pub mod character_gear;
 pub mod fx_input_audio;
 pub mod gameplay2d;
+pub mod gameplay3d;
 pub mod gltf_asset;
 pub mod language;
 pub mod live;
@@ -44,6 +45,12 @@ pub use gameplay2d::{
     CollectibleKind, ForgeGameplay2dDoc, Gameplay2dDrawState, Gameplay2dOutcome, Gameplay2dRuntime,
     Gameplay2dStepEvents, GameplayBurstDot, GoalPortalDef, HazardPatrolDef, DEFAULT_GAMEPLAY2D_REL,
     GAMEPLAY2D_SCHEMA,
+};
+pub use gameplay3d::{
+    load_gameplay3d_doc, project_has_gameplay3d_doc, save_gameplay3d_doc, Atmosphere3dPreset,
+    Checkpoint3dDef, Collectible3dDef, Collectible3dKind, ForgeGameplay3dDoc, Gameplay3dBurstDot,
+    Gameplay3dOutcome, Gameplay3dRuntime, Gameplay3dStepEvents, GoalBeacon3dDef, HazardPatrol3dDef,
+    DEFAULT_GAMEPLAY3D_REL, GAMEPLAY3D_SCHEMA,
 };
 pub use language::{
     extract_project_theme_directive, LanguagePort, ProjectProfileKind, SourceDiagnostic,
