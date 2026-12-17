@@ -51,9 +51,10 @@ use forge_runtime::sprite_anim2d::{
 };
 use forge_runtime::{
     extract_project_theme_directive, load_gameplay2d_doc, AppDataStore, ComponentFieldValue,
-    ForgeGameplay2dDoc, ForgeTileMapDoc, Gameplay2dDrawState, Gameplay2dOutcome, Gameplay2dRuntime,
-    MotionMode2d, Play2dWorld, ProjectProfileKind, TopdownAvSession, VerifiedSceneShape,
-    VerifiedWidgetElement, ViewportTransform, DEFAULT_APP_DATA_REL, DEFAULT_GAMEPLAY2D_REL,
+    DynamicVisual3d, ForgeGameplay2dDoc, ForgeTileMapDoc, Gameplay2dDrawState, Gameplay2dOutcome,
+    Gameplay2dRuntime, LanguagePort, MotionMode2d, Play2dWorld, Play3dWorld, ProjectProfileKind,
+    TopdownAvSession, VerifiedKind, VerifiedSceneShape, VerifiedWidgetElement, ViewportTransform,
+    DEFAULT_APP_DATA_REL, DEFAULT_GAMEPLAY2D_REL,
 };
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
@@ -809,6 +810,98 @@ impl SurfaceUi for ProductSurfaceUi {
     type Message = ProductMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        if self.profile == ProjectProfileKind::View3d {
+            if self.hud_visible {
+                return container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+            }
+            let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
+            let mut top_row = row![].spacing(10).align_y(Alignment::Start);
+            if let Some(hud) = &self.play_hud_line {
+                let t_hud = tokens.clone();
+                top_row = top_row.push(
+                    container(
+                        container(text(hud).size(12).color(Color::from_rgb(0.95, 0.97, 1.0)))
+                            .padding([6, 12])
+                            .style(move |_| iced::widget::container::Style {
+                                background: Some(Background::Color(Color::from_rgba(
+                                    0.06, 0.08, 0.12, 0.88,
+                                ))),
+                                border: Border {
+                                    color: t_hud.primary,
+                                    width: 1.5,
+                                    radius: 6.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                    )
+                    .id(Id::from("play-3d-hud")),
+                );
+            }
+            top_row = top_row.push(Space::new().width(Length::Fill));
+            if let Some(dbg) = self.play_debug.as_ref().filter(|d| d.enabled) {
+                let mut dbg_col = column![
+                    text(format!(
+                        "DEBUG 3D · {:.0} FPS ({:.1} ms)",
+                        dbg.fps, dbg.frame_ms
+                    ))
+                    .size(11)
+                    .color(Color::from_rgb(0.55, 0.95, 0.72)),
+                    text(format!(
+                        "Pos XZ: ({:.1}, {:.1}) · Ground: {} · Steps: {}",
+                        dbg.world_pos[0], dbg.world_pos[1], dbg.grounded, dbg.step_count
+                    ))
+                    .size(10)
+                    .color(Color::from_rgb(0.88, 0.92, 0.98)),
+                    text(format!(
+                        "Vel XZ: ({:.1}, {:.1}) · Colliders: {}",
+                        dbg.velocity[0],
+                        dbg.velocity[1],
+                        dbg.collider_boxes.len()
+                    ))
+                    .size(10)
+                    .color(Color::from_rgb(0.76, 0.84, 0.96)),
+                ]
+                .spacing(3);
+                if !dbg.recent_events.is_empty() {
+                    dbg_col = dbg_col.push(
+                        text(format!("Events: {}", dbg.recent_events.join(" | ")))
+                            .size(10)
+                            .color(Color::from_rgb(0.98, 0.82, 0.45)),
+                    );
+                }
+                top_row = top_row.push(
+                    container(container(dbg_col).padding([8, 12]).style(move |_| {
+                        iced::widget::container::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                0.06, 0.08, 0.12, 0.90,
+                            ))),
+                            border: Border {
+                                color: Color::from_rgb(0.32, 0.82, 0.56),
+                                width: 1.5,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    }))
+                    .id(Id::from("play-3d-debug")),
+                );
+            }
+            return container(
+                column![
+                    top_row,
+                    Space::new().width(Length::Fill).height(Length::Fill)
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
         if self.profile == ProjectProfileKind::Scene2D {
             return container(
                 canvas::Canvas::new(Canvas2dProgram {
@@ -1019,6 +1112,8 @@ impl SurfaceUi for ProductSurfaceUi {
     fn background(&self) -> Color {
         if self.profile == ProjectProfileKind::Scene2D {
             Color::from_rgb(0.11, 0.13, 0.17)
+        } else if self.profile == ProjectProfileKind::View3d {
+            Color::TRANSPARENT
         } else {
             ResolvedThemeTokens::product_default(Some(&self.theme_family), Some(&self.theme_mode))
                 .background
@@ -4454,6 +4549,9 @@ pub struct StudioRuntime {
     pub input_held_codes: BTreeSet<String>,
     pub play_debug: PlayDebugSnapshot,
     pub play_2d_world: Option<Play2dWorld>,
+    pub play_3d_world: Option<Play3dWorld>,
+    pub play_3d_dynamic_visuals: Vec<DynamicVisual3d>,
+    pub play_3d_camera_override: Option<([f32; 3], [f32; 3])>,
     pub play_anim_graph: Option<SpriteAnimGraph>,
     pub play_actor_frame: Option<ImageHandle>,
     pub play_hud_summary: Option<String>,
@@ -4563,6 +4661,9 @@ impl StudioRuntime {
             input_held_codes: BTreeSet::new(),
             play_debug: PlayDebugSnapshot::default(),
             play_2d_world: None,
+            play_3d_world: None,
+            play_3d_dynamic_visuals: Vec::new(),
+            play_3d_camera_override: None,
             play_anim_graph: None,
             play_actor_frame: None,
             play_hud_summary: None,
@@ -4590,6 +4691,20 @@ impl StudioRuntime {
             self.product_events_dispatched += 1;
             self.sync_surfaces();
             return;
+        }
+        if key.eq_ignore_ascii_case("r") {
+            if let Some(w) = self.play_3d_world.as_mut() {
+                w.reset();
+                self.play_3d_dynamic_visuals = w.hero_visuals();
+                self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
+                self.play_hud_summary = Some(format!(
+                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
+                    w.pos[0], w.pos[1], w.pos[2]
+                ));
+                self.product_events_dispatched += 1;
+                self.sync_surfaces();
+                return;
+            }
         }
         if let Some(td) = self.topdown.as_mut() {
             let (ix, iy) = match key.to_ascii_lowercase().as_str() {
@@ -4783,9 +4898,14 @@ impl StudioRuntime {
     }
 
     pub fn step_play_frame(&mut self, dt: f32, pressed_keys: &BTreeSet<String>) {
-        if self.session.dispatcher.mode != InteractionMode::Play
-            || self.session.live.profile != ProjectProfileKind::Scene2D
-        {
+        if self.session.dispatcher.mode != InteractionMode::Play {
+            return;
+        }
+        if self.session.live.profile == ProjectProfileKind::View3d {
+            self.step_play_3d_frame(dt, pressed_keys);
+            return;
+        }
+        if self.session.live.profile != ProjectProfileKind::Scene2D {
             return;
         }
         if self.play_2d_world.is_none() {
@@ -5041,6 +5161,128 @@ impl StudioRuntime {
                 .audio
                 .play_sfx(&binding.asset_rel, binding.volume, binding.pitch);
         }
+    }
+
+    pub fn ensure_play_3d_world(&mut self) {
+        if self.session.live.profile != ProjectProfileKind::View3d {
+            return;
+        }
+        if let Ok(verified) = LanguagePort::verify_project(&self.session.project.source_files) {
+            if let VerifiedKind::View3d { observed, .. } = verified.kind {
+                let world = Play3dWorld::from_observed_scene(&observed);
+                self.play_3d_dynamic_visuals = world.hero_visuals();
+                self.play_3d_camera_override = Some((world.camera_eye, world.camera_target));
+                self.play_hud_summary = Some(format!(
+                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | {} | WASD Move · Space Jump · RMB Orbit · Esc Exit",
+                    world.pos[0],
+                    world.pos[1],
+                    world.pos[2],
+                    if world.grounded { "GROUND" } else { "AIR" }
+                ));
+                self.play_3d_world = Some(world);
+            }
+        }
+    }
+
+    fn step_play_3d_frame(&mut self, dt: f32, pressed_keys: &BTreeSet<String>) {
+        if self.play_3d_world.is_none() {
+            self.ensure_play_3d_world();
+        }
+        let r_code = normalize_key_to_input_code("r");
+        let r_now = pressed_keys
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("r") || k.eq_ignore_ascii_case("keyr"));
+        let r_just_pressed = r_now && !self.input_held_codes.contains(&r_code);
+
+        let mut new_codes = BTreeSet::new();
+        for raw in pressed_keys {
+            let code = normalize_key_to_input_code(raw);
+            if !code.is_empty() {
+                new_codes.insert(code);
+            }
+        }
+        for old in self.input_held_codes.difference(&new_codes) {
+            self.input_state.set_key(old, false);
+        }
+        for cur in &new_codes {
+            self.input_state.set_key(cur, true);
+        }
+        self.input_held_codes = new_codes;
+        self.input_state.step(dt);
+
+        if r_just_pressed {
+            if let Some(w) = self.play_3d_world.as_mut() {
+                w.reset();
+                self.play_3d_dynamic_visuals = w.hero_visuals();
+                self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
+                self.play_hud_summary = Some(format!(
+                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
+                    w.pos[0], w.pos[1], w.pos[2]
+                ));
+            }
+            self.sync_surfaces();
+            return;
+        }
+
+        let mv = self
+            .input_state
+            .get_vector("move_left", "move_right", "move_up", "move_down");
+        let jump =
+            self.input_state.is_action_pressed("jump") || self.input_state.is_buffered("jump");
+        if self.input_state.is_action_just_pressed("jump") {
+            let _ = self.input_state.consume_buffered("jump");
+        }
+
+        let mut jumped = false;
+        let mut hit_cue = false;
+        if let Some(w) = self.play_3d_world.as_mut() {
+            let res = w.step_fixed(dt, [mv[0], -mv[1]], jump);
+            jumped = res.jumped_just_now;
+            hit_cue = res.hit_wall_just_now || res.respawned_just_now;
+            self.play_3d_dynamic_visuals = w.hero_visuals();
+            self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
+            self.play_hud_summary = Some(format!(
+                "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | {} | Steps {} | WASD Move · Space Jump · Esc Exit",
+                res.pos[0],
+                res.pos[1],
+                res.pos[2],
+                if res.grounded { "GROUND" } else { "AIR" },
+                w.steps_total
+            ));
+            self.play_debug.fps = (1.0 / dt.max(0.001)).clamp(1.0, 240.0);
+            self.play_debug.frame_ms = dt * 1000.0;
+            self.play_debug.step_count = w.steps_total;
+            self.play_debug.world_pos = [res.pos[0], res.pos[2]];
+            self.play_debug.velocity = [res.velocity[0], res.velocity[2]];
+            self.play_debug.move_vec = [mv[0], -mv[1]];
+            self.play_debug.grounded = res.grounded;
+            self.play_debug.anim_clip = if mv[0].abs() > 0.01 || mv[1].abs() > 0.01 {
+                "run3d".into()
+            } else {
+                "idle3d".into()
+            };
+            self.play_debug.facing = format!("{:.0}°", res.facing_yaw.to_degrees());
+            self.play_debug.collider_boxes = w
+                .colliders
+                .iter()
+                .take(64)
+                .map(|c| {
+                    [
+                        (c.min[0] + c.max[0]) * 0.5,
+                        (c.min[2] + c.max[2]) * 0.5,
+                        c.max[0] - c.min[0],
+                        c.max[2] - c.min[2],
+                    ]
+                })
+                .collect();
+        }
+        if jumped {
+            self.trigger_audio_event("jump");
+        }
+        if hit_cue {
+            self.trigger_audio_event("hit");
+        }
+        self.sync_surfaces();
     }
 
     fn ensure_play_2d_world(&mut self) {
@@ -5303,6 +5545,9 @@ impl StudioRuntime {
         self.product_ui.sync_from_session(&mut self.session);
         if self.session.dispatcher.mode != InteractionMode::Play {
             self.play_2d_world = None;
+            self.play_3d_world = None;
+            self.play_3d_dynamic_visuals.clear();
+            self.play_3d_camera_override = None;
             self.play_anim_graph = None;
             self.play_actor_frame = None;
             self.play_hud_summary = None;
@@ -5563,6 +5808,9 @@ impl StudioRuntime {
                 self.session.set_mode(mode);
                 if mode == InteractionMode::Play {
                     self.play_2d_world = None;
+                    self.play_3d_world = None;
+                    self.play_3d_dynamic_visuals.clear();
+                    self.play_3d_camera_override = None;
                     self.play_anim_graph = None;
                     self.play_actor_frame = None;
                     self.anim_studio.modal_open = false;
@@ -5574,7 +5822,9 @@ impl StudioRuntime {
                     self.input_held_codes.clear();
                     self.input_state = InputState2D::new(self.fx_studio.input_doc.clone());
                     self.play_debug.recent_events.clear();
-                    if self.session.live.profile == ProjectProfileKind::Scene2D {
+                    if self.session.live.profile == ProjectProfileKind::View3d {
+                        self.ensure_play_3d_world();
+                    } else if self.session.live.profile == ProjectProfileKind::Scene2D {
                         if self.pre_play_viewport.is_none() {
                             self.pre_play_viewport = Some(self.session.viewport);
                         }
@@ -5607,6 +5857,9 @@ impl StudioRuntime {
                     }
                 } else {
                     self.play_2d_world = None;
+                    self.play_3d_world = None;
+                    self.play_3d_dynamic_visuals.clear();
+                    self.play_3d_camera_override = None;
                     self.play_anim_graph = None;
                     self.play_actor_frame = None;
                     self.play_hud_summary = None;
@@ -7741,7 +7994,7 @@ impl StudioRuntime {
             StudioScriptAction::HostEscape => {
                 kind_name = "host_escape".to_string();
                 if self.session.dispatcher.mode == InteractionMode::Play {
-                    self.session.set_mode(InteractionMode::Create);
+                    self.handle_overlay_msg(StudioOverlayMsg::SetMode(InteractionMode::Create))?;
                     receiver = "host_command".to_string();
                 } else {
                     self.dismiss_active_modals();
@@ -7764,7 +8017,9 @@ impl StudioRuntime {
                     receiver = "host_command".to_string();
                 } else if self.session.dispatcher.mode == InteractionMode::Play {
                     if key.eq_ignore_ascii_case("Escape") && !*ctrl {
-                        self.session.set_mode(InteractionMode::Create);
+                        self.handle_overlay_msg(StudioOverlayMsg::SetMode(
+                            InteractionMode::Create,
+                        ))?;
                         receiver = "host_command".to_string();
                     } else if key.eq_ignore_ascii_case("F3") && !*ctrl {
                         self.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug)?;
