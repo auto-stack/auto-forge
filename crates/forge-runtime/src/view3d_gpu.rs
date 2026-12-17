@@ -2,6 +2,9 @@
 //! raycast synchronization (`agp::render3d::lighting_env` + `MeshPipeline` + `raycast`).
 
 use crate::language::{LanguagePort, SourceDiagnostic, VerifiedKind};
+use crate::physics3d::{
+    extract_colliders_from_scene, ColliderBox3d, DynamicPrimitiveKind, DynamicVisual3d,
+};
 use ace_av::age_package::{ObservedLightingEnvScene, ObservedPrimitiveSpec};
 use agp::assets::{MeshData, ModelData};
 use agp::render3d::lighting_env::{
@@ -160,6 +163,7 @@ struct ProjectedGpuScene {
     camera: Camera3d,
     instances: Vec<FrozenView3dInstance>,
     base_primitives: Vec<BasePrimitiveVisual>,
+    static_colliders: Vec<ColliderBox3d>,
 }
 
 /// Real GPU-backed `view-3d` scene host synchronized frame-for-frame with `raycast`.
@@ -174,8 +178,11 @@ pub struct View3dGpuSession {
     orbit_pitch: f32,
     orbit_distance: f32,
     base_primitives: Vec<BasePrimitiveVisual>,
+    static_colliders: Vec<ColliderBox3d>,
     highlighted_instance: Option<String>,
     gizmo_key: (String, String),
+    dynamic_mesh_keys: BTreeMap<DynamicPrimitiveKind, (String, String)>,
+    dynamic_visuals: Vec<DynamicVisual3d>,
     gizmo_enabled: bool,
     preview_offsets: BTreeMap<String, Vec3>,
     revision_seq: u64,
@@ -281,6 +288,7 @@ impl View3dGpuSession {
             }
         }
         let gizmo_key = upload_gizmo_axis_mesh(&gpu, &mut store)?;
+        let dynamic_mesh_keys = upload_dynamic_primitive_meshes(&gpu, &mut store)?;
 
         let mut pipeline = MeshPipeline::new_scene(&gpu, OffscreenTarget::FORMAT)?;
         pipeline
@@ -312,8 +320,11 @@ impl View3dGpuSession {
             orbit_pitch,
             orbit_distance,
             base_primitives: projected.base_primitives,
+            static_colliders: projected.static_colliders,
             highlighted_instance: None,
             gizmo_key,
+            dynamic_mesh_keys,
+            dynamic_visuals: Vec::new(),
             gizmo_enabled: true,
             preview_offsets: BTreeMap::new(),
             revision_seq,
@@ -358,6 +369,7 @@ impl View3dGpuSession {
             }
         }
         self.gizmo_key = upload_gizmo_axis_mesh(&self.gpu, &mut next_store)?;
+        self.dynamic_mesh_keys = upload_dynamic_primitive_meshes(&self.gpu, &mut next_store)?;
         self.preview_offsets.clear();
         self.pipeline
             .set_lighting_env_frame(&self.gpu, Some(projected.frame.clone()))
@@ -371,8 +383,12 @@ impl View3dGpuSession {
         self.orbit_pitch = pitch;
         self.orbit_distance = dist;
         self.base_primitives = projected.base_primitives;
+        self.static_colliders = projected.static_colliders;
         self.instances = projected.instances;
         self.revision_seq = revision_seq;
+        if !self.dynamic_visuals.is_empty() {
+            self.rebuild_batches()?;
+        }
         if let Some(hl) = self.highlighted_instance.clone() {
             self.set_highlighted_instance(Some(&hl))?;
         }
@@ -677,11 +693,68 @@ impl View3dGpuSession {
             }
         }
 
+        for vis in &self.dynamic_visuals {
+            let Some(key) = self.dynamic_mesh_keys.get(&vis.kind) else {
+                continue;
+            };
+            let rot = Quat::from_euler(
+                EulerRot::XYZ,
+                vis.rotation[0],
+                vis.rotation[1],
+                vis.rotation[2],
+            );
+            let mat = Mat4::from_scale_rotation_translation(
+                Vec3::from_array(vis.scale),
+                rot,
+                Vec3::from_array(vis.position),
+            );
+            let item = InstancedLitItem::admit(
+                mat,
+                vis.color,
+                vis.metallic,
+                vis.roughness.clamp(0.05, 1.0),
+                vis.emissive,
+            )
+            .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+            let mut batch = InstancedLitBatch::admit(key.clone(), vec![item])
+                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+            if vis.color[3] < 0.99 {
+                batch = batch.with_material(true, BlendMode::Normal, MaterialMaps::default());
+            }
+            batches.push(batch);
+        }
+
         self.frame.batches = batches;
         self.pipeline
             .set_lighting_env_frame(&self.gpu, Some(self.frame.clone()))
             .map_err(|e| View3dGpuError::Renderer(RendererError::ReportIo(e.to_string())))?;
         Ok(())
+    }
+
+    pub fn static_colliders(&self) -> &[ColliderBox3d] {
+        &self.static_colliders
+    }
+
+    pub fn set_dynamic_visuals(
+        &mut self,
+        visuals: Vec<DynamicVisual3d>,
+    ) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        if self.dynamic_visuals == visuals {
+            return Ok(());
+        }
+        self.dynamic_visuals = visuals;
+        self.rebuild_batches()
+    }
+
+    pub fn clear_dynamic_visuals(&mut self) -> Result<(), View3dGpuError> {
+        if self.dynamic_visuals.is_empty() {
+            return Ok(());
+        }
+        self.dynamic_visuals.clear();
+        self.rebuild_batches()
     }
 
     pub fn camera_eye_target(&self) -> ([f32; 3], [f32; 3]) {
@@ -1245,13 +1318,77 @@ fn project_observed_scene(
     .map_err(|e| View3dGpuError::Scene(e.to_string()))?
     .with_postfx(postfx);
 
+    let static_colliders = extract_colliders_from_scene(observed);
+
     Ok(ProjectedGpuScene {
         models,
         frame,
         camera,
         instances,
         base_primitives,
+        static_colliders,
     })
+}
+
+fn upload_dynamic_primitive_meshes(
+    gpu: &GpuDevice,
+    store: &mut MeshStore,
+) -> Result<BTreeMap<DynamicPrimitiveKind, (String, String)>, View3dGpuError> {
+    let specs = [
+        (
+            DynamicPrimitiveKind::Box,
+            PrimitiveKind::Box {
+                width: 1.0,
+                height: 1.0,
+                depth: 1.0,
+            },
+        ),
+        (
+            DynamicPrimitiveKind::Sphere,
+            PrimitiveKind::Sphere {
+                radius: 0.5,
+                width_segments: 20,
+                height_segments: 14,
+            },
+        ),
+        (
+            DynamicPrimitiveKind::Cylinder,
+            PrimitiveKind::Cylinder {
+                radius_top: 0.5,
+                radius_bottom: 0.5,
+                height: 1.0,
+                radial_segments: 20,
+            },
+        ),
+        (
+            DynamicPrimitiveKind::Capsule,
+            PrimitiveKind::Capsule {
+                radius: 0.25,
+                length: 0.5,
+                cap_segments: 6,
+                radial_segments: 16,
+            },
+        ),
+        (
+            DynamicPrimitiveKind::Torus,
+            PrimitiveKind::Torus {
+                radius: 0.4,
+                tube: 0.1,
+                radial_segments: 14,
+                tubular_segments: 22,
+            },
+        ),
+    ];
+    let mut keys = BTreeMap::new();
+    for (dyn_kind, prim_kind) in specs {
+        let mut spec = PrimitiveSpec::new(prim_kind);
+        spec.color = [1.0, 1.0, 1.0];
+        let model = generate_primitive(&spec).map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+        let key = (model.source_sha256.clone(), model.meshes[0].name.clone());
+        store.get_or_upload_scene(gpu, &model, 0)?;
+        keys.insert(dyn_kind, key);
+    }
+    Ok(keys)
 }
 
 fn upload_gizmo_axis_mesh(

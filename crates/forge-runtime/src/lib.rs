@@ -9,6 +9,7 @@ pub mod gameplay2d;
 pub mod gltf_asset;
 pub mod language;
 pub mod live;
+pub mod physics3d;
 pub mod preview;
 pub mod rig_skinning;
 pub mod selection;
@@ -47,6 +48,10 @@ pub use gameplay2d::{
 pub use language::{
     extract_project_theme_directive, LanguagePort, ProjectProfileKind, SourceDiagnostic,
     VerifiedKind, VerifiedProject, VerifiedSceneShape, VerifiedWidgetElement,
+};
+pub use physics3d::{
+    ColliderBox3d, DynamicPrimitiveKind, DynamicVisual3d, Play3dStepResult, Play3dWorld,
+    Player3dConfig, FIXED_PLAY3D_DT,
 };
 pub use preview::{
     CreationSlotRef, Observation, OwnerRegistrySnapshot, PreviewGrants, PreviewRequest,

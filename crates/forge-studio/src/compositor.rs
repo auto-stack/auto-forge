@@ -737,6 +737,7 @@ pub struct StudioCompositor {
     pub portal_quad: PortalQuadPipeline,
     pub view3d: Option<View3dGpuSession>,
     pub view3d_revision: u64,
+    pub pre_play_3d_camera: Option<([f32; 3], [f32; 3])>,
     pub width: u32,
     pub height: u32,
     pub frames_rendered: u64,
@@ -758,6 +759,7 @@ impl StudioCompositor {
             portal_quad,
             view3d: None,
             view3d_revision: 0,
+            pre_play_3d_camera: None,
             width,
             height,
             frames_rendered: 0,
@@ -767,6 +769,7 @@ impl StudioCompositor {
     pub fn clear_view3d(&mut self) {
         self.view3d = None;
         self.view3d_revision = 0;
+        self.pre_play_3d_camera = None;
     }
 
     pub fn sync_view3d(&mut self, runtime: &StudioRuntime) -> Result<(), StudioError> {
@@ -805,7 +808,8 @@ impl StudioCompositor {
             if v3d.target_view().width != self.width || v3d.target_view().height != self.height {
                 v3d.resize(self.width, self.height)?;
             }
-            let target_hl = if runtime.session.dispatcher.mode == InteractionMode::Play {
+            let in_play = runtime.session.dispatcher.mode == InteractionMode::Play;
+            let target_hl = if in_play {
                 None
             } else {
                 runtime.selected_instance_name()
@@ -813,6 +817,20 @@ impl StudioCompositor {
             v3d.set_gizmo_enabled(runtime.session.dispatcher.mode == InteractionMode::Edit)?;
             if v3d.highlighted_instance() != target_hl {
                 v3d.set_highlighted_instance(target_hl)?;
+            }
+            if in_play {
+                if self.pre_play_3d_camera.is_none() {
+                    self.pre_play_3d_camera = Some(v3d.camera_eye_target());
+                }
+                v3d.set_dynamic_visuals(runtime.play_3d_dynamic_visuals.clone())?;
+                if let Some((eye, target)) = runtime.play_3d_camera_override {
+                    v3d.set_camera(eye, target)?;
+                }
+            } else {
+                v3d.clear_dynamic_visuals()?;
+                if let Some((eye, target)) = self.pre_play_3d_camera.take() {
+                    v3d.set_camera(eye, target)?;
+                }
             }
         }
         Ok(())
@@ -1193,7 +1211,10 @@ impl StudioCompositor {
         } else {
             false
         };
-        if !has_view3d {
+        let draw_3d_play_hud = has_view3d
+            && runtime.session.dispatcher.mode == InteractionMode::Play
+            && (runtime.play_hud_summary.is_some() || runtime.play_debug.enabled);
+        if !has_view3d || draw_3d_play_hud {
             let _ = self
                 .product_surface
                 .frame(&mut runtime.product_ui, product_events, cursor);
@@ -1252,6 +1273,16 @@ impl StudioCompositor {
                     self.gpu.queue(),
                     &mut pass,
                     self.studio_surface.content(),
+                    rect,
+                    Some(rect),
+                    parent_size,
+                );
+            } else if draw_3d_play_hud {
+                self.portal_quad.draw(
+                    self.gpu.device(),
+                    self.gpu.queue(),
+                    &mut pass,
+                    self.product_surface.content(),
                     rect,
                     Some(rect),
                     parent_size,
@@ -1889,11 +1920,28 @@ impl ApplicationHandler for WindowedStudioApp {
                     return;
                 }
                 if let Some(comp) = self.compositor.as_mut() {
-                    if let Some(v3d) = comp.view3d.as_mut() {
-                        if self.right_dragging {
-                            let _ = v3d.orbit_camera(dx * 0.008, dy * 0.008);
-                        } else if self.middle_dragging {
-                            let _ = v3d.pan_camera(dx, dy);
+                    let mut handled_play_orbit = false;
+                    if self.right_dragging {
+                        if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
+                            if rt.session.dispatcher.mode == InteractionMode::Play
+                                && rt.session.live.profile == ProjectProfileKind::View3d
+                            {
+                                if let Some(w) = rt.play_3d_world.as_mut() {
+                                    w.orbit_camera(dx * 0.008, dy * 0.008);
+                                    rt.play_3d_camera_override =
+                                        Some((w.camera_eye, w.camera_target));
+                                    handled_play_orbit = true;
+                                }
+                            }
+                        }
+                    }
+                    if !handled_play_orbit {
+                        if let Some(v3d) = comp.view3d.as_mut() {
+                            if self.right_dragging {
+                                let _ = v3d.orbit_camera(dx * 0.008, dy * 0.008);
+                            } else if self.middle_dragging {
+                                let _ = v3d.pan_camera(dx, dy);
+                            }
                         }
                     }
                 }
@@ -2066,9 +2114,23 @@ impl ApplicationHandler for WindowedStudioApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 32.0,
                 };
-                if let Some(comp) = self.compositor.as_mut() {
-                    if let Some(v3d) = comp.view3d.as_mut() {
-                        let _ = v3d.zoom_camera(scroll_y);
+                let mut handled_play_zoom = false;
+                if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
+                    if rt.session.dispatcher.mode == InteractionMode::Play
+                        && rt.session.live.profile == ProjectProfileKind::View3d
+                    {
+                        if let Some(w) = rt.play_3d_world.as_mut() {
+                            w.zoom_camera(scroll_y);
+                            rt.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
+                            handled_play_zoom = true;
+                        }
+                    }
+                }
+                if !handled_play_zoom {
+                    if let Some(comp) = self.compositor.as_mut() {
+                        if let Some(v3d) = comp.view3d.as_mut() {
+                            let _ = v3d.zoom_camera(scroll_y);
+                        }
                     }
                 }
             }
@@ -2155,11 +2217,18 @@ impl ApplicationHandler for WindowedStudioApp {
                                     self.middle_dragging = false;
                                     self.pressed_keys.clear();
                                     self.last_play_tick = None;
-                                    rt.session.set_mode(InteractionMode::Create);
+                                    let _ = rt.handle_overlay_msg(
+                                        crate::studio_app::StudioOverlayMsg::SetMode(
+                                            InteractionMode::Create,
+                                        ),
+                                    );
                                     rt.sync_surfaces();
                                 } else if let Key::Character(ref ch) = event.logical_key {
                                     rt.product_keys_received.push(ch.to_string());
-                                    if rt.session.live.profile != ProjectProfileKind::Scene2D {
+                                    if !matches!(
+                                        rt.session.live.profile,
+                                        ProjectProfileKind::Scene2D | ProjectProfileKind::View3d
+                                    ) {
                                         rt.handle_play_key(ch.as_str());
                                         rt.sync_surfaces();
                                     }
@@ -2175,7 +2244,10 @@ impl ApplicationHandler for WindowedStudioApp {
                                 ) {
                                     let k = format!("{:?}", event.logical_key);
                                     rt.product_keys_received.push(k.clone());
-                                    if rt.session.live.profile != ProjectProfileKind::Scene2D {
+                                    if !matches!(
+                                        rt.session.live.profile,
+                                        ProjectProfileKind::Scene2D | ProjectProfileKind::View3d
+                                    ) {
                                         rt.handle_play_key(&k);
                                         rt.sync_surfaces();
                                     }
@@ -2224,7 +2296,10 @@ impl ApplicationHandler for WindowedStudioApp {
                 let stud_events = std::mem::take(&mut self.pending_studio_events);
                 if let Some(rt) = shell.runtime.as_mut() {
                     if rt.session.dispatcher.mode == InteractionMode::Play
-                        && rt.session.live.profile == ProjectProfileKind::Scene2D
+                        && matches!(
+                            rt.session.live.profile,
+                            ProjectProfileKind::Scene2D | ProjectProfileKind::View3d
+                        )
                     {
                         let now = Instant::now();
                         let dt = self
