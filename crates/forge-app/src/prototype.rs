@@ -120,6 +120,7 @@ impl TemplateRegistry {
             builtin_game_2d_template(),
             builtin_game_2d_adventure_template(),
             builtin_game_3d_template(),
+            builtin_game_3d_adventure_template(),
         ] {
             reg.templates.insert(spec.id.clone(), spec);
         }
@@ -147,7 +148,7 @@ impl TemplateRegistry {
         match kind {
             PrototypeKind::App => "app-workbench-mit",
             PrototypeKind::Game2D => "game-2d-adventure-mit",
-            PrototypeKind::Game3D => "game-3d-home-mit",
+            PrototypeKind::Game3D => "game-3d-adventure-mit",
         }
     }
 
@@ -452,6 +453,7 @@ impl PrototypeCoordinator {
                 ),
             });
         }
+        let entry_rel = primary_entry_rel_path(&template.files);
         let project_id = derive_project_id(&req.target_root);
         let base_rev = baseline_revision(&project_id, &template.files);
         let ctx_files = combine_context_files(&template.files, &template.assets);
@@ -459,7 +461,7 @@ impl PrototypeCoordinator {
             &project_id,
             base_rev,
             &req.request_id,
-            "src/front/app.at",
+            entry_rel,
             None,
             TargetScope::EmptyBaseline {
                 project_kind: req.kind.as_str().into(),
@@ -507,6 +509,7 @@ impl PrototypeCoordinator {
             );
         };
         let policy = ProposalPolicy::default();
+        let entry_rel = primary_entry_rel_path(&prep.template_files);
         let ctx_files = combine_context_files(&prep.template_files, &prep.template_assets);
         let mut diagnostics: Vec<SourceDiagnostic> = Vec::new();
         let max_attempts = prep.max_repair_attempts;
@@ -526,7 +529,7 @@ impl PrototypeCoordinator {
                 &project_id,
                 base_rev.clone(),
                 &prep.req.request_id,
-                "src/front/app.at",
+                entry_rel,
                 None,
                 TargetScope::EmptyBaseline {
                     project_kind: prep.req.kind.as_str().into(),
@@ -590,7 +593,7 @@ impl PrototypeCoordinator {
                     if attempt < max_attempts && (msg.contains("JSON") || msg.contains("json")) =>
                 {
                     diagnostics = vec![SourceDiagnostic {
-                        rel_path: "src/front/app.at".into(),
+                        rel_path: entry_rel.into(),
                         stage: "json".into(),
                         code: "forge.invalid-json".into(),
                         start: 0,
@@ -625,7 +628,7 @@ impl PrototypeCoordinator {
                 Ok(cs) => cs,
                 Err(e) if attempt < max_attempts => {
                     diagnostics = vec![SourceDiagnostic {
-                        rel_path: "src/front/app.at".into(),
+                        rel_path: entry_rel.into(),
                         stage: "policy".into(),
                         code: "forge.policy".into(),
                         start: 0,
@@ -644,7 +647,7 @@ impl PrototypeCoordinator {
                 && attempt < max_attempts
             {
                 diagnostics = vec![SourceDiagnostic {
-                    rel_path: "src/front/app.at".into(),
+                    rel_path: entry_rel.into(),
                     stage: "proposal".into(),
                     code: "forge.no-change".into(),
                     start: 0,
@@ -729,6 +732,7 @@ impl PrototypeCoordinator {
 
         // Baseline observation of the raw template so we can guarantee the real model produced
         // an observable change rather than returning untouched template code.
+        let entry_rel = primary_entry_rel_path(&template.files);
         let project_id = derive_project_id(&req.target_root);
         let template_obs = observe_raw_template(&project_id, &template.files, &self.registry)?;
 
@@ -751,7 +755,7 @@ impl PrototypeCoordinator {
                 &project_id,
                 base_rev.clone(),
                 &req.request_id,
-                "src/front/app.at",
+                entry_rel,
                 None,
                 TargetScope::EmptyBaseline {
                     project_kind: req.kind.as_str().into(),
@@ -828,7 +832,7 @@ impl PrototypeCoordinator {
                 if attempt < self.max_repair_attempts {
                     attempt += 1;
                     diagnostics = vec![SourceDiagnostic {
-                        rel_path: "src/front/app.at".into(),
+                        rel_path: entry_rel.into(),
                         stage: "proposal".into(),
                         code: "forge.no-change".into(),
                         start: 0,
@@ -873,7 +877,7 @@ impl PrototypeCoordinator {
                         if attempt < self.max_repair_attempts {
                             attempt += 1;
                             diagnostics = vec![SourceDiagnostic {
-                                rel_path: "src/front/app.at".into(),
+                                rel_path: entry_rel.into(),
                                 stage: "observe".into(),
                                 code: "forge.unobservable-change".into(),
                                 start: 0,
@@ -984,10 +988,15 @@ impl PrototypeCoordinator {
         let obs = if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
             let _ = cand.preview.dispatch_event("RouteTouch", &[]);
             cand.preview.observe()?
+        } else if cand.preview.profile == forge_runtime::ProjectProfileKind::View3d {
+            cand.preview.observe()?
         } else {
             cand.preview.dispatch_event("EnterGame", &[])?
         };
-        let entry_count = if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
+        let entry_count = if matches!(
+            cand.preview.profile,
+            forge_runtime::ProjectProfileKind::Scene2D | forge_runtime::ProjectProfileKind::View3d
+        ) {
             cand.slot_events.len() as i64 + 1
         } else {
             obs.states
@@ -995,21 +1004,41 @@ impl PrototypeCoordinator {
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(1)
         };
-        let capability_status =
-            if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
-                format!("2D Scene live ({} shapes)", obs.scene_shapes.len())
-            } else {
-                obs.states
-                    .get("capability_status")
-                    .cloned()
-                    .unwrap_or_else(|| format!("Slot {} pending 006", slot.target_kind))
-            };
+        let capability_status = if cand.preview.profile
+            == forge_runtime::ProjectProfileKind::Scene2D
+        {
+            format!("2D Scene live ({} shapes)", obs.scene_shapes.len())
+        } else if cand.preview.profile == forge_runtime::ProjectProfileKind::View3d {
+            let doc = cand
+                .candidate_assets
+                .get(forge_runtime::DEFAULT_GAMEPLAY3D_REL)
+                .and_then(|b| serde_json::from_slice::<forge_runtime::ForgeGameplay3dDoc>(b).ok())
+                .unwrap_or_else(forge_runtime::ForgeGameplay3dDoc::skybeacon_preset);
+            let spawn = doc.spawn_pos;
+            let mut rt = forge_runtime::Gameplay3dRuntime::from_doc(doc);
+            let _ = rt.step(0.05, spawn);
+            let prims = obs
+                .states
+                .get("primitives")
+                .map(String::as_str)
+                .unwrap_or("0");
+            let crystals = rt.doc.collectibles.len();
+            let atmo = rt.doc.atmosphere.label();
+            format!("3D Scene live ({prims} primitives, {crystals} crystals, {atmo})")
+        } else {
+            obs.states
+                .get("capability_status")
+                .cloned()
+                .unwrap_or_else(|| format!("Slot {} pending 006", slot.target_kind))
+        };
 
         let event = GameEntryEvent {
             project_id: cand.project_id.clone(),
             kind: cand.request.kind,
             slot_action: if cand.preview.profile == forge_runtime::ProjectProfileKind::Scene2D {
                 "RouteTouch".into()
+            } else if cand.preview.profile == forge_runtime::ProjectProfileKind::View3d {
+                "Step3dTrial".into()
             } else {
                 slot.action
             },
@@ -1396,6 +1425,13 @@ fn build_prototype_model_prompt(
             2. Change `var title str`, `var theme str`, and visible home title text so they clearly match \"{user_prompt}\" (2D game).\n\
             3. Do NOT fabricate generated 2D gameplay entities yet; keep `capability_status` indicating waiting for first scene."
         ),
+        PrototypeKind::Game3D if template_id == "game-3d-adventure-mit" => format!(
+            "Build an interactive 3D game scene & gameplay config (`{project_id}`) matching the user request: \"{user_prompt}\".\n\
+            Requirements:\n\
+            1. Customize `src/front/app.at` (`node <SceneName> {{ view-3d {{ camera3d ... hemisphereLight ... directionalLight ... pointLight ... primitive3d ... }} }}`) with clear sky/fog lighting, walkable ground slab (`pickable: false`), jumpable step platforms, pillars, and beacon shrine geometry.\n\
+            2. Customize `assets/gameplay/default.gameplay3d.json` (`schema: \"forge.gameplay3d.v1\"`, `title`, `objective`, `atmosphere: \"day\"|\"dusk\"|\"night\"`, `collectibles`, `hazards`, `checkpoints`, `goal_beacon`) to match the mood and mechanics of \"{user_prompt}\".\n\
+            3. Keep box `width`/`height`/`depth`, cylinder `radius_top`/`radius_bottom`/`height`, and sphere `radius` fields valid."
+        ),
         PrototypeKind::Game3D => format!(
             "Customize the MIT starter 3D Game Home template `src/front/app.at` for project `{project_id}` according to the user request: \"{user_prompt}\".\n\
             Requirements:\n\
@@ -1581,6 +1617,125 @@ widget App {
     let content_sha256 = TemplateSpec::compute_sha256(&files, &assets);
     TemplateSpec {
         id: "game-3d-home-mit".into(),
+        kind: PrototypeKind::Game3D,
+        license: "MIT".into(),
+        files,
+        assets,
+        content_sha256,
+    }
+}
+
+fn primary_entry_rel_path(files: &BTreeMap<String, String>) -> &'static str {
+    if files.contains_key("src/main.at") {
+        "src/main.at"
+    } else {
+        "src/front/app.at"
+    }
+}
+
+fn builtin_game_3d_adventure_template() -> TemplateSpec {
+    let mut files = BTreeMap::new();
+    files.insert(
+        "src/front/app.at".into(),
+        r#"// Untitled 3D Game — Starter 3D Sky Ruins (MIT)
+node SkyBeaconScene {
+    view-3d {
+        camera3d cam {
+            eye: (0.0, 5.2, 12.8)
+            target: (0.0, 1.0, -0.8)
+            fov: 48.0
+        }
+        hemisphereLight hemi {
+            sky_color: (0.42, 0.56, 0.88)
+            ground_color: (0.20, 0.16, 0.14)
+            energy: 0.85
+        }
+        directionalLight sun {
+            direction: (0.45, 0.65, 0.55)
+            color: (1.0, 0.80, 0.54)
+            energy: 1.9
+        }
+        pointLight shrine_glow {
+            position: (0.0, 3.0, -4.8)
+            color: (0.35, 0.85, 1.0)
+            energy: 4.2
+            distance: 16.0
+            decay: 2.0
+        }
+        primitive3d ground {
+            kind: "box"
+            width: 16.0
+            height: 0.6
+            depth: 16.0
+            position: (0.0, -0.3, 0.0)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.22, 0.30, 0.32)
+            pickable: false
+        }
+        primitive3d step_platform {
+            kind: "box"
+            width: 3.8
+            height: 1.0
+            depth: 3.2
+            position: (0.0, 0.5, -1.6)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.44, 0.48, 0.58)
+            pickable: true
+        }
+        primitive3d upper_terrace {
+            kind: "box"
+            width: 4.4
+            height: 1.1
+            depth: 3.0
+            position: (0.0, 0.55, -4.8)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.38, 0.44, 0.54)
+            pickable: true
+        }
+        primitive3d west_arch_pillar {
+            kind: "box"
+            width: 1.3
+            height: 3.4
+            depth: 1.6
+            position: (-4.2, 1.7, 0.6)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.62, 0.54, 0.48)
+            pickable: true
+        }
+        primitive3d east_watch_pillar {
+            kind: "cylinder"
+            radius_top: 0.45
+            radius_bottom: 0.65
+            height: 2.8
+            position: (3.6, 1.4, -2.4)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.90, 0.72, 0.42)
+            pickable: true
+        }
+        primitive3d beacon_pedestal {
+            kind: "cylinder"
+            radius_top: 0.55
+            radius_bottom: 0.85
+            height: 1.6
+            position: (0.0, 1.9, -4.8)
+            scale: (1.0, 1.0, 1.0)
+            color: (0.86, 0.88, 0.94)
+            pickable: true
+        }
+    }
+}
+"#
+        .into(),
+    );
+    let mut assets = BTreeMap::new();
+    if let Ok(gp_bytes) =
+        serde_json::to_vec_pretty(&forge_runtime::ForgeGameplay3dDoc::skybeacon_preset())
+    {
+        assets.insert(forge_runtime::DEFAULT_GAMEPLAY3D_REL.into(), gp_bytes);
+    }
+    let content_sha256 = TemplateSpec::compute_sha256(&files, &assets);
+    TemplateSpec {
+        id: "game-3d-adventure-mit".into(),
         kind: PrototypeKind::Game3D,
         license: "MIT".into(),
         files,

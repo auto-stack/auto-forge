@@ -166,6 +166,11 @@ enum RuntimeBackend {
         entry_module: String,
         node_name: String,
         primitive_names: Vec<String>,
+        light_count: usize,
+        has_camera: bool,
+        gameplay_title: Option<String>,
+        collectible_count: usize,
+        atmosphere: Option<String>,
     },
 }
 
@@ -295,10 +300,29 @@ impl PreviewSession {
                     .as_ref()
                     .map(|p| p.primitives.iter().map(|pr| pr.name.clone()).collect())
                     .unwrap_or_default();
+                let light_count = usize::from(observed.hemisphere.is_some())
+                    + observed.directionals.len()
+                    + observed.points.len()
+                    + observed.spots.len();
+                let has_camera = observed.camera.is_some();
+                let gp_doc = req
+                    .candidate_assets
+                    .get(crate::DEFAULT_GAMEPLAY3D_REL)
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<crate::ForgeGameplay3dDoc>(bytes).ok()
+                    });
+                let gameplay_title = gp_doc.as_ref().map(|d| d.title.clone());
+                let collectible_count = gp_doc.as_ref().map(|d| d.collectibles.len()).unwrap_or(0);
+                let atmosphere = gp_doc.as_ref().map(|d| d.atmosphere.label().to_string());
                 RuntimeBackend::View3d {
                     entry_module,
                     node_name,
                     primitive_names,
+                    light_count,
+                    has_camera,
+                    gameplay_title,
+                    collectible_count,
+                    atmosphere,
                 }
             }
         };
@@ -473,6 +497,11 @@ impl PreviewSession {
             RuntimeBackend::View3d {
                 node_name,
                 primitive_names,
+                light_count,
+                has_camera,
+                gameplay_title,
+                collectible_count,
+                atmosphere,
                 ..
             } => {
                 let texts = vec![format!(
@@ -480,12 +509,25 @@ impl PreviewSession {
                     node_name,
                     primitive_names.len()
                 )];
+                let mut states = BTreeMap::new();
+                states.insert("node_name".into(), node_name.clone());
+                states.insert("primitives".into(), primitive_names.len().to_string());
+                states.insert("lights".into(), light_count.to_string());
+                states.insert("camera".into(), if *has_camera { "1" } else { "0" }.into());
+                states.insert("collectibles".into(), collectible_count.to_string());
+                states.insert(
+                    "atmosphere".into(),
+                    atmosphere.clone().unwrap_or_else(|| "Dusk".into()),
+                );
+                if let Some(title) = gameplay_title {
+                    states.insert("title".into(), title.clone());
+                }
                 Ok(Observation {
                     session_id: self.session_id,
                     revision_seq: self.revision_seq,
                     frame_seq: self.frame_seq,
                     texts,
-                    states: BTreeMap::new(),
+                    states,
                     scene_shapes: vec![],
                     framebuffer_hash: self.source_input_hash.clone(),
                     source_input_hash: self.source_input_hash.clone(),

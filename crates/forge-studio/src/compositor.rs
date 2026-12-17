@@ -2405,7 +2405,25 @@ fn summarize_observation(obs: &Observation, kind: PrototypeKind, theme: &str) ->
             format!("Theme: {clean_theme} · 2D dungeon world & controls ready")
         }
         PrototypeKind::Game3D => {
-            format!("Theme: {clean_theme} · 3D viewport scene ready")
+            if let Some(prims) = obs.states.get("primitives") {
+                let cams = obs.states.get("camera").map(String::as_str).unwrap_or("1");
+                let lights = obs.states.get("lights").map(String::as_str).unwrap_or("0");
+                let crystals = obs
+                    .states
+                    .get("collectibles")
+                    .map(String::as_str)
+                    .unwrap_or("0");
+                let atmo = obs
+                    .states
+                    .get("atmosphere")
+                    .map(String::as_str)
+                    .unwrap_or("Dusk");
+                format!(
+                    "Theme: {clean_theme} · 3D Scene ({prims} primitives · {cams} cam · {lights} lights · {crystals} crystals · {atmo})"
+                )
+            } else {
+                format!("Theme: {clean_theme} · 3D viewport scene ready")
+            }
         }
     }
 }

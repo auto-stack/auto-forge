@@ -970,7 +970,11 @@ impl AgentPort for StarterTemplateAgent {
         _cancel: &CancelToken,
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<ProviderReply, AgentError> {
-        let rel = "src/front/app.at";
+        let rel = if ctx.authorized_files.contains_key("src/main.at") {
+            "src/main.at"
+        } else {
+            "src/front/app.at"
+        };
         let orig = ctx.authorized_files.get(rel).cloned().ok_or_else(|| {
             AgentError::ProviderError(format!("missing `{rel}` in template snapshot"))
         })?;
@@ -995,6 +999,45 @@ impl AgentPort for StarterTemplateAgent {
             && autoui_directive != "// @theme Solarized dark"
         {
             patched = patched.replace("// @theme Solarized dark", autoui_directive);
+        }
+
+        // Customize 3D lighting tint when targeting a `view-3d` starter scene.
+        let desired_3d_atmo = if lower.contains("night")
+            || lower.contains("moon")
+            || lower.contains("star")
+            || self.prompt.contains("夜")
+            || self.prompt.contains("星")
+            || self.prompt.contains("月")
+        {
+            forge_runtime::Atmosphere3dPreset::Night
+        } else if lower.contains("day")
+            || lower.contains("sunlit")
+            || lower.contains("sunny")
+            || self.prompt.contains("白")
+            || self.prompt.contains("晴")
+            || self.prompt.contains("岛")
+        {
+            forge_runtime::Atmosphere3dPreset::Day
+        } else {
+            forge_runtime::Atmosphere3dPreset::Dusk
+        };
+        if orig.contains("view-3d") {
+            match desired_3d_atmo {
+                forge_runtime::Atmosphere3dPreset::Night => {
+                    patched = patched
+                        .replace("color: (1.0, 0.80, 0.54)", "color: (0.52, 0.68, 1.0)")
+                        .replace("energy: 1.9", "energy: 0.9");
+                }
+                forge_runtime::Atmosphere3dPreset::Day => {
+                    patched = patched
+                        .replace("color: (1.0, 0.80, 0.54)", "color: (1.0, 0.96, 0.88)")
+                        .replace("energy: 1.9", "energy: 2.3");
+                }
+                forge_runtime::Atmosphere3dPreset::Dusk => {
+                    patched =
+                        patched.replace("color: (1.0, 0.80, 0.54)", "color: (1.0, 0.72, 0.42)");
+                }
+            }
         }
 
         let mut edits = vec![ProposalFilePatch {
@@ -1103,6 +1146,28 @@ impl AgentPort for StarterTemplateAgent {
                     rel_path: forge_runtime::DEFAULT_FX_DOC_REL.into(),
                     kind: FileEditKind::Modify,
                     new_content: fx_json,
+                });
+            }
+        }
+
+        // Customize 3D gameplay config for View3d starter projects.
+        if orig.contains("view-3d")
+            && ctx
+                .authorized_files
+                .contains_key(forge_runtime::DEFAULT_GAMEPLAY3D_REL)
+        {
+            let mut gp3d = ctx
+                .authorized_files
+                .get(forge_runtime::DEFAULT_GAMEPLAY3D_REL)
+                .and_then(|s| serde_json::from_str::<forge_runtime::ForgeGameplay3dDoc>(s).ok())
+                .unwrap_or_else(forge_runtime::ForgeGameplay3dDoc::skybeacon_preset);
+            gp3d.title = self.title.clone();
+            gp3d.atmosphere = desired_3d_atmo;
+            if let Ok(gp3d_json) = serde_json::to_string_pretty(&gp3d) {
+                edits.push(ProposalFilePatch {
+                    rel_path: forge_runtime::DEFAULT_GAMEPLAY3D_REL.into(),
+                    kind: FileEditKind::Modify,
+                    new_content: gp3d_json,
                 });
             }
         }
