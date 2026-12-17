@@ -31,6 +31,18 @@ pub fn scene3d_default_vp(pixels: [f32; 2], eye: [f32; 3]) -> Mat4 {
     .view_proj()
 }
 
+pub fn strip_editor_only_view3d_props(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        if line.trim().starts_with("pickable:") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 pub fn scene3d_source_pairs(sources: &BTreeMap<String, String>) -> (Vec<(String, String)>, String) {
     let mut pairs = Vec::new();
     let mut entry = None;
@@ -48,7 +60,7 @@ pub fn scene3d_source_pairs(sources: &BTreeMap<String, String>) -> (Vec<(String,
         } else if entry.is_none() {
             entry = Some(stem.clone());
         }
-        pairs.push((stem, content.clone()));
+        pairs.push((stem, strip_editor_only_view3d_props(content)));
     }
     (pairs, entry.unwrap_or_else(|| "main".to_string()))
 }

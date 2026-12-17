@@ -9,6 +9,7 @@
 //! - `--smoke-frames <N> --smoke-out <png>`: real offscreen GPU frame render & PNG capture
 
 mod autoui_theme;
+mod gameplay3d_cold;
 mod glb_loader;
 mod runtime_ui;
 
@@ -22,6 +23,7 @@ use ace_core::source::age_package::{
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::AcmodEntryKind;
 use ace_native::acmod_load::{parse_receipt, verify as verify_ac_receipt, LoadedModule, Receipt};
+use agp::audio::AudioEngine;
 use agp::gameplay2d::inventory::{ItemDef, ItemRegistry};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::input2d::{InputMapDoc, InputState2D};
@@ -174,6 +176,21 @@ struct BundleGameplay2d {
     gameplay_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct BundleCollider3d {
+    name: String,
+    min: [f32; 3],
+    max: [f32; 3],
+    is_solid: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct BundleGameplay3d {
+    gameplay_path: String,
+    #[serde(default)]
+    colliders: Vec<BundleCollider3d>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandaloneBundleManifest {
     format: String,
@@ -198,6 +215,8 @@ struct StandaloneBundleManifest {
     fx_config: Option<BundleFxConfig2d>,
     #[serde(default)]
     gameplay_2d: Option<BundleGameplay2d>,
+    #[serde(default)]
+    gameplay_3d: Option<BundleGameplay3d>,
 }
 
 fn default_true() -> bool {
@@ -652,6 +671,38 @@ fn load_cold_gameplay2d(bundle_dir: &Path) -> Option<ColdGameplay2dRuntime> {
     let raw = fs::read_to_string(bundle_dir.join(rel)).ok()?;
     let doc = serde_json::from_str::<ColdGameplay2dDoc>(&raw).ok()?;
     Some(ColdGameplay2dRuntime::from_doc(doc))
+}
+
+#[allow(clippy::type_complexity)]
+fn load_cold_gameplay3d(
+    bundle_dir: &Path,
+) -> Option<(
+    gameplay3d_cold::ColdGameplay3dRuntime,
+    Vec<gameplay3d_cold::ColdColliderBox3d>,
+)> {
+    let bm = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())?;
+    let gp3d = bm.gameplay_3d?;
+    let raw = fs::read_to_string(bundle_dir.join(&gp3d.gameplay_path)).ok()?;
+    let doc = serde_json::from_str::<gameplay3d_cold::ColdGameplay3dDoc>(&raw).ok()?;
+    if doc.schema != gameplay3d_cold::COLD_GAMEPLAY3D_SCHEMA {
+        return None;
+    }
+    let colliders = gp3d
+        .colliders
+        .into_iter()
+        .map(|c| gameplay3d_cold::ColdColliderBox3d {
+            name: c.name,
+            min: c.min,
+            max: c.max,
+            is_solid: c.is_solid,
+        })
+        .collect();
+    Some((
+        gameplay3d_cold::ColdGameplay3dRuntime::from_doc(doc),
+        colliders,
+    ))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2632,6 +2683,18 @@ fn collect_output_at_sources(
     Ok(())
 }
 
+fn strip_editor_only_view3d_props(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        if line.trim().starts_with("pickable:") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn scene3d_source_pairs(sources: &BTreeMap<String, String>) -> (Vec<(String, String)>, String) {
     let mut pairs = Vec::new();
     let mut entry = None;
@@ -2649,7 +2712,7 @@ fn scene3d_source_pairs(sources: &BTreeMap<String, String>) -> (Vec<(String, Str
         } else if entry.is_none() {
             entry = Some(stem.clone());
         }
-        pairs.push((stem, content.clone()));
+        pairs.push((stem, strip_editor_only_view3d_props(content)));
     }
     (pairs, entry.unwrap_or_else(|| "main".to_string()))
 }
@@ -2658,9 +2721,113 @@ pub(crate) struct Scene3dBackend {
     pub runtime: SurfaceRuntime,
     pub session: LightingEnvSession,
     pub(crate) glb_overrides: Vec<glb_loader::GlbOverrideGroup>,
+    pub aspect: f32,
+    pub(crate) base_frame: agp::render3d::lighting_env::LightingEnvFrame,
+    pub(crate) dynamic_mesh_keys: BTreeMap<gameplay3d_cold::ColdDynamicPrimKind, (String, String)>,
+    pub play_world: Option<gameplay3d_cold::ColdPlay3dWorld>,
+    pub gameplay: Option<gameplay3d_cold::ColdGameplay3dRuntime>,
+    pub audio: AudioEngine,
 }
 
 impl Scene3dBackend {
+    pub fn has_gameplay(&self) -> bool {
+        self.gameplay.is_some()
+    }
+
+    pub fn gameplay_hud(&self) -> Option<String> {
+        self.gameplay.as_ref().map(|g| g.hud_summary())
+    }
+
+    pub fn gameplay_banner(&self) -> Option<(String, bool)> {
+        self.gameplay.as_ref().and_then(|g| g.outcome_banner())
+    }
+
+    pub fn step_gameplay(
+        &mut self,
+        keys: &std::collections::HashSet<String>,
+        dt: f32,
+    ) -> Result<(), PlayerError> {
+        let (Some(pw), Some(gp)) = (self.play_world.as_mut(), self.gameplay.as_mut()) else {
+            return Ok(());
+        };
+        if gp.outcome == gameplay3d_cold::ColdGameplay3dOutcome::Playing {
+            let mut move_x = 0.0f32;
+            let mut move_y = 0.0f32;
+            if keys.contains("w") || keys.contains("arrowup") {
+                move_y += 1.0;
+            }
+            if keys.contains("s") || keys.contains("arrowdown") {
+                move_y -= 1.0;
+            }
+            if keys.contains("d") || keys.contains("arrowright") {
+                move_x += 1.0;
+            }
+            if keys.contains("a") || keys.contains("arrowleft") {
+                move_x -= 1.0;
+            }
+            let jump = keys.contains("space");
+            pw.step_fixed(dt, [move_x, move_y], jump);
+            let ev = gp.step(dt, pw.pos);
+            if !ev.picked_up.is_empty() {
+                let _ = self.audio.play_sfx("assets/audio/pickup.wav", 0.85, 1.0);
+            }
+            if ev.damaged {
+                let _ = self.audio.play_sfx("assets/audio/hit.wav", 0.85, 1.0);
+            }
+            if ev.won {
+                let _ = self.audio.play_sfx("assets/audio/victory.wav", 0.90, 1.0);
+            }
+        } else {
+            let _ = gp.step(dt, pw.pos);
+        }
+        self.apply_gameplay_frame()
+    }
+
+    pub fn restart_gameplay(&mut self) -> Result<(), PlayerError> {
+        if let (Some(pw), Some(gp)) = (self.play_world.as_mut(), self.gameplay.as_mut()) {
+            pw.reset();
+            gp.reset();
+            self.apply_gameplay_frame()?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_gameplay_frame(&mut self) -> Result<(), PlayerError> {
+        let (Some(pw), Some(gp)) = (self.play_world.as_ref(), self.gameplay.as_ref()) else {
+            return self.apply_glb_overrides();
+        };
+        let mut visuals = pw.hero_visuals();
+        visuals.extend(gp.dynamic_visuals());
+        let (eye, target) = pw.camera_eye_target();
+        let frame = gameplay3d_cold::build_gameplay_frame(
+            &self.base_frame,
+            &self.glb_overrides,
+            &self.dynamic_mesh_keys,
+            &visuals,
+            gp.doc.atmosphere,
+            gp.dynamic_beacon_light(),
+            eye,
+            target,
+            self.aspect,
+        )
+        .map_err(PlayerError::Runtime)?;
+
+        let surf_id = self.session.surface();
+        self.runtime
+            .with_scene3d_mut(surf_id, |scene3d, gpu| {
+                scene3d
+                    .mesh
+                    .set_lighting_env_frame(gpu, Some(frame))
+                    .map_err(|e| PlayerError::Runtime(e.to_string()))
+            })
+            .ok_or_else(|| {
+                PlayerError::Runtime("Scene3d surface missing content for gameplay frame".into())
+            })??;
+        self.session
+            .set_camera_pose_override(Some((Vec3::from_array(eye), Vec3::from_array(target))));
+        Ok(())
+    }
+
     pub(crate) fn apply_glb_overrides(&mut self) -> Result<(), PlayerError> {
         if self.glb_overrides.is_empty() {
             return Ok(());
@@ -2769,12 +2936,67 @@ impl Scene3dBackend {
                 .transpose()?;
         }
 
+        let base_frame = session.current_frame().clone();
+        let aspect = (width.max(160) as f32 / height.max(120) as f32).max(0.1);
+        let mut audio = AudioEngine::new_default();
+        let audio_dir = bundle_dir.join("assets").join("audio");
+        if audio_dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(&audio_dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.is_file() {
+                        let ext = p
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase());
+                        if matches!(ext.as_deref(), Some("wav" | "ogg")) {
+                            let rel = format!("assets/audio/{}", ent.file_name().to_string_lossy());
+                            let _ = audio.load_file(rel, &p);
+                        }
+                    }
+                }
+            }
+        }
+
+        let loaded_gp = load_cold_gameplay3d(bundle_dir);
+        let mut dynamic_mesh_keys = BTreeMap::new();
+        let (play_world, gameplay) = if let Some((gp, colliders)) = loaded_gp {
+            let surf_id = session.surface();
+            let uploaded = runtime
+                .with_scene3d_mut(surf_id, |scene3d, gpu_dev| {
+                    gameplay3d_cold::upload_dynamic_primitive_meshes(gpu_dev, &mut scene3d.store)
+                        .map_err(PlayerError::Runtime)
+                })
+                .ok_or_else(|| {
+                    PlayerError::Runtime("Scene3d surface missing for dynamic gameplay".into())
+                })??;
+            dynamic_mesh_keys = uploaded;
+            let cfg = gameplay3d_cold::ColdPlayer3dConfig {
+                spawn_pos: gp.doc.spawn_pos,
+                ..gameplay3d_cold::ColdPlayer3dConfig::default()
+            };
+            let pw = gameplay3d_cold::ColdPlay3dWorld::new(cfg, colliders);
+            (Some(pw), Some(gp))
+        } else {
+            (None, None)
+        };
+
         let mut backend_obj = Self {
             runtime,
             session,
             glb_overrides,
+            aspect,
+            base_frame,
+            dynamic_mesh_keys,
+            play_world,
+            gameplay,
+            audio,
         };
-        backend_obj.apply_glb_overrides()?;
+        if backend_obj.has_gameplay() {
+            backend_obj.apply_gameplay_frame()?;
+        } else {
+            backend_obj.apply_glb_overrides()?;
+        }
         Ok(backend_obj)
     }
 }
@@ -3434,19 +3656,23 @@ fn run_verify_bundle(
         }
         ColdRuntime::Scene3d(scene) => {
             let mut dispatched = vec!["render".into()];
-            for msg in send_messages {
-                scene
-                    .session
-                    .send(&mut scene.runtime, msg)
-                    .map_err(PlayerError::Runtime)?;
-                scene
-                    .session
-                    .advance(&mut scene.runtime, 0.016)
-                    .map_err(PlayerError::Runtime)?;
+            if scene.has_gameplay() {
+                scene.apply_gameplay_frame()?;
+            } else {
+                for msg in send_messages {
+                    scene
+                        .session
+                        .send(&mut scene.runtime, msg)
+                        .map_err(PlayerError::Runtime)?;
+                    scene
+                        .session
+                        .advance(&mut scene.runtime, 0.016)
+                        .map_err(PlayerError::Runtime)?;
+                    scene.apply_glb_overrides()?;
+                    dispatched.push(msg.clone());
+                }
                 scene.apply_glb_overrides()?;
-                dispatched.push(msg.clone());
             }
-            scene.apply_glb_overrides()?;
             scene
                 .runtime
                 .frame(None, &Default::default())
@@ -3467,6 +3693,7 @@ fn run_verify_bundle(
     };
     let gameplay_summary = match &rt {
         ColdRuntime::Topdown(td) => td.gameplay_hud(),
+        ColdRuntime::Scene3d(scene) => scene.gameplay_hud(),
         _ => None,
     };
     let app_summary = matches!(&rt, ColdRuntime::Widget(_)).then(|| {
