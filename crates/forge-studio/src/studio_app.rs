@@ -13,6 +13,7 @@ use crate::editor_highlight::{at_highlight_format, AtSyntaxHighlighter};
 use crate::export_modal::ExportModalState;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::fx_debug_studio::{FxInputStudioState, FxPreviewCanvas, PlayDebugSnapshot};
+use crate::gameplay3d_studio::Gameplay3dStudioState;
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
 use crate::rig_studio::{RigEditorCanvas, RigStudioState, RigTool};
 use crate::script::{ActionTrace, StudioScriptAction};
@@ -50,11 +51,12 @@ use forge_runtime::sprite_anim2d::{
     FacingDir, SpriteAnimGraph, DEFAULT_ANIM_REL, DEFAULT_GENERATED_SHEET_REL,
 };
 use forge_runtime::{
-    extract_project_theme_directive, load_gameplay2d_doc, AppDataStore, ComponentFieldValue,
-    DynamicVisual3d, ForgeGameplay2dDoc, ForgeTileMapDoc, Gameplay2dDrawState, Gameplay2dOutcome,
-    Gameplay2dRuntime, LanguagePort, MotionMode2d, Play2dWorld, Play3dWorld, ProjectProfileKind,
+    extract_project_theme_directive, load_gameplay2d_doc, load_gameplay3d_doc, AppDataStore,
+    Atmosphere3dPreset, ComponentFieldValue, DynamicVisual3d, ForgeGameplay2dDoc, ForgeTileMapDoc,
+    Gameplay2dDrawState, Gameplay2dOutcome, Gameplay2dRuntime, Gameplay3dOutcome,
+    Gameplay3dRuntime, LanguagePort, MotionMode2d, Play2dWorld, Play3dWorld, ProjectProfileKind,
     TopdownAvSession, VerifiedKind, VerifiedSceneShape, VerifiedWidgetElement, ViewportTransform,
-    DEFAULT_APP_DATA_REL, DEFAULT_GAMEPLAY2D_REL,
+    DEFAULT_APP_DATA_REL, DEFAULT_GAMEPLAY2D_REL, DEFAULT_GAMEPLAY3D_REL,
 };
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
@@ -120,6 +122,7 @@ pub struct ProductSurfaceUi {
     pub tilemap_paint_active: bool,
     pub actor_sprite_override: Option<ImageHandle>,
     pub play_hud_line: Option<String>,
+    pub play_3d_banner: Option<(String, bool)>,
     pub fx_lighting: Option<ForgeFxLightingDoc>,
     pub fx_particles: Vec<CanvasParticleDot>,
     pub gameplay_draw: Option<Gameplay2dDrawState>,
@@ -165,6 +168,7 @@ impl Default for ProductSurfaceUi {
             tilemap_paint_active: false,
             actor_sprite_override: None,
             play_hud_line: None,
+            play_3d_banner: None,
             fx_lighting: None,
             fx_particles: Vec::new(),
             gameplay_draw: None,
@@ -889,18 +893,55 @@ impl SurfaceUi for ProductSurfaceUi {
                     .id(Id::from("play-3d-debug")),
                 );
             }
-            return container(
+            let col = if let Some((banner_text, is_victory)) = &self.play_3d_banner {
+                let is_win = *is_victory;
+                let banner = container(
+                    container(
+                        text(banner_text)
+                            .size(18)
+                            .color(Color::from_rgb(0.98, 0.99, 1.0)),
+                    )
+                    .padding([12, 22])
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.05, 0.07, 0.11, 0.92,
+                        ))),
+                        border: Border {
+                            color: if is_win {
+                                Color::from_rgb(0.28, 0.92, 0.56)
+                            } else {
+                                Color::from_rgb(0.96, 0.34, 0.32)
+                            },
+                            width: 2.0,
+                            radius: 8.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .id(Id::from("play-3d-banner"));
+                column![
+                    top_row,
+                    container(banner)
+                        .width(Length::Fill)
+                        .padding(14)
+                        .align_x(iced::alignment::Horizontal::Center),
+                    Space::new().width(Length::Fill).height(Length::Fill),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill)
+            } else {
                 column![
                     top_row,
                     Space::new().width(Length::Fill).height(Length::Fill)
                 ]
                 .width(Length::Fill)
-                .height(Length::Fill),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+                .height(Length::Fill)
+            };
+            return container(col)
+                .padding(12)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
         }
         if self.profile == ProjectProfileKind::Scene2D {
             return container(
@@ -1312,6 +1353,14 @@ pub enum StudioOverlayMsg {
     AudioToggleMute,
     AudioTestEvent(String),
     SaveInputAudioStudio,
+    OpenGameplay3dStudio,
+    CloseGameplay3dStudio,
+    Gameplay3dAddCrystal,
+    Gameplay3dRemoveCrystal,
+    Gameplay3dSetAtmosphere(Atmosphere3dPreset),
+    Gameplay3dCycleMaxHp,
+    Gameplay3dAdjustHazardSpeed(f32),
+    SaveGameplay3dStudio,
     TogglePlayDebug,
 }
 
@@ -1359,6 +1408,7 @@ pub struct StudioOverlayUi {
     pub char_studio: CharacterStudioState,
     pub rig_studio: RigStudioState,
     pub fx_studio: FxInputStudioState,
+    pub gameplay3d_studio: Gameplay3dStudioState,
     pub has_selection: bool,
     pub has_pending_preview: bool,
     pub is_view3d: bool,
@@ -1389,6 +1439,7 @@ impl Default for StudioOverlayUi {
             char_studio: CharacterStudioState::default(),
             rig_studio: RigStudioState::default(),
             fx_studio: FxInputStudioState::default(),
+            gameplay3d_studio: Gameplay3dStudioState::default(),
             has_selection: false,
             has_pending_preview: false,
             is_view3d: false,
@@ -1526,6 +1577,7 @@ impl SurfaceUi for StudioOverlayUi {
                     || self.rig_studio.modal_open
                     || self.fx_studio.fx_modal_open
                     || self.fx_studio.input_modal_open
+                    || self.gameplay3d_studio.modal_open
                     || self.tilemap.active_paint,
                 "studio-studios-toggle",
             ))
@@ -3380,6 +3432,119 @@ impl SurfaceUi for StudioOverlayUi {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .into()
+        } else if self.gameplay3d_studio.modal_open {
+            let gp_pop = tokens.clone();
+            let gp_sv = tokens.clone();
+            let gp_cls = tokens.clone();
+            let atmo_btn =
+                |preset: Atmosphere3dPreset, label: &'static str, id_name: &'static str| {
+                    let active = self.gameplay3d_studio.doc.atmosphere == preset;
+                    let tc = tokens.clone();
+                    container(
+                        button(text(label).size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::Gameplay3dSetAtmosphere(preset))
+                            .style(move |_, status| tc.button_tab_style(active, status)),
+                    )
+                    .id(Id::from(id_name))
+                };
+            let t_add = tokens.clone();
+            let t_rem = tokens.clone();
+            let t_hp = tokens.clone();
+            let t_spd = tokens.clone();
+            let spd = self
+                .gameplay3d_studio
+                .doc
+                .hazards
+                .first()
+                .map(|h| h.speed)
+                .unwrap_or(0.0);
+            let gp_col = column![
+                row![
+                    text("3D Gameplay & Atmosphere Studio").size(15),
+                    container(text("")).width(Length::Fill),
+                    container(
+                        button(text("Save & Apply").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::SaveGameplay3dStudio)
+                            .style(move |_, status| gp_sv.button_primary_style(status)),
+                    )
+                    .id(Id::from("gp3d-save")),
+                    container(
+                        button(text("Close").size(11))
+                            .padding([4, 9])
+                            .on_press(StudioOverlayMsg::CloseGameplay3dStudio)
+                            .style(move |_, status| gp_cls.button_secondary_style(status)),
+                    )
+                    .id(Id::from("close-gameplay3d-studio")),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text("Atmosphere:").size(12).color(tokens.muted_foreground),
+                    atmo_btn(Atmosphere3dPreset::Day, "Day", "gp3d-atmo-day"),
+                    atmo_btn(Atmosphere3dPreset::Dusk, "Dusk", "gp3d-atmo-dusk"),
+                    atmo_btn(Atmosphere3dPreset::Night, "Night", "gp3d-atmo-night"),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![text(format!(
+                    "Crystals: {}  |  Hazards: {} ({:.1} m/s)  |  Max HP: {}",
+                    self.gameplay3d_studio.doc.collectibles.len(),
+                    self.gameplay3d_studio.doc.hazards.len(),
+                    spd,
+                    self.gameplay3d_studio.doc.max_hp
+                ))
+                .size(12),],
+                row![
+                    container(
+                        button(text("+ Crystal").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::Gameplay3dAddCrystal)
+                            .style(move |_, status| t_add.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gp3d-add-crystal")),
+                    container(
+                        button(text("- Crystal").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::Gameplay3dRemoveCrystal)
+                            .style(move |_, status| t_rem.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gp3d-remove-crystal")),
+                    container(
+                        button(text("Cycle Max HP").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::Gameplay3dCycleMaxHp)
+                            .style(move |_, status| t_hp.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gp3d-cycle-hp")),
+                    container(
+                        button(text("Hazard +Speed").size(11))
+                            .padding([4, 10])
+                            .on_press(StudioOverlayMsg::Gameplay3dAdjustHazardSpeed(0.6))
+                            .style(move |_, status| t_spd.button_secondary_style(status)),
+                    )
+                    .id(Id::from("gp3d-hazard-faster")),
+                ]
+                .spacing(6),
+                text(&self.gameplay3d_studio.status)
+                    .size(11)
+                    .color(tokens.muted_foreground),
+            ]
+            .spacing(10);
+
+            container(
+                container(gp_col)
+                    .padding(16)
+                    .width(Length::Fixed(520.0))
+                    .style(move |_| gp_pop.surface_popover()),
+            )
+            .id(Id::from("gameplay3d-studio-modal"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
         } else if self.fx_studio.input_modal_open {
             let in_pop = tokens.clone();
             let in_sv = tokens.clone();
@@ -3625,6 +3790,17 @@ impl SurfaceUi for StudioOverlayUi {
                     )
                     .id(Id::from("open-input-studio")),
                 ]
+                .spacing(8),
+                row![container(
+                    button(text("3D Gameplay & Sky").size(12))
+                        .padding([7, 12])
+                        .on_press(StudioOverlayMsg::OpenGameplay3dStudio)
+                        .style({
+                            let tm_g3 = tokens.clone();
+                            move |_, status| tm_g3.button_secondary_style(status)
+                        }),
+                )
+                .id(Id::from("open-gameplay3d-studio")),]
                 .spacing(8),
             ]
             .spacing(10);
@@ -4544,12 +4720,16 @@ pub struct StudioRuntime {
     pub char_studio: CharacterStudioState,
     pub rig_studio: RigStudioState,
     pub fx_studio: FxInputStudioState,
+    pub gameplay3d_studio: Gameplay3dStudioState,
     pub app_data: AppDataStore,
     pub input_state: InputState2D,
     pub input_held_codes: BTreeSet<String>,
     pub play_debug: PlayDebugSnapshot,
     pub play_2d_world: Option<Play2dWorld>,
     pub play_3d_world: Option<Play3dWorld>,
+    pub play_gameplay_3d: Option<Gameplay3dRuntime>,
+    pub play_3d_atmosphere: Option<Atmosphere3dPreset>,
+    pub play_3d_beacon_light: Option<([f32; 3], [f32; 3], f32)>,
     pub play_3d_dynamic_visuals: Vec<DynamicVisual3d>,
     pub play_3d_camera_override: Option<([f32; 3], [f32; 3])>,
     pub play_anim_graph: Option<SpriteAnimGraph>,
@@ -4629,6 +4809,10 @@ impl StudioRuntime {
         let char_studio = CharacterStudioState::load_for_project(project_root);
         let rig_studio = RigStudioState::load_for_project(project_root);
         let fx_studio = FxInputStudioState::load_for_project(project_root);
+        let gameplay3d_studio = Gameplay3dStudioState::load_for_project(project_root);
+        let play_3d_atmosphere = (session.live.profile == ProjectProfileKind::View3d
+            && gameplay3d_studio.has_persisted_doc)
+            .then_some(gameplay3d_studio.doc.atmosphere);
         let app_data = AppDataStore::load_or_default(&project_root.join(DEFAULT_APP_DATA_REL));
         let gameplay_doc = (session.live.profile == ProjectProfileKind::Scene2D)
             .then(|| load_gameplay2d_doc(project_root))
@@ -4656,12 +4840,16 @@ impl StudioRuntime {
             char_studio,
             rig_studio,
             fx_studio,
+            gameplay3d_studio,
             app_data,
             input_state,
             input_held_codes: BTreeSet::new(),
             play_debug: PlayDebugSnapshot::default(),
             play_2d_world: None,
             play_3d_world: None,
+            play_gameplay_3d: None,
+            play_3d_atmosphere,
+            play_3d_beacon_light: None,
             play_3d_dynamic_visuals: Vec::new(),
             play_3d_camera_override: None,
             play_anim_graph: None,
@@ -4694,13 +4882,24 @@ impl StudioRuntime {
         }
         if key.eq_ignore_ascii_case("r") {
             if let Some(w) = self.play_3d_world.as_mut() {
-                w.reset();
-                self.play_3d_dynamic_visuals = w.hero_visuals();
+                if let Some(gp) = self.play_gameplay_3d.as_mut() {
+                    gp.reset();
+                    w.set_spawn(gp.doc.spawn_pos);
+                    w.reset();
+                    self.play_3d_dynamic_visuals = Self::compose_3d_play_visuals(w, Some(gp));
+                    self.play_3d_beacon_light = gp.dynamic_beacon_light();
+                    self.play_hud_summary = Some(gp.hud_summary());
+                    self.product_ui.play_3d_banner = None;
+                } else {
+                    w.reset();
+                    self.play_3d_dynamic_visuals = w.hero_visuals();
+                    self.play_3d_beacon_light = None;
+                    self.play_hud_summary = Some(format!(
+                        "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
+                        w.pos[0], w.pos[1], w.pos[2]
+                    ));
+                }
                 self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
-                self.play_hud_summary = Some(format!(
-                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
-                    w.pos[0], w.pos[1], w.pos[2]
-                ));
                 self.product_events_dispatched += 1;
                 self.sync_surfaces();
                 return;
@@ -4882,6 +5081,7 @@ impl StudioRuntime {
         self.rig_studio.modal_open = false;
         self.fx_studio.fx_modal_open = false;
         self.fx_studio.input_modal_open = false;
+        self.gameplay3d_studio.modal_open = false;
         self.workbench.rename_preview = None;
         self.sync_surfaces();
     }
@@ -5163,22 +5363,58 @@ impl StudioRuntime {
         }
     }
 
+    fn compose_3d_play_visuals(
+        world: &Play3dWorld,
+        gameplay: Option<&Gameplay3dRuntime>,
+    ) -> Vec<DynamicVisual3d> {
+        let mut visuals = world.hero_visuals();
+        if let Some(gp) = gameplay {
+            visuals.extend(gp.dynamic_visuals());
+        }
+        visuals
+    }
+
     pub fn ensure_play_3d_world(&mut self) {
         if self.session.live.profile != ProjectProfileKind::View3d {
             return;
         }
+        let disk_doc = load_gameplay3d_doc(&self.session.project.roots.root);
+        let active_doc = if self.gameplay3d_studio.has_persisted_doc {
+            Some(self.gameplay3d_studio.doc.clone())
+        } else {
+            disk_doc
+        };
+        if let Some(doc) = active_doc {
+            self.gameplay3d_studio.doc = doc.clone();
+            self.gameplay3d_studio.has_persisted_doc = true;
+            self.play_3d_atmosphere = Some(doc.atmosphere);
+            self.play_gameplay_3d = Some(Gameplay3dRuntime::from_doc(doc));
+        } else {
+            self.play_gameplay_3d = None;
+            self.play_3d_beacon_light = None;
+        }
+
         if let Ok(verified) = LanguagePort::verify_project(&self.session.project.source_files) {
             if let VerifiedKind::View3d { observed, .. } = verified.kind {
-                let world = Play3dWorld::from_observed_scene(&observed);
-                self.play_3d_dynamic_visuals = world.hero_visuals();
+                let mut world = Play3dWorld::from_observed_scene(&observed);
+                if let Some(gp) = self.play_gameplay_3d.as_ref() {
+                    world.set_spawn(gp.doc.spawn_pos);
+                    self.play_3d_dynamic_visuals = Self::compose_3d_play_visuals(&world, Some(gp));
+                    self.play_3d_beacon_light = gp.dynamic_beacon_light();
+                    self.play_hud_summary = Some(gp.hud_summary());
+                    self.product_ui.play_3d_banner = None;
+                } else {
+                    self.play_3d_dynamic_visuals = world.hero_visuals();
+                    self.play_hud_summary = Some(format!(
+                        "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | {} | WASD Move · Space Jump · RMB Orbit · Esc Exit",
+                        world.pos[0],
+                        world.pos[1],
+                        world.pos[2],
+                        if world.grounded { "GROUND" } else { "AIR" }
+                    ));
+                    self.product_ui.play_3d_banner = None;
+                }
                 self.play_3d_camera_override = Some((world.camera_eye, world.camera_target));
-                self.play_hud_summary = Some(format!(
-                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | {} | WASD Move · Space Jump · RMB Orbit · Esc Exit",
-                    world.pos[0],
-                    world.pos[1],
-                    world.pos[2],
-                    if world.grounded { "GROUND" } else { "AIR" }
-                ));
                 self.play_3d_world = Some(world);
             }
         }
@@ -5212,13 +5448,24 @@ impl StudioRuntime {
 
         if r_just_pressed {
             if let Some(w) = self.play_3d_world.as_mut() {
-                w.reset();
-                self.play_3d_dynamic_visuals = w.hero_visuals();
+                if let Some(gp) = self.play_gameplay_3d.as_mut() {
+                    gp.reset();
+                    w.set_spawn(gp.doc.spawn_pos);
+                    w.reset();
+                    self.play_3d_dynamic_visuals = Self::compose_3d_play_visuals(w, Some(gp));
+                    self.play_3d_beacon_light = gp.dynamic_beacon_light();
+                    self.play_hud_summary = Some(gp.hud_summary());
+                    self.product_ui.play_3d_banner = None;
+                } else {
+                    w.reset();
+                    self.play_3d_dynamic_visuals = w.hero_visuals();
+                    self.play_3d_beacon_light = None;
+                    self.play_hud_summary = Some(format!(
+                        "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
+                        w.pos[0], w.pos[1], w.pos[2]
+                    ));
+                }
                 self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
-                self.play_hud_summary = Some(format!(
-                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
-                    w.pos[0], w.pos[1], w.pos[2]
-                ));
             }
             self.sync_surfaces();
             return;
@@ -5233,35 +5480,69 @@ impl StudioRuntime {
             let _ = self.input_state.consume_buffered("jump");
         }
 
+        let gameplay_active = self
+            .play_gameplay_3d
+            .as_ref()
+            .map(|g| g.outcome == Gameplay3dOutcome::Playing)
+            .unwrap_or(true);
+
         let mut jumped = false;
         let mut hit_cue = false;
+        let mut pickup_cue = false;
+        let mut victory_cue = false;
         if let Some(w) = self.play_3d_world.as_mut() {
-            let res = w.step_fixed(dt, [mv[0], -mv[1]], jump);
-            jumped = res.jumped_just_now;
-            hit_cue = res.hit_wall_just_now || res.respawned_just_now;
-            self.play_3d_dynamic_visuals = w.hero_visuals();
+            let (pos_now, vel_now, grounded_now, yaw_now) = if gameplay_active {
+                let res = w.step_fixed(dt, [mv[0], -mv[1]], jump);
+                jumped = res.jumped_just_now;
+                hit_cue = res.hit_wall_just_now || res.respawned_just_now;
+                if res.respawned_just_now {
+                    if let Some(gp) = self.play_gameplay_3d.as_ref() {
+                        w.set_spawn(gp.active_checkpoint);
+                    }
+                }
+                (res.pos, res.velocity, res.grounded, res.facing_yaw)
+            } else {
+                (w.pos, [0.0, 0.0, 0.0], w.grounded, w.facing_yaw)
+            };
+
+            if let Some(gp) = self.play_gameplay_3d.as_mut() {
+                let ev = gp.step(dt, pos_now);
+                pickup_cue = !ev.picked_up.is_empty();
+                hit_cue |= ev.damaged;
+                victory_cue = ev.won || ev.checkpoint_activated.is_some();
+                self.play_3d_dynamic_visuals = Self::compose_3d_play_visuals(w, Some(gp));
+                self.play_3d_beacon_light = gp.dynamic_beacon_light();
+                self.play_hud_summary = Some(gp.hud_summary());
+                self.product_ui.play_3d_banner = gp
+                    .outcome_banner()
+                    .map(|msg| (msg, gp.outcome == Gameplay3dOutcome::Victory));
+            } else {
+                self.play_3d_dynamic_visuals = w.hero_visuals();
+                self.play_3d_beacon_light = None;
+                self.product_ui.play_3d_banner = None;
+                self.play_hud_summary = Some(format!(
+                    "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | {} | Steps {} | WASD Move · Space Jump · Esc Exit",
+                    pos_now[0],
+                    pos_now[1],
+                    pos_now[2],
+                    if grounded_now { "GROUND" } else { "AIR" },
+                    w.steps_total
+                ));
+            }
             self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
-            self.play_hud_summary = Some(format!(
-                "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | {} | Steps {} | WASD Move · Space Jump · Esc Exit",
-                res.pos[0],
-                res.pos[1],
-                res.pos[2],
-                if res.grounded { "GROUND" } else { "AIR" },
-                w.steps_total
-            ));
             self.play_debug.fps = (1.0 / dt.max(0.001)).clamp(1.0, 240.0);
             self.play_debug.frame_ms = dt * 1000.0;
             self.play_debug.step_count = w.steps_total;
-            self.play_debug.world_pos = [res.pos[0], res.pos[2]];
-            self.play_debug.velocity = [res.velocity[0], res.velocity[2]];
+            self.play_debug.world_pos = [pos_now[0], pos_now[2]];
+            self.play_debug.velocity = [vel_now[0], vel_now[2]];
             self.play_debug.move_vec = [mv[0], -mv[1]];
-            self.play_debug.grounded = res.grounded;
+            self.play_debug.grounded = grounded_now;
             self.play_debug.anim_clip = if mv[0].abs() > 0.01 || mv[1].abs() > 0.01 {
                 "run3d".into()
             } else {
                 "idle3d".into()
             };
-            self.play_debug.facing = format!("{:.0}°", res.facing_yaw.to_degrees());
+            self.play_debug.facing = format!("{:.0}°", yaw_now.to_degrees());
             self.play_debug.collider_boxes = w
                 .colliders
                 .iter()
@@ -5279,8 +5560,14 @@ impl StudioRuntime {
         if jumped {
             self.trigger_audio_event("jump");
         }
+        if pickup_cue {
+            self.trigger_audio_event("pickup");
+        }
         if hit_cue {
             self.trigger_audio_event("hit");
+        }
+        if victory_cue {
+            self.trigger_audio_event("victory");
         }
         self.sync_surfaces();
     }
@@ -5546,12 +5833,15 @@ impl StudioRuntime {
         if self.session.dispatcher.mode != InteractionMode::Play {
             self.play_2d_world = None;
             self.play_3d_world = None;
+            self.play_gameplay_3d = None;
+            self.play_3d_beacon_light = None;
             self.play_3d_dynamic_visuals.clear();
             self.play_3d_camera_override = None;
             self.play_anim_graph = None;
             self.play_actor_frame = None;
             self.play_hud_summary = None;
             self.play_gameplay = None;
+            self.product_ui.play_3d_banner = None;
             if let Some(vp) = self.pre_play_viewport.take() {
                 self.session.viewport = vp;
             }
@@ -5642,6 +5932,7 @@ impl StudioRuntime {
         self.overlay_ui.char_studio = self.char_studio.clone();
         self.overlay_ui.rig_studio = self.rig_studio.clone();
         self.overlay_ui.fx_studio = self.fx_studio.clone();
+        self.overlay_ui.gameplay3d_studio = self.gameplay3d_studio.clone();
         self.overlay_ui.sync_from_session(&self.session);
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
@@ -5809,6 +6100,8 @@ impl StudioRuntime {
                 if mode == InteractionMode::Play {
                     self.play_2d_world = None;
                     self.play_3d_world = None;
+                    self.play_gameplay_3d = None;
+                    self.play_3d_beacon_light = None;
                     self.play_3d_dynamic_visuals.clear();
                     self.play_3d_camera_override = None;
                     self.play_anim_graph = None;
@@ -5819,6 +6112,7 @@ impl StudioRuntime {
                     self.rig_studio.modal_open = false;
                     self.fx_studio.fx_modal_open = false;
                     self.fx_studio.input_modal_open = false;
+                    self.gameplay3d_studio.modal_open = false;
                     self.input_held_codes.clear();
                     self.input_state = InputState2D::new(self.fx_studio.input_doc.clone());
                     self.play_debug.recent_events.clear();
@@ -5858,8 +6152,11 @@ impl StudioRuntime {
                 } else {
                     self.play_2d_world = None;
                     self.play_3d_world = None;
+                    self.play_gameplay_3d = None;
+                    self.play_3d_beacon_light = None;
                     self.play_3d_dynamic_visuals.clear();
                     self.play_3d_camera_override = None;
+                    self.product_ui.play_3d_banner = None;
                     self.play_anim_graph = None;
                     self.play_actor_frame = None;
                     self.play_hud_summary = None;
@@ -6648,6 +6945,55 @@ impl StudioRuntime {
                     Err(err) => self.fx_studio.status = format!("FX save failed: {err}"),
                 }
             }
+            StudioOverlayMsg::OpenGameplay3dStudio => {
+                self.overlay_ui.studios_menu_open = false;
+                self.overlay_ui.settings_open = false;
+                self.export_modal.open = false;
+                self.tilemap.tileset_modal_open = false;
+                self.anim_studio.modal_open = false;
+                self.char_studio.foundry_open = false;
+                self.char_studio.wardrobe_open = false;
+                self.rig_studio.modal_open = false;
+                self.fx_studio.fx_modal_open = false;
+                self.fx_studio.input_modal_open = false;
+                self.gameplay3d_studio.modal_open = true;
+            }
+            StudioOverlayMsg::CloseGameplay3dStudio => {
+                self.gameplay3d_studio.modal_open = false;
+            }
+            StudioOverlayMsg::Gameplay3dAddCrystal => {
+                self.gameplay3d_studio.add_crystal();
+            }
+            StudioOverlayMsg::Gameplay3dRemoveCrystal => {
+                self.gameplay3d_studio.remove_last_crystal();
+            }
+            StudioOverlayMsg::Gameplay3dSetAtmosphere(preset) => {
+                self.gameplay3d_studio.set_atmosphere(preset);
+                self.play_3d_atmosphere = Some(preset);
+            }
+            StudioOverlayMsg::Gameplay3dCycleMaxHp => {
+                self.gameplay3d_studio.cycle_max_hp();
+            }
+            StudioOverlayMsg::Gameplay3dAdjustHazardSpeed(delta) => {
+                self.gameplay3d_studio.adjust_hazard_speed(delta);
+            }
+            StudioOverlayMsg::SaveGameplay3dStudio => {
+                let root = self.session.project.roots.root.clone();
+                match self.gameplay3d_studio.save_to_project(&root) {
+                    Ok(_) => {
+                        self.play_3d_atmosphere = Some(self.gameplay3d_studio.doc.atmosphere);
+                        if let Ok(bytes) = std::fs::read(root.join(DEFAULT_GAMEPLAY3D_REL)) {
+                            self.session
+                                .project
+                                .asset_files
+                                .insert(DEFAULT_GAMEPLAY3D_REL.to_string(), bytes);
+                        }
+                    }
+                    Err(err) => {
+                        self.gameplay3d_studio.status = format!("Save failed: {err}");
+                    }
+                }
+            }
             StudioOverlayMsg::OpenInputMapStudio => {
                 self.overlay_ui.studios_menu_open = false;
                 self.overlay_ui.settings_open = false;
@@ -6658,6 +7004,7 @@ impl StudioRuntime {
                 self.char_studio.wardrobe_open = false;
                 self.rig_studio.modal_open = false;
                 self.fx_studio.fx_modal_open = false;
+                self.gameplay3d_studio.modal_open = false;
                 self.fx_studio.input_modal_open = true;
             }
             StudioOverlayMsg::CloseInputMapStudio => {
@@ -8637,6 +8984,22 @@ fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
         "fx-add-light" => Some(StudioOverlayMsg::FxAddTorch),
         "fx-clear-lights" => Some(StudioOverlayMsg::FxClearExtraLights),
         "fx-step-preview" => Some(StudioOverlayMsg::FxStepPreview),
+        "open-gameplay3d-studio" => Some(StudioOverlayMsg::OpenGameplay3dStudio),
+        "close-gameplay3d-studio" => Some(StudioOverlayMsg::CloseGameplay3dStudio),
+        "gp3d-add-crystal" => Some(StudioOverlayMsg::Gameplay3dAddCrystal),
+        "gp3d-remove-crystal" => Some(StudioOverlayMsg::Gameplay3dRemoveCrystal),
+        "gp3d-atmo-day" => Some(StudioOverlayMsg::Gameplay3dSetAtmosphere(
+            Atmosphere3dPreset::Day,
+        )),
+        "gp3d-atmo-dusk" => Some(StudioOverlayMsg::Gameplay3dSetAtmosphere(
+            Atmosphere3dPreset::Dusk,
+        )),
+        "gp3d-atmo-night" => Some(StudioOverlayMsg::Gameplay3dSetAtmosphere(
+            Atmosphere3dPreset::Night,
+        )),
+        "gp3d-cycle-hp" => Some(StudioOverlayMsg::Gameplay3dCycleMaxHp),
+        "gp3d-hazard-faster" => Some(StudioOverlayMsg::Gameplay3dAdjustHazardSpeed(0.6)),
+        "gp3d-save" => Some(StudioOverlayMsg::SaveGameplay3dStudio),
         "open-input-studio" => Some(StudioOverlayMsg::OpenInputMapStudio),
         "close-input-studio" => Some(StudioOverlayMsg::CloseInputMapStudio),
         "input-save" => Some(StudioOverlayMsg::SaveInputAudioStudio),

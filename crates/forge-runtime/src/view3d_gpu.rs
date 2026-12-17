@@ -1,6 +1,7 @@
 //! PLAN-011: Native AGE `view-3d` GPU viewport session with strict same-frame
 //! raycast synchronization (`agp::render3d::lighting_env` + `MeshPipeline` + `raycast`).
 
+use crate::gameplay3d::Atmosphere3dPreset;
 use crate::language::{LanguagePort, SourceDiagnostic, VerifiedKind};
 use crate::physics3d::{
     extract_colliders_from_scene, ColliderBox3d, DynamicPrimitiveKind, DynamicVisual3d,
@@ -179,6 +180,13 @@ pub struct View3dGpuSession {
     orbit_distance: f32,
     base_primitives: Vec<BasePrimitiveVisual>,
     static_colliders: Vec<ColliderBox3d>,
+    base_hemisphere: Option<HemisphereLightDef>,
+    base_directionals: Vec<DirLightDef>,
+    base_points: Vec<PointLightDef>,
+    base_sky: Option<SkyDef>,
+    base_fog: Option<FogDef>,
+    atmosphere_override: Option<Atmosphere3dPreset>,
+    dynamic_point_light: Option<([f32; 3], [f32; 3], f32)>,
     highlighted_instance: Option<String>,
     gizmo_key: (String, String),
     dynamic_mesh_keys: BTreeMap<DynamicPrimitiveKind, (String, String)>,
@@ -308,6 +316,12 @@ impl View3dGpuSession {
             tr.active_sessions.fetch_add(1, Ordering::SeqCst);
         }
 
+        let base_hemisphere = projected.frame.hemisphere;
+        let base_directionals = projected.frame.directionals.clone();
+        let base_points = projected.frame.points.clone();
+        let base_sky = projected.frame.sky;
+        let base_fog = projected.frame.fog;
+
         let (orbit_yaw, orbit_pitch, orbit_distance) = orbit_from_camera(&projected.camera);
         Ok(Self {
             gpu,
@@ -321,6 +335,13 @@ impl View3dGpuSession {
             orbit_distance,
             base_primitives: projected.base_primitives,
             static_colliders: projected.static_colliders,
+            base_hemisphere,
+            base_directionals,
+            base_points,
+            base_sky,
+            base_fog,
+            atmosphere_override: None,
+            dynamic_point_light: None,
             highlighted_instance: None,
             gizmo_key,
             dynamic_mesh_keys,
@@ -384,8 +405,16 @@ impl View3dGpuSession {
         self.orbit_distance = dist;
         self.base_primitives = projected.base_primitives;
         self.static_colliders = projected.static_colliders;
+        self.base_hemisphere = self.frame.hemisphere;
+        self.base_directionals = self.frame.directionals.clone();
+        self.base_points = self.frame.points.clone();
+        self.base_sky = self.frame.sky;
+        self.base_fog = self.frame.fog;
         self.instances = projected.instances;
         self.revision_seq = revision_seq;
+        if self.atmosphere_override.is_some() || self.dynamic_point_light.is_some() {
+            self.apply_atmosphere_and_lights()?;
+        }
         if !self.dynamic_visuals.is_empty() {
             self.rebuild_batches()?;
         }
@@ -755,6 +784,84 @@ impl View3dGpuSession {
         }
         self.dynamic_visuals.clear();
         self.rebuild_batches()
+    }
+
+    pub fn set_atmosphere_override(
+        &mut self,
+        preset: Option<Atmosphere3dPreset>,
+    ) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        if self.atmosphere_override == preset {
+            return Ok(());
+        }
+        self.atmosphere_override = preset;
+        self.apply_atmosphere_and_lights()
+    }
+
+    pub fn set_dynamic_point_light(
+        &mut self,
+        light: Option<([f32; 3], [f32; 3], f32)>,
+    ) -> Result<(), View3dGpuError> {
+        if self.closed {
+            return Err(View3dGpuError::Closed);
+        }
+        if self.dynamic_point_light == light {
+            return Ok(());
+        }
+        self.dynamic_point_light = light;
+        self.apply_atmosphere_and_lights()
+    }
+
+    fn apply_atmosphere_and_lights(&mut self) -> Result<(), View3dGpuError> {
+        if let Some(preset) = self.atmosphere_override {
+            let (
+                hemi_sky,
+                hemi_ground,
+                hemi_energy,
+                sun_dir,
+                sun_color,
+                sun_energy,
+                turbidity,
+                rayleigh,
+                sky_exposure,
+                fog_color,
+                fog_density,
+            ) = preset.atmosphere_params();
+            self.frame.hemisphere = Some(
+                HemisphereLightDef::admit(hemi_sky, hemi_ground, hemi_energy)
+                    .map_err(|e| View3dGpuError::Scene(e.to_string()))?,
+            );
+            let sun = DirLightDef::admit(sun_dir, sun_color, sun_energy)
+                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+            self.frame.directionals = vec![sun];
+            self.frame.sky = Some(
+                SkyDef::admit(sun_dir, turbidity, rayleigh, 0.006, 0.8, sky_exposure)
+                    .map_err(|e| View3dGpuError::Scene(e.to_string()))?,
+            );
+            self.frame.fog = Some(
+                FogDef::admit("exp2", fog_color, 8.0, 90.0, fog_density, 0.0, 20.0)
+                    .map_err(|e| View3dGpuError::Scene(e.to_string()))?,
+            );
+        } else {
+            self.frame.hemisphere = self.base_hemisphere;
+            self.frame.directionals = self.base_directionals.clone();
+            self.frame.sky = self.base_sky;
+            self.frame.fog = self.base_fog;
+        }
+
+        let mut points = self.base_points.clone();
+        if let Some((pos, color, energy)) = self.dynamic_point_light {
+            let pt = PointLightDef::admit(pos, color, energy.clamp(0.0, 8.0), 18.0, 2.0)
+                .map_err(|e| View3dGpuError::Scene(e.to_string()))?;
+            points.push(pt);
+        }
+        self.frame.points = points;
+        self.pipeline
+            .set_lighting_env_frame(&self.gpu, Some(self.frame.clone()))
+            .map_err(|e| View3dGpuError::Renderer(RendererError::ReportIo(e.to_string())))?;
+        Ok(())
     }
 
     pub fn camera_eye_target(&self) -> ([f32; 3], [f32; 3]) {
