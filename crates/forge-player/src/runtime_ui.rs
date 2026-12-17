@@ -13,7 +13,7 @@ use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use agp::render2d::tileset::TileSetV2;
 use agp::renderer::capture::capture_png;
-use agp::renderer::composition::FullScreenBlit;
+use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::{GpuDevice, OffscreenTarget, WindowTarget};
 use autographics_auto_driver::authoring::document::Layer;
 use autographics_auto_driver::authoring::gfx_host_arms::HostRow;
@@ -1587,47 +1587,153 @@ pub(crate) fn run_offscreen_smoke_frames(
     let (texts, tick_world, gameplay_summary, app_summary, png_bytes, rgba_raw) = match &mut runtime
     {
         ColdRuntime::Scene3d(scene) => {
-            for msg in &send_messages {
-                scene
-                    .session
-                    .send(&mut scene.runtime, msg)
-                    .map_err(PlayerError::Runtime)?;
-                scene
-                    .session
-                    .advance(&mut scene.runtime, 0.016)
-                    .map_err(PlayerError::Runtime)?;
-                scene.apply_glb_overrides()?;
-                events_dispatched.push(msg.clone());
-            }
-            for _ in 0..n {
-                scene
-                    .session
-                    .advance(&mut scene.runtime, 0.016)
-                    .map_err(PlayerError::Runtime)?;
-                scene.apply_glb_overrides()?;
-                scene
+            if scene.has_gameplay() {
+                let pw = width.max(320);
+                let ph = height.max(240);
+                let _ = scene
                     .runtime
-                    .frame(None, &Default::default())
-                    .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                    .resize_surface(scene.session.surface(), [pw as f32, ph as f32]);
+                scene.aspect = (pw as f32 / ph as f32).max(0.1);
+                let mut prev_r = false;
+                for f in 0..n {
+                    let mut keys = HashSet::new();
+                    for (sf, ef, k) in &input_script {
+                        if f >= *sf && f <= *ef {
+                            keys.insert(k.clone());
+                        }
+                    }
+                    let r_now = keys.contains("r");
+                    if r_now && !prev_r {
+                        scene.restart_gameplay()?;
+                    }
+                    prev_r = r_now;
+                    scene.step_gameplay(&keys, 1.0 / 60.0)?;
+                    scene
+                        .runtime
+                        .frame(None, &Default::default())
+                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                }
+                let composite = {
+                    let gpu = scene.runtime.gpu();
+                    let logical = Size::new(pw as f32, ph as f32);
+                    let mut hud_surface = IcedSurface::new(gpu, logical, 1.0)
+                        .map_err(|e| PlayerError::Runtime(format!("3d hud surface: {e}")))?;
+                    let mut hud_ui = Scene3dHudOverlay {
+                        gameplay_hud: scene.gameplay_hud(),
+                        gameplay_banner: scene.gameplay_banner(),
+                    };
+                    let _ = hud_surface.frame(&mut hud_ui, &[], mouse::Cursor::Unavailable);
+                    let composite_target = OffscreenTarget::new_sampled(gpu, pw, ph)
+                        .map_err(|e| PlayerError::Runtime(format!("3d composite target: {e}")))?;
+                    let portal = PortalQuadPipeline::new(gpu.device(), OffscreenTarget::FORMAT);
+                    let view_3d =
+                        scene
+                            .runtime
+                            .target(scene.session.surface())
+                            .ok_or_else(|| {
+                                PlayerError::Runtime("Scene3d smoke target missing".into())
+                            })?;
+                    let mut encoder =
+                        gpu.device()
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("forge-player 3d gameplay composite"),
+                            });
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("forge-player 3d composite pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: composite_target.view(),
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        });
+                        let parent_size = [pw as f32, ph as f32];
+                        let rect = [0.0, 0.0, parent_size[0], parent_size[1]];
+                        portal.draw(
+                            gpu.device(),
+                            gpu.queue(),
+                            &mut pass,
+                            view_3d.view(),
+                            rect,
+                            Some(rect),
+                            parent_size,
+                        );
+                        portal.draw(
+                            gpu.device(),
+                            gpu.queue(),
+                            &mut pass,
+                            hud_surface.content(),
+                            rect,
+                            Some(rect),
+                            parent_size,
+                        );
+                    }
+                    gpu.queue().submit([encoder.finish()]);
+                    gpu.wait_idle();
+                    capture_png(gpu, &composite_target)
+                        .map_err(|e| PlayerError::Runtime(format!("capture 3d composite: {e}")))?
+                };
+                events_dispatched.push("gameplay3d".into());
+                (
+                    vec![format!(
+                        "Scene3d {backend:?} gameplay rendered {n} GPU frames"
+                    )],
+                    None,
+                    scene.gameplay_hud(),
+                    None,
+                    composite.0,
+                    composite.1.into_raw(),
+                )
+            } else {
+                for msg in &send_messages {
+                    scene
+                        .session
+                        .send(&mut scene.runtime, msg)
+                        .map_err(PlayerError::Runtime)?;
+                    scene
+                        .session
+                        .advance(&mut scene.runtime, 0.016)
+                        .map_err(PlayerError::Runtime)?;
+                    scene.apply_glb_overrides()?;
+                    events_dispatched.push(msg.clone());
+                }
+                for _ in 0..n {
+                    scene
+                        .session
+                        .advance(&mut scene.runtime, 0.016)
+                        .map_err(PlayerError::Runtime)?;
+                    scene.apply_glb_overrides()?;
+                    scene
+                        .runtime
+                        .frame(None, &Default::default())
+                        .map_err(|e| PlayerError::Runtime(e.to_string()))?;
+                }
+                let (_digest, png, _w, _h) = scene
+                    .runtime
+                    .capture(scene.session.surface(), "smoke")
+                    .ok_or_else(|| {
+                        PlayerError::Runtime("Scene3d smoke capture returned no frame".into())
+                    })?;
+                let img = image::load_from_memory(&png)
+                    .map_err(|e| PlayerError::Runtime(format!("decode Scene3d PNG: {e}")))?
+                    .to_rgba8();
+                events_dispatched.push("advance".into());
+                (
+                    vec![format!("Scene3d {backend:?} rendered {n} GPU frames")],
+                    None,
+                    None,
+                    None,
+                    png,
+                    img.into_raw(),
+                )
             }
-            let (_digest, png, _w, _h) = scene
-                .runtime
-                .capture(scene.session.surface(), "smoke")
-                .ok_or_else(|| {
-                    PlayerError::Runtime("Scene3d smoke capture returned no frame".into())
-                })?;
-            let img = image::load_from_memory(&png)
-                .map_err(|e| PlayerError::Runtime(format!("decode Scene3d PNG: {e}")))?
-                .to_rgba8();
-            events_dispatched.push("advance".into());
-            (
-                vec![format!("Scene3d {backend:?} rendered {n} GPU frames")],
-                None,
-                None,
-                None,
-                png,
-                img.into_raw(),
-            )
         }
         ColdRuntime::Widget(widget) => {
             let gpu = GpuDevice::new()
@@ -1859,6 +1965,79 @@ pub fn run_windowed(
     Ok(())
 }
 
+struct Scene3dHudOverlay {
+    gameplay_hud: Option<String>,
+    gameplay_banner: Option<(String, bool)>,
+}
+
+impl SurfaceUi for Scene3dHudOverlay {
+    type Message = PlayerUiMsg;
+
+    fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        let mut root_col = column![].padding(12).spacing(12);
+        if let Some(hud) = &self.gameplay_hud {
+            let badge = container(text(hud).size(13).color(Color::from_rgb(0.95, 0.97, 1.0)))
+                .padding([7, 14])
+                .style(|_| iced::widget::container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.05, 0.07, 0.11, 0.88))),
+                    border: Border {
+                        color: Color::from_rgb(0.36, 0.68, 0.98),
+                        width: 1.5,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                });
+            root_col = root_col.push(badge);
+        }
+        if let Some((banner_text, is_victory)) = &self.gameplay_banner {
+            let is_win = *is_victory;
+            let banner = container(
+                text(banner_text)
+                    .size(18)
+                    .color(Color::from_rgb(0.98, 0.99, 1.0)),
+            )
+            .padding([12, 24])
+            .style(move |_| iced::widget::container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.05, 0.07, 0.11, 0.92))),
+                border: Border {
+                    color: if is_win {
+                        Color::from_rgb(0.28, 0.92, 0.56)
+                    } else {
+                        Color::from_rgb(0.96, 0.34, 0.32)
+                    },
+                    width: 2.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+            root_col = root_col.push(
+                container(banner)
+                    .width(Length::Fill)
+                    .padding(14)
+                    .align_x(iced::alignment::Horizontal::Center),
+            );
+        }
+        container(root_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn update(&mut self, _message: Self::Message) {}
+
+    fn background(&self) -> Color {
+        Color::TRANSPARENT
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 enum WindowGfx {
     Iced {
         gpu: Box<GpuDevice>,
@@ -1871,6 +2050,9 @@ enum WindowGfx {
     Scene3d {
         target: Box<WindowTarget>,
         blit: FullScreenBlit,
+        portal: PortalQuadPipeline,
+        hud_surface: Box<IcedSurface>,
+        hud_ui: Box<Scene3dHudOverlay>,
     },
 }
 
@@ -1999,10 +2181,24 @@ impl ApplicationHandler for WindowedPlayerApp {
                 let _ = scene
                     .runtime
                     .resize_surface(scene.session.surface(), [pw as f32, ph as f32]);
+                scene.aspect = (pw as f32 / ph as f32).max(0.1);
                 let blit = FullScreenBlit::new(scene.runtime.gpu().device(), target.format());
+                let portal = PortalQuadPipeline::new(scene.runtime.gpu().device(), target.format());
+                let logical = Size::new(pw as f32 / scale, ph as f32 / scale);
+                let Ok(hud_surface) = IcedSurface::new(scene.runtime.gpu(), logical, scale) else {
+                    event_loop.exit();
+                    return;
+                };
+                let hud_ui = Scene3dHudOverlay {
+                    gameplay_hud: scene.gameplay_hud(),
+                    gameplay_banner: scene.gameplay_banner(),
+                };
                 WindowGfx::Scene3d {
                     target: Box::new(target),
                     blit,
+                    portal,
+                    hud_surface: Box::new(hud_surface),
+                    hud_ui: Box::new(hud_ui),
                 }
             }
             ColdRuntime::Widget(widget) => {
@@ -2138,12 +2334,28 @@ impl ApplicationHandler for WindowedPlayerApp {
                     .unwrap_or(1.0);
                 if let (Some(gfx), Some(rt)) = (self.gfx.as_mut(), self.runtime.as_mut()) {
                     match (gfx, rt) {
-                        (WindowGfx::Scene3d { target, .. }, ColdRuntime::Scene3d(scene)) => {
+                        (
+                            WindowGfx::Scene3d {
+                                target,
+                                hud_surface,
+                                ..
+                            },
+                            ColdRuntime::Scene3d(scene),
+                        ) => {
                             let _ = target.handle_resize(scene.runtime.gpu(), w, h);
                             let _ = scene
                                 .runtime
                                 .resize_surface(scene.session.surface(), [w as f32, h as f32]);
-                            let _ = scene.apply_glb_overrides();
+                            scene.aspect = (w as f32 / h as f32).max(0.1);
+                            let _ = hud_surface.resize(
+                                scene.runtime.gpu(),
+                                Size::new(w as f32 / scale, h as f32 / scale),
+                            );
+                            if scene.has_gameplay() {
+                                let _ = scene.apply_gameplay_frame();
+                            } else {
+                                let _ = scene.apply_glb_overrides();
+                            }
                         }
                         (
                             WindowGfx::Iced {
@@ -2172,6 +2384,12 @@ impl ApplicationHandler for WindowedPlayerApp {
                 self.cursor = [nx, ny];
                 self.last_cursor = [nx, ny];
                 if self.right_dragging {
+                    if let Some(ColdRuntime::Scene3d(scene)) = self.runtime.as_mut() {
+                        if let Some(pw) = scene.play_world.as_mut() {
+                            pw.orbit_camera(-dx * 0.008, dy * 0.006);
+                            return;
+                        }
+                    }
                     self.cam_yaw += dx * 0.01;
                     self.cam_pitch = (self.cam_pitch + dy * 0.01).clamp(-1.40, 1.40);
                     self.cam_dirty = true;
@@ -2267,36 +2485,44 @@ impl ApplicationHandler for WindowedPlayerApp {
                         }
                     }
                     Some(ColdRuntime::Scene3d(scene)) => {
-                        let fwd = (self.cam_target - scene3d_eye).normalize_or_zero();
-                        let right = fwd.cross(Vec3::Y).normalize_or_zero();
-                        match &event.logical_key {
-                            Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
-                                "w" => {
-                                    self.cam_target += fwd * 0.4;
-                                    self.cam_dirty = true;
-                                }
-                                "s" => {
-                                    self.cam_target -= fwd * 0.4;
-                                    self.cam_dirty = true;
-                                }
-                                "a" => {
-                                    self.cam_target -= right * 0.4;
-                                    self.cam_dirty = true;
-                                }
-                                "d" => {
-                                    self.cam_target += right * 0.4;
-                                    self.cam_dirty = true;
-                                }
-                                _ => {}
-                            },
-                            Key::Named(NamedKey::Space) | Key::Named(NamedKey::Enter) => {
-                                for candidate in ["Sunset", "Pulse", "Action"] {
-                                    if scene.session.send(&mut scene.runtime, candidate).is_ok() {
-                                        break;
+                        if scene.has_gameplay() {
+                            if matches!(&event.logical_key, Key::Character(ch) if ch.eq_ignore_ascii_case("r"))
+                            {
+                                let _ = scene.restart_gameplay();
+                            }
+                        } else {
+                            let fwd = (self.cam_target - scene3d_eye).normalize_or_zero();
+                            let right = fwd.cross(Vec3::Y).normalize_or_zero();
+                            match &event.logical_key {
+                                Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
+                                    "w" => {
+                                        self.cam_target += fwd * 0.4;
+                                        self.cam_dirty = true;
+                                    }
+                                    "s" => {
+                                        self.cam_target -= fwd * 0.4;
+                                        self.cam_dirty = true;
+                                    }
+                                    "a" => {
+                                        self.cam_target -= right * 0.4;
+                                        self.cam_dirty = true;
+                                    }
+                                    "d" => {
+                                        self.cam_target += right * 0.4;
+                                        self.cam_dirty = true;
+                                    }
+                                    _ => {}
+                                },
+                                Key::Named(NamedKey::Space) | Key::Named(NamedKey::Enter) => {
+                                    for candidate in ["Sunset", "Pulse", "Action"] {
+                                        if scene.session.send(&mut scene.runtime, candidate).is_ok()
+                                        {
+                                            break;
+                                        }
                                     }
                                 }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
                     _ => {}
@@ -2324,24 +2550,105 @@ impl ApplicationHandler for WindowedPlayerApp {
                 let events = std::mem::take(&mut self.pending_events);
 
                 match (gfx, rt) {
-                    (WindowGfx::Scene3d { target, blit }, ColdRuntime::Scene3d(scene)) => {
-                        if let Some((eye, tgt)) = desired_eye {
-                            scene.session.set_camera_pose_override(Some((eye, tgt)));
-                        }
-                        let _ = scene.session.advance(&mut scene.runtime, 0.016);
-                        let _ = scene.apply_glb_overrides();
-                        let _ = scene.runtime.frame(None, &Default::default());
-                        if let Some(off) = scene.runtime.target(scene.session.surface()) {
-                            let gpu = scene.runtime.gpu();
-                            let _ = target.present_frame(gpu, |view| {
-                                let mut encoder = gpu.device().create_command_encoder(
-                                    &wgpu::CommandEncoderDescriptor {
-                                        label: Some("forge-player 3d blit"),
-                                    },
-                                );
-                                blit.blit(gpu.device(), &mut encoder, view, off.view());
-                                gpu.queue().submit([encoder.finish()]);
-                            });
+                    (
+                        WindowGfx::Scene3d {
+                            target,
+                            blit,
+                            portal,
+                            hud_surface,
+                            hud_ui,
+                        },
+                        ColdRuntime::Scene3d(scene),
+                    ) => {
+                        if scene.has_gameplay() {
+                            let now = Instant::now();
+                            let dt = self
+                                .last_tick
+                                .map(|prev| {
+                                    now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05)
+                                })
+                                .unwrap_or(1.0 / 60.0);
+                            self.last_tick = Some(now);
+                            let _ = scene.step_gameplay(&self.pressed_keys, dt);
+                            let _ = scene.runtime.frame(None, &Default::default());
+                            hud_ui.gameplay_hud = scene.gameplay_hud();
+                            hud_ui.gameplay_banner = scene.gameplay_banner();
+                            let _ = hud_surface.frame(hud_ui.as_mut(), &events, logical_cursor);
+                            if let Some(off) = scene.runtime.target(scene.session.surface()) {
+                                let gpu = scene.runtime.gpu();
+                                let win_size = win.inner_size();
+                                let parent_size =
+                                    [win_size.width.max(1) as f32, win_size.height.max(1) as f32];
+                                let rect = [0.0, 0.0, parent_size[0], parent_size[1]];
+                                let _ = target.present_frame(gpu, |view| {
+                                    let mut encoder = gpu.device().create_command_encoder(
+                                        &wgpu::CommandEncoderDescriptor {
+                                            label: Some("forge-player 3d gameplay present"),
+                                        },
+                                    );
+                                    {
+                                        let mut pass = encoder.begin_render_pass(
+                                            &wgpu::RenderPassDescriptor {
+                                                label: Some("forge-player 3d gameplay pass"),
+                                                color_attachments: &[Some(
+                                                    wgpu::RenderPassColorAttachment {
+                                                        view,
+                                                        resolve_target: None,
+                                                        ops: wgpu::Operations {
+                                                            load: wgpu::LoadOp::Clear(
+                                                                wgpu::Color::BLACK,
+                                                            ),
+                                                            store: wgpu::StoreOp::Store,
+                                                        },
+                                                        depth_slice: None,
+                                                    },
+                                                )],
+                                                depth_stencil_attachment: None,
+                                                timestamp_writes: None,
+                                                occlusion_query_set: None,
+                                            },
+                                        );
+                                        portal.draw(
+                                            gpu.device(),
+                                            gpu.queue(),
+                                            &mut pass,
+                                            off.view(),
+                                            rect,
+                                            Some(rect),
+                                            parent_size,
+                                        );
+                                        portal.draw(
+                                            gpu.device(),
+                                            gpu.queue(),
+                                            &mut pass,
+                                            hud_surface.content(),
+                                            rect,
+                                            Some(rect),
+                                            parent_size,
+                                        );
+                                    }
+                                    gpu.queue().submit([encoder.finish()]);
+                                });
+                            }
+                        } else {
+                            if let Some((eye, tgt)) = desired_eye {
+                                scene.session.set_camera_pose_override(Some((eye, tgt)));
+                            }
+                            let _ = scene.session.advance(&mut scene.runtime, 0.016);
+                            let _ = scene.apply_glb_overrides();
+                            let _ = scene.runtime.frame(None, &Default::default());
+                            if let Some(off) = scene.runtime.target(scene.session.surface()) {
+                                let gpu = scene.runtime.gpu();
+                                let _ = target.present_frame(gpu, |view| {
+                                    let mut encoder = gpu.device().create_command_encoder(
+                                        &wgpu::CommandEncoderDescriptor {
+                                            label: Some("forge-player 3d blit"),
+                                        },
+                                    );
+                                    blit.blit(gpu.device(), &mut encoder, view, off.view());
+                                    gpu.queue().submit([encoder.finish()]);
+                                });
+                            }
                         }
                     }
                     (

@@ -129,6 +129,21 @@ pub struct BundleGameplay2d {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BundleCollider3d {
+    pub name: String,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub is_solid: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BundleGameplay3d {
+    pub gameplay_path: String,
+    #[serde(default)]
+    pub colliders: Vec<BundleCollider3d>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BundleUiPresentation {
     pub theme_family: String,
     pub theme_mode: String,
@@ -210,6 +225,8 @@ pub struct StandaloneBundleManifest {
     pub fx_config: Option<BundleFxConfig2d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gameplay_2d: Option<BundleGameplay2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gameplay_3d: Option<BundleGameplay3d>,
 }
 
 fn sync_bundle_asset_ext(
@@ -430,6 +447,70 @@ fn copy_and_detect_gameplay_2d(
     Ok(Some(BundleGameplay2d { gameplay_path }))
 }
 
+fn copy_and_detect_gameplay_3d(
+    req: &OutputRequest,
+    stage_dir: &Path,
+) -> Result<Option<BundleGameplay3d>, OutputError> {
+    let _wavs = sync_bundle_asset_ext(
+        &req.source_package_dir,
+        stage_dir,
+        "audio",
+        "wav",
+        "assets/audio/pickup.wav",
+    )?;
+    let _audio_json = sync_bundle_asset_ext(
+        &req.source_package_dir,
+        stage_dir,
+        "audio",
+        "json",
+        "assets/audio/sfx_events.json",
+    )?;
+    let Some(gameplay_path) = sync_bundle_asset_ext(
+        &req.source_package_dir,
+        stage_dir,
+        "gameplay",
+        "json",
+        "assets/gameplay/default.gameplay3d.json",
+    )?
+    else {
+        return Ok(None);
+    };
+    let parsed_doc = fs::read_to_string(stage_dir.join(&gameplay_path))
+        .ok()
+        .and_then(|s| serde_json::from_str::<forge_runtime::ForgeGameplay3dDoc>(&s).ok())
+        .filter(|doc| doc.schema == forge_runtime::GAMEPLAY3D_SCHEMA);
+    if parsed_doc.is_none() {
+        return Ok(None);
+    }
+    let colliders =
+        if let Ok((_, sources, ProductShape::Scene3d)) = load_verified_package_sources(req) {
+            if let Ok(verified) = LanguagePort::verify_project(&sources) {
+                match verified.kind {
+                    VerifiedKind::View3d { observed, .. } => {
+                        forge_runtime::physics3d::extract_colliders_from_scene(&observed)
+                            .into_iter()
+                            .map(|c| BundleCollider3d {
+                                name: c.name,
+                                min: c.min,
+                                max: c.max,
+                                is_solid: c.is_solid,
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+    Ok(Some(BundleGameplay3d {
+        gameplay_path,
+        colliders,
+    }))
+}
+
 fn validate_product_name(name: &str) -> Result<(), OutputError> {
     if name.trim().is_empty()
         || name.contains('/')
@@ -600,6 +681,11 @@ pub fn build_standalone_bundle(
             } else {
                 (None, None, None, None, None, None)
             };
+        let gameplay_3d = if output_manifest.shape == ProductShape::Scene3d {
+            copy_and_detect_gameplay_3d(&inner_req, &stage_dir)?
+        } else {
+            None
+        };
         let bundle_manifest = StandaloneBundleManifest {
             format: STANDALONE_BUNDLE_FORMAT.into(),
             product_name: req.product_name.clone(),
@@ -616,6 +702,7 @@ pub fn build_standalone_bundle(
             rig_2d,
             fx_config,
             gameplay_2d,
+            gameplay_3d,
         };
         fs::write(
             stage_dir.join("bundle-manifest.json"),

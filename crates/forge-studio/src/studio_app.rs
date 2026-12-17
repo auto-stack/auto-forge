@@ -7724,6 +7724,37 @@ impl StudioRuntime {
                         .insert(DEFAULT_GAMEPLAY2D_REL.to_string(), bytes);
                 }
             }
+        } else if self.session.live.profile == ProjectProfileKind::View3d {
+            let root = self.session.project.roots.root.clone();
+            if self.gameplay3d_studio.has_persisted_doc
+                || root.join(DEFAULT_GAMEPLAY3D_REL).is_file()
+            {
+                let _ = self.gameplay3d_studio.save_to_project(&root);
+            }
+            let gp3d_path = root.join(DEFAULT_GAMEPLAY3D_REL);
+            if gp3d_path.is_file() {
+                if let Ok(bytes) = std::fs::read(&gp3d_path) {
+                    self.session
+                        .project
+                        .asset_files
+                        .insert(DEFAULT_GAMEPLAY3D_REL.to_string(), bytes);
+                }
+            }
+            let audio_dir = root.join("assets/audio");
+            if audio_dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&audio_dir) {
+                    for ent in entries.flatten() {
+                        let p = ent.path();
+                        if p.is_file() {
+                            if let Ok(bytes) = std::fs::read(&p) {
+                                let rel =
+                                    format!("assets/audio/{}", ent.file_name().to_string_lossy());
+                                self.session.project.asset_files.insert(rel, bytes);
+                            }
+                        }
+                    }
+                }
+            }
         } else if self.session.live.profile == ProjectProfileKind::UiWidget {
             let root = self.session.project.roots.root.clone();
             let path = root.join(DEFAULT_APP_DATA_REL);
