@@ -470,6 +470,7 @@ impl StudioOverlayUi {
         left: impl Into<SurfaceElement<'a, StudioOverlayMsg>>,
         right: impl Into<SurfaceElement<'a, StudioOverlayMsg>>,
     ) -> SurfaceElement<'a, StudioOverlayMsg> {
+        let (left, right) = (left.into(), right.into());
         if self.logical_size[0] < min_width {
             column![left, right].spacing(12).into()
         } else {
