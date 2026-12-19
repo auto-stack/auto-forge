@@ -46,10 +46,12 @@
 | [040](archive/040-3d-gameplay-loop-vfx-and-level-studio.md) | AutoForge 3D Gameplay & Level Studio · 3D 完整玩法循环、动态 VFX 与 3D 关卡工坊 | r1 | completed 7/7 (archived) |
 | [041](archive/041-production-3d-starter-and-one-sentence-3d-ai-pipeline.md) | AutoForge 3D Starter & AI Pipeline · 生产级 3D 起始模板与一句话 AI 3D 流水线 | r1 | completed 7/7 (archived) |
 | [042](archive/042-cold-3d-player-export-and-skybeacon-showcase.md) | AutoForge Cold 3D Player & SkyBeacon · 独立 3D `.exe` 冷运行器与「SkyBeacon」实战验收 | r1 | completed 7/7 (archived) |
-| [043](043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | r1 | reviewed 4/4 |
-| [044](044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | r1 | reviewed 4/4 |
-| [045](045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | r1 | reviewed 4/4 |
-| [046](046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | r1 | reviewed 4/4 |
-| [047](047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | r1 | reviewed 4/4 |
+| [043](archive/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | r1 | completed 4/4 (archived) |
+| [044](archive/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | r1 | completed 4/4 (archived) |
+| [045](archive/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | r1 | completed 4/4 (archived) |
+| [046](archive/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | r1 | completed 4/4 (archived) |
+| [047](archive/047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | r1 | completed 4/4 (archived) |
 
-一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。
+第六波已完成[独立终审](../reviews/043-047-final.md)、[全量回归](../reports/043-047-regression.md)和[主线交付](../reports/043-047-delivery.md)。001 至 047 全部归档。下一编号提示为 048，分配时仍需加锁扫描。
+
+每个计划使用一个权威工作树。只清理核实归属且通过链接检查的暂存目录，保留其他仓库的同号材料。规范与实际交付同步。

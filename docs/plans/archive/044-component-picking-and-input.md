@@ -1,6 +1,8 @@
 ---
 plan_id: PLAN-044
-status: reviewed
+status: archived
+delivery_status: completed
+delivered_commit: c199153ee7f93d0cea8f56f3bd2fdda842790ccf
 feature_name: 真实组件拾取与统一输入路由
 author: [Codex]
 created_at: 2026-12-19
@@ -34,7 +36,7 @@ Windows x86_64，Rust 2021，Cargo dev/test 增量构建。只修改 auto-forge�
 
 ## 4. 需求分析与背景调查
 
-参见[路线图 §第六波](../strategy/roadmap.md)、[交互模型 §2–4](../design/interaction-model.md)、[架构 §2–4](../design/architecture.md)、[既有规范一](../specs/windowed-pointer-routing.md)及[既有规范二](../specs/desktop-interactive-authoring-ui.md)。基线 6a0d035。App 命中使用固定矩形且未命中会选择首个字段，覆盖层按是否显示抢占键盘。 前置 PLAN-043，五项在同一专用分支逐项提交，后项承接前项提交，避免并发改同一模块。
+参见[路线图 §第六波](../../strategy/roadmap.md)、[交互模型 §2–4](../../design/interaction-model.md)、[架构 §2–4](../../design/architecture.md)、[既有规范一](../../specs/windowed-pointer-routing.md)及[既有规范二](../../specs/desktop-interactive-authoring-ui.md)。基线 6a0d035。App 命中使用固定矩形且未命中会选择首个字段，覆盖层按是否显示抢占键盘。 前置 PLAN-043，五项在同一专用分支逐项提交，后项承接前项提交，避免并发改同一模块。
 
 ## 5. 详细设计
 
@@ -107,9 +109,15 @@ SD-PICK-01 → docs/specs/component-picking-and-input.md（新增，AC-01 至 AC
 
 ### 2026-12-19 · 终审与回归
 
-- stage: review · PLAN-044 r1 · 初审 needs_fix · 基线 d1ee055。问题与回放见[联合终审](../reviews/043-047-final.md)。
+- stage: review · PLAN-044 r1 · 初审 needs_fix · 基线 d1ee055。问题与回放见[联合终审](../../reviews/043-047-final.md)。
 - stage: review · review_scope: final · outcome: pass · 审批基线 7b3742d · reviewed_commit: `6613291e5f1255f9c4637f061412a7d832d6787b`。独立静态复核 fresh_delivery。T-01 至 T-04 及 AC-01 至 AC-04 全部通过，适用 SD-PICK-01。下一步核验主线合入与归档。
-- stage: regress · outcome: pass · [批次清单、逐项耗时和限制](../reports/043-047-regression.md)。同一联合批次共 259 项本地与 11 项真实模型通过，新增项最长 3.64538 秒。
+- stage: regress · outcome: pass · [批次清单、逐项耗时和限制](../../reports/043-047-regression.md)。同一联合批次共 259 项本地与 11 项真实模型通过，新增项最长 3.64538 秒。
+
+### 2026-12-19 · 主线交付
+
+- stage: merge · prepared · r1 的四项任务及四项验收已复核。主线基线 `6a0d035dc7898936be5374356ef518cfbad2ffe2`，受审版本 `6613291e5f1255f9c4637f061412a7d832d6787b`，其后只新增终审、回归与状态记录。
+- landed · 主线变基前后提交不变，快进至 `c199153ee7f93d0cea8f56f3bd2fdda842790ccf`。canonical_verified · 对照受审版本校验代码与 14 份说明，包含 SD-PICK-01，无差异。
+- archived · completed 4/4 · [交付报告](../../reports/043-047-delivery.md) · [路线图](../../strategy/roadmap.md) · 清理待核销。
 
 ## 10. 待澄清事项
 

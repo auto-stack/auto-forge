@@ -1,6 +1,6 @@
 # AutoForge V2 创作与交付路线
 
-2026-12-13 · **第一波（001–008）、第二波（009–014）与第三波（015–019）已全部实施、复审、归档并合入 `main`**（Windows x86_64）。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
+2026-12-19 · **第一至第六波（001–047）已合入本地 `main` 并归档**（Windows x86_64）。产品行为见[交互模型](../design/interaction-model.md)，接口见[架构](../design/architecture.md)，任务进度以[各计划](../plans/README.md)为准。编号代表身份，实施遵循下表依赖。
 
 ## 第一波执行顺序（001–008 · 已完成）
 
@@ -120,16 +120,16 @@
 > | **PLAN-041** · Production 3D Starter & One-Sentence 3D AI Pipeline | `PLAN-035`、`PLAN-040` | **已完成并合入 `main`**（`plan041_3d_ai_pipeline` `2/2` 与 `plan015`/`plan035`/`plan040` 回归全绿，生产级 `game-3d-adventure-mit` 模板、升级 `VIEW3D_SYSTEM_PROMPT`、Launcher 中文一句话 3D Trial 与后台自修、AI Bar 增量热重载 `view-3d` 与关卡配置及 `SD-AI3D-01` 规范沉淀，见 [041](../plans/archive/041-production-3d-starter-and-one-sentence-3d-ai-pipeline.md)） |
 > | **PLAN-042** · Cold 3D Player Export & SkyBeacon Showcase | `PLAN-025`、`PLAN-038`、`PLAN-041` | **已完成并合入 `main`**（`plan042_skybeacon_3d_showcase` `1/1` 与 App/2D/3D 三栖回归全绿，`BundleGameplay3d` 同源打包、`forge-player.exe` 零禁用依赖冷启动 3D 玩法与脚本验证、端到端打造 `skybeacon.exe` 于中文+空格路径收集通关并逐张截图核验、`SD-SKYBEACON-01` 规范沉淀，见 [042](../plans/archive/042-cold-3d-player-export-and-skybeacon-showcase.md)） |
 >
-## 第六波 · 发布保护与产品内编辑（043–047）
+## 第六波 · 发布保护与产品内编辑（043–047 · 已完成）
 
-2026-12-19 用户确认。按 043 → 044 → 045 → 046 → 047 依次实施。打开项目默认只呈现产品，显式选中后才显示目标相关工具，普通业务操作不被编辑器截获。历史波次的结果沿用各自当时的范围。
+2026-12-19 按 043 → 044 → 045 → 046 → 047 依次交付，主线提交 `c199153ee7f9`。打开项目默认只呈现产品，显式选中后才显示目标相关工具，普通业务操作不被编辑器截获。历史波次的结果沿用各自当时的范围。
 
 | 计划 | 交付 | 状态 |
 |---|---|---|
-| [PLAN-043](../plans/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | reviewed 4/4 |
-| [PLAN-044](../plans/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | reviewed 4/4 |
-| [PLAN-045](../plans/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | reviewed 4/4 |
-| [PLAN-046](../plans/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | reviewed 4/4 |
-| [PLAN-047](../plans/047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | reviewed 4/4 |
+| [PLAN-043](../plans/archive/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | completed 4/4 (archived) |
+| [PLAN-044](../plans/archive/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | completed 4/4 (archived) |
+| [PLAN-045](../plans/archive/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | completed 4/4 (archived) |
+| [PLAN-046](../plans/archive/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | completed 4/4 (archived) |
+| [PLAN-047](../plans/archive/047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | completed 4/4 (archived) |
 
-第六波实施规范包括[发布与数据保护](../specs/safe-publishing-and-data.md)、[点选与输入](../specs/component-picking-and-input.md)、[按需工具](../specs/product-only-context-toolkit.md)、[独立产品画面](../specs/clean-product-surfaces.md)和[增量渲染](../specs/incremental-render-and-modules.md)。五项已完成[独立终审](../reviews/043-047-final.md)和[全量回归](../reports/043-047-regression.md)，下一步为主线合入及归档。
+第六波实施规范包括[发布与数据保护](../specs/safe-publishing-and-data.md)、[点选与输入](../specs/component-picking-and-input.md)、[按需工具](../specs/product-only-context-toolkit.md)、[独立产品画面](../specs/clean-product-surfaces.md)和[增量渲染](../specs/incremental-render-and-modules.md)。五项已完成[独立终审](../reviews/043-047-final.md)和[全量回归](../reports/043-047-regression.md)。259 项本地和 11 项真实模型均通过。见[交付报告与界面截图](../reports/043-047-delivery.md)。
