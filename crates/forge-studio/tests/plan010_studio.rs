@@ -1,4 +1,4 @@
-use agp::renderer::capture::compare_png;
+use agp::renderer::capture::compare_png_region;
 use forge_studio::{SmokeReport, StudioScriptAction};
 use std::fs;
 use std::path::Path;
@@ -259,10 +259,13 @@ fn v_studio_edit_gpu() {
 
     let before_bytes = fs::read(&before_png).unwrap();
     let after_bytes = fs::read(&after_png).unwrap();
-    let (mean_diff, max_diff) = compare_png(&before_bytes, &after_bytes).unwrap();
+    // The edited label occupies less than one percent of the full canvas.
+    // Compare the 99th percentile within the title row where its color token appears.
+    let (mean_diff, p99_diff) =
+        compare_png_region(&before_bytes, &after_bytes, [0, 0, 220, 22]).unwrap();
     assert!(
-        mean_diff > 0.0 && max_diff > 0,
-        "GPU PNG must reflect real visual delta across accepted edit (mean={mean_diff}, max={max_diff})"
+        mean_diff > 0.0 && p99_diff > 0,
+        "GPU PNG must reflect real visual delta across accepted edit (mean={mean_diff}, p99={p99_diff})"
     );
 
     let report: SmokeReport =

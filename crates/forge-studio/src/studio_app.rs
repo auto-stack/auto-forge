@@ -655,7 +655,9 @@ fn render_product_node<'a>(
             let pct = (val * 100.0).round() as u32;
             let label = node.label.as_deref().unwrap_or("Progress");
             let r = row![
-                text(format!("{label}: {pct}%")).size(12),
+                text(format!("{label}: {pct}%"))
+                    .size(12)
+                    .color(tokens.foreground),
                 container(progress_bar(0.0..=1.0, val).girth(10.0)).width(Length::Fixed(150.0)),
             ]
             .spacing(8)
@@ -677,15 +679,21 @@ fn render_product_node<'a>(
             }
         }
         "text" => {
-            let raw = node
-                .label
-                .as_ref()
-                .filter(|s| s.contains("#{") || s.contains("${"))
-                .cloned()
-                .or_else(|| node.text_index.and_then(|idx| texts.get(idx)).cloned())
-                .or_else(|| node.label.clone())
-                .unwrap_or_default();
-            let display = app_data.interpolate_template(&raw);
+            let label = node.label.as_deref().unwrap_or_default();
+            let template = (label.contains("#{") || label.contains("${"))
+                .then(|| app_data.interpolate_template(label))
+                .filter(|v| v != label);
+            let display = template.unwrap_or_else(|| {
+                let value = node
+                    .text_index
+                    .and_then(|idx| texts.get(idx))
+                    .map_or(label, String::as_str);
+                if value.contains("#{") || value.contains("${") {
+                    app_data.interpolate_template(value)
+                } else {
+                    value.to_string()
+                }
+            });
             let mut txt = text(display).size(box_style.text_size.unwrap_or(15.0));
             if let Some(c) = box_style.text_color {
                 txt = txt.color(c);
@@ -1014,7 +1022,12 @@ impl SurfaceUi for ProductSurfaceUi {
                 ));
             }
         }
+        let fg = prod_tokens.foreground;
         let content: SurfaceElement<'_, Self::Message> = container(live_card_col)
+            .style(move |_| container::Style {
+                text_color: Some(fg),
+                ..Default::default()
+            })
             .id(Id::from("product-canvas"))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1384,7 +1397,7 @@ impl StudioOverlayUi {
         self.selected_summary = session
             .selection
             .as_ref()
-            .and_then(|s| s.source_key.as_ref().map(SourceKey::canonical))
+            .and_then(|s| s.instance_path.last().cloned())
             .unwrap_or_else(|| "No selection".to_string());
         self.inspector_properties = session
             .inspector
@@ -4845,58 +4858,34 @@ impl StudioRuntime {
     }
 
     pub fn handle_play_key(&mut self, key: &str) {
-        if key.eq_ignore_ascii_case("r") && self.play_gameplay.is_some() {
-            if let Some(gp) = self.play_gameplay.as_mut() {
-                gp.reset();
-                self.play_hud_summary = Some(gp.hud_summary());
-            }
-            self.ensure_play_2d_world();
-            self.product_events_dispatched += 1;
-            self.sync_surfaces();
-            return;
-        }
-        if key.eq_ignore_ascii_case("r") {
-            if let Some(w) = self.play_3d_world.as_mut() {
-                if let Some(gp) = self.play_gameplay_3d.as_mut() {
-                    gp.reset();
-                    w.set_spawn(gp.doc.spawn_pos);
-                    w.reset();
-                    self.play_3d_dynamic_visuals = Self::compose_3d_play_visuals(w, Some(gp));
-                    self.play_3d_beacon_light = gp.dynamic_beacon_light();
-                    self.play_hud_summary = Some(gp.hud_summary());
-                    self.product_ui.play_3d_banner = None;
-                } else {
-                    w.reset();
-                    self.play_3d_dynamic_visuals = w.hero_visuals();
-                    self.play_3d_beacon_light = None;
-                    self.play_hud_summary = Some(format!(
-                        "PLAY 3D 60Hz | Pos ({:.1}, {:.1}, {:.1}) | Reset | WASD Move · Space Jump · Esc Exit",
-                        w.pos[0], w.pos[1], w.pos[2]
-                    ));
-                }
-                self.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
-                self.product_events_dispatched += 1;
-                self.sync_surfaces();
-                return;
-            }
-        }
-        if let Some(td) = self.topdown.as_mut() {
-            let (ix, iy) = match key.to_ascii_lowercase().as_str() {
-                "w" | "arrowup" => (0.0_f32, 1.0_f32),
-                "s" | "arrowdown" => (0.0, -1.0),
-                "a" | "arrowleft" => (-1.0, 0.0),
-                "d" | "arrowright" => (1.0, 0.0),
-                _ => (0.0, 0.0),
-            };
-            if ix != 0.0 || iy != 0.0 {
-                let _ = td.tick(0, ix, iy, 0.25);
-            }
-        } else {
+        if self.session.live.profile == ProjectProfileKind::UiWidget {
             let _ = dispatch_play_key(
                 &mut self.session,
                 key,
                 self.product_ui.primary_event.as_deref(),
             );
+        } else {
+            // A scripted SendKey is one tap. Advance the same world that the
+            // window and StepPlay render, then release without a second tick.
+            let dt = if self.session.live.profile == ProjectProfileKind::Scene2D {
+                forge_runtime::FIXED_PLAY_DT
+            } else {
+                forge_runtime::FIXED_PLAY3D_DT
+            };
+            let token = match key.to_ascii_lowercase().as_str() {
+                "arrowup" => "ArrowUp",
+                "arrowdown" => "ArrowDown",
+                "arrowleft" => "ArrowLeft",
+                "arrowright" => "ArrowRight",
+                " " => "Space",
+                _ => key,
+            };
+            self.step_play_frame(dt, &BTreeSet::from([token.to_owned()]));
+            for code in &self.input_held_codes {
+                self.input_state.set_key(code, false);
+            }
+            self.input_held_codes.clear();
+            self.input_state.step(0.0);
         }
         self.product_events_dispatched += 1;
     }
@@ -5405,7 +5394,6 @@ impl StudioRuntime {
             if let Some(w) = self.play_3d_world.as_mut() {
                 if let Some(gp) = self.play_gameplay_3d.as_mut() {
                     gp.reset();
-                    w.set_spawn(gp.doc.spawn_pos);
                     w.reset();
                     self.play_3d_dynamic_visuals = Self::compose_3d_play_visuals(w, Some(gp));
                     self.play_3d_beacon_light = gp.dynamic_beacon_light();
@@ -5435,33 +5423,31 @@ impl StudioRuntime {
             let _ = self.input_state.consume_buffered("jump");
         }
 
-        let gameplay_active = self
-            .play_gameplay_3d
-            .as_ref()
-            .map(|g| g.outcome == Gameplay3dOutcome::Playing)
-            .unwrap_or(true);
-
         let mut jumped = false;
         let mut hit_cue = false;
         let mut pickup_cue = false;
         let mut victory_cue = false;
         if let Some(w) = self.play_3d_world.as_mut() {
-            let (pos_now, vel_now, grounded_now, yaw_now) = if gameplay_active {
-                let res = w.step_fixed(dt, [mv[0], -mv[1]], jump);
-                jumped = res.jumped_just_now;
-                hit_cue = res.hit_wall_just_now || res.respawned_just_now;
-                if res.respawned_just_now {
-                    if let Some(gp) = self.play_gameplay_3d.as_ref() {
-                        w.set_spawn(gp.active_checkpoint);
-                    }
-                }
-                (res.pos, res.velocity, res.grounded, res.facing_yaw)
+            let (res, ev) = w.step_fixed_with_gameplay(
+                dt,
+                [mv[0], -mv[1]],
+                jump,
+                self.play_gameplay_3d.as_mut(),
+            );
+            jumped = res.jumped_just_now;
+            hit_cue = res.hit_wall_just_now || res.respawned_just_now;
+            let (pos_now, grounded_now, yaw_now) = (res.pos, res.grounded, res.facing_yaw);
+            let vel_now = if self
+                .play_gameplay_3d
+                .as_ref()
+                .is_some_and(|g| g.outcome != Gameplay3dOutcome::Playing)
+            {
+                [0.0; 3]
             } else {
-                (w.pos, [0.0, 0.0, 0.0], w.grounded, w.facing_yaw)
+                res.velocity
             };
 
             if let Some(gp) = self.play_gameplay_3d.as_mut() {
-                let ev = gp.step(dt, pos_now);
                 pickup_cue = !ev.picked_up.is_empty();
                 hit_cue |= ev.damaged;
                 victory_cue = ev.won || ev.checkpoint_activated.is_some();
@@ -5849,7 +5835,18 @@ impl StudioRuntime {
         } else {
             None
         };
-        self.product_ui.play_hud_line = self.play_hud_summary.clone();
+        self.product_ui.play_hud_line = if self.play_debug.enabled {
+            self.play_hud_summary.clone()
+        } else {
+            self.play_gameplay
+                .as_ref()
+                .map(Gameplay2dRuntime::hud_summary)
+                .or_else(|| {
+                    self.play_gameplay_3d
+                        .as_ref()
+                        .map(Gameplay3dRuntime::hud_summary)
+                })
+        };
         self.product_ui.gameplay_draw = self.play_gameplay.as_ref().map(|g| g.draw_snapshot());
         if self.fx_studio.has_persisted_fx {
             self.product_ui.fx_lighting = Some(self.fx_studio.fx_doc.clone());
@@ -7128,6 +7125,8 @@ impl StudioRuntime {
                 };
                 self.session.inspector = Some(self.session.build_inspector(&sel));
                 self.session.selection = Some(sel);
+            } else {
+                self.clear_selection();
             }
         }
         self.authoring.force_refresh_inspector_drafts(&self.session);
@@ -7714,40 +7713,40 @@ impl StudioRuntime {
         }
     }
 
-    fn start_export_bundle_async(&mut self) {
-        if self.export_modal.in_flight {
-            return;
-        }
+    /// Never ship a previous on-disk version after a failed product save.
+    fn prepare_current_product(&mut self) -> Result<(), String> {
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             let root = self.session.project.roots.root.clone();
             if self.tilemap.tilemap.tile_count() > 0 || self.tilemap.dirty {
-                let _ = self.tilemap.save_all(&root);
+                self.tilemap.save_all(&root)?;
             }
             self.sync_tilemap_project_assets();
-            let _ = self.anim_studio.save(&root);
+            self.anim_studio.save(&root)?;
             self.sync_anim_project_assets();
             if self.char_studio.has_persisted_character || root.join(DEFAULT_CHAR_REL).is_file() {
-                let _ = self.char_studio.save_all(&root);
+                self.char_studio.save_all(&root)?;
                 self.sync_char_project_assets();
             }
             if self.rig_studio.has_persisted_rig || root.join(DEFAULT_RIG_REL).is_file() {
-                let _ = self.rig_studio.save_all(&root);
+                self.rig_studio.save_all(&root)?;
                 self.sync_rig_project_assets();
             }
             if self.fx_studio.has_persisted_fx || root.join(DEFAULT_FX_DOC_REL).is_file() {
-                let _ = self.fx_studio.save_fx(&root);
+                self.fx_studio.save_fx(&root)?;
             }
             if self.fx_studio.has_persisted_input
                 || self.fx_studio.has_persisted_audio
                 || root.join(DEFAULT_INPUT_MAP_REL).is_file()
                 || root.join(DEFAULT_AUDIO_MAP_REL).is_file()
             {
-                let _ = self.fx_studio.save_input_and_audio(&root);
+                self.fx_studio.save_input_and_audio(&root)?;
             }
             self.sync_fx_input_assets();
             let gp_path = root.join(DEFAULT_GAMEPLAY2D_REL);
             if gp_path.is_file() {
-                if let Ok(bytes) = std::fs::read(&gp_path) {
+                {
+                    let bytes = std::fs::read(&gp_path)
+                        .map_err(|e| format!("Read {}: {e}", (&gp_path).display()))?;
                     self.session
                         .project
                         .asset_files
@@ -7759,11 +7758,13 @@ impl StudioRuntime {
             if self.gameplay3d_studio.has_persisted_doc
                 || root.join(DEFAULT_GAMEPLAY3D_REL).is_file()
             {
-                let _ = self.gameplay3d_studio.save_to_project(&root);
+                self.gameplay3d_studio.save_to_project(&root)?;
             }
             let gp3d_path = root.join(DEFAULT_GAMEPLAY3D_REL);
             if gp3d_path.is_file() {
-                if let Ok(bytes) = std::fs::read(&gp3d_path) {
+                {
+                    let bytes = std::fs::read(&gp3d_path)
+                        .map_err(|e| format!("Read {}: {e}", (&gp3d_path).display()))?;
                     self.session
                         .project
                         .asset_files
@@ -7772,11 +7773,15 @@ impl StudioRuntime {
             }
             let audio_dir = root.join("assets/audio");
             if audio_dir.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&audio_dir) {
-                    for ent in entries.flatten() {
+                {
+                    let entries = std::fs::read_dir(&audio_dir).map_err(|e| e.to_string())?;
+                    for ent in entries {
+                        let ent = ent.map_err(|e| e.to_string())?;
                         let p = ent.path();
                         if p.is_file() {
-                            if let Ok(bytes) = std::fs::read(&p) {
+                            {
+                                let bytes = std::fs::read(&p)
+                                    .map_err(|e| format!("Read {}: {e}", (&p).display()))?;
                                 let rel =
                                     format!("assets/audio/{}", ent.file_name().to_string_lossy());
                                 self.session.project.asset_files.insert(rel, bytes);
@@ -7788,13 +7793,29 @@ impl StudioRuntime {
         } else if self.session.live.profile == ProjectProfileKind::UiWidget {
             let root = self.session.project.roots.root.clone();
             let path = root.join(DEFAULT_APP_DATA_REL);
-            let _ = self.app_data.save(&path);
-            if let Ok(bytes) = std::fs::read(&path) {
+            self.app_data.save(&path)?;
+            {
+                let bytes =
+                    std::fs::read(&path).map_err(|e| format!("Read {}: {e}", (&path).display()))?;
                 self.session
                     .project
                     .asset_files
                     .insert(DEFAULT_APP_DATA_REL.to_string(), bytes);
             }
+        }
+        Ok(())
+    }
+
+    fn start_export_bundle_async(&mut self) {
+        if self.export_modal.in_flight {
+            return;
+        }
+        if let Err(error) = self.prepare_current_product() {
+            self.export_modal.status =
+                format!("Export stopped. Could not save current project: {error}");
+            self.export_modal.last_error = Some(error);
+            self.export_modal.last_verify_status = None;
+            return;
         }
         self.export_modal.last_error = None;
         match self.export_modal.prepare_bundle_request(&self.session) {

@@ -7,9 +7,7 @@ use crate::request::{
     atomic_stage_and_publish, load_verified_package_sources, OutputBackend, OutputError,
     OutputManifest, OutputRequest, ProductShape,
 };
-use crate::scene3d::{
-    scene3d_default_vp, scene3d_source_pairs, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
-};
+use crate::scene3d::{scene3d_default_vp, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS};
 use ace_core::source::age_component::compile_component_event_program_allow_stateless;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{checked_scene_instances, CheckedSceneInstance};
@@ -310,7 +308,9 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                 })
             }
             ProductShape::Scene3d => {
-                let (pairs, entry) = scene3d_source_pairs(&sources);
+                let scene = crate::project_scene::descriptor(&sources)?;
+                let pairs = scene.modules();
+                let entry = scene.entry.clone();
                 let _lock = RUSTC_ENV_GUARD.lock().unwrap();
                 let prev_rustc = std::env::var_os("RUSTC");
                 std::env::set_var("RUSTC", &rustc_bin);
@@ -341,13 +341,13 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                     }
                     fs::copy(req.source_package_dir.join(rel), dst)?;
                 }
-                for rel in pkg_manifest.files.keys() {
-                    let dst = stage.join(rel);
-                    if let Some(p) = dst.parent() {
-                        fs::create_dir_all(p)?;
-                    }
-                    fs::copy(req.source_package_dir.join(rel), dst)?;
-                }
+                fs::write(
+                    stage.join(crate::scene3d_runtime::DESCRIPTOR),
+                    scene.encode().map_err(|reason| OutputError::BuildFailed {
+                        backend: "a2r".into(),
+                        reason,
+                    })?,
+                )?;
 
                 // Strictly remove all generated `.rs` and MSVC linker side files from product dir!
                 cleanup_non_product_side_files(stage)?;
@@ -366,7 +366,7 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                             .into(),
                     source_hashes: pkg_manifest.files.clone(),
                     asset_licenses: asset_licenses.clone(),
-                    entry_module: format!("src/{entry}.at"),
+                    entry_module: crate::scene3d_runtime::DESCRIPTOR.into(),
                 })
             }
         }

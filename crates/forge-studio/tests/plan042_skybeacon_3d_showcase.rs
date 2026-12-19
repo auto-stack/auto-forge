@@ -38,21 +38,9 @@ fn target_debug_dir() -> PathBuf {
 
 fn ensure_player_exe() -> PathBuf {
     let candidate = target_debug_dir().join("forge-player.exe");
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let status = Command::new("cargo")
-        .current_dir(&workspace_root)
-        .args(["build", "-p", "forge-player", "-j", "2"])
-        .status()
-        .expect("run cargo build -p forge-player");
-    assert!(status.success(), "cargo build -p forge-player failed");
     assert!(
         candidate.is_file(),
-        "forge-player.exe missing at {}",
+        "Missing {}. Prepare with cargo build -p forge-player before integration tests.",
         candidate.display()
     );
     candidate
@@ -115,8 +103,8 @@ fn assert_no_source_or_forge_leakage(dir: &Path) {
             assert_no_source_or_forge_leakage(&p);
         } else {
             assert!(
-                p.extension().and_then(|s| s.to_str()) != Some("rs"),
-                ".rs source leaked at {}",
+                !matches!(p.extension().and_then(|s| s.to_str()), Some("rs" | "at")),
+                "source leaked at {}",
                 p.display()
             );
         }

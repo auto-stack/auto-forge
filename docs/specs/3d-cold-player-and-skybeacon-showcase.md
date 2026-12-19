@@ -1,5 +1,7 @@
 # SD-SKYBEACON-01 · 独立 3D `.exe` 冷运行器与「SkyBeacon」实战规范
 
+> PLAN-046 更新。默认画面、物理时钟和 3D 交付入口以[产品界面和独立运行规范](clean-product-surfaces.md)为准，以下保留历史验收记录。
+
 > `PLAN-042` 规范沉淀 · 2026-12-17 · 将 `forge-studio` 中已验证的 3D AABB 物理碰撞、平滑第三人称跟随相机、水晶/巡卫/检查点/灯塔玩法循环、动态 3D VFX/SFX 与高对比 Play HUD 同源下沉至 `forge-outputs` 打包契约与零创作依赖的 `forge-player.exe` 冷启动运行器，并通过「SkyBeacon（浮空灯塔遗迹 3D 探险）」中文+空格导出实战完成端到端验收。
 
 ## 1. 3D 玩法打包契约（`crates/forge-outputs`）

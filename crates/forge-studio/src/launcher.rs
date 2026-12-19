@@ -144,7 +144,9 @@ impl LauncherSurfaceUi {
         }
         let raw = self.prompt_draft.trim();
         let cleaned = strip_leading_prompt_fillers(raw);
-        let candidate = if cleaned.is_empty() { raw } else { cleaned };
+        let candidate =
+            requested_title(cleaned)
+                .unwrap_or_else(|| if cleaned.is_empty() { raw } else { cleaned });
         let clipped: String = candidate.chars().take(24).collect();
         let trimmed = clipped.trim();
         if trimmed.is_empty() {
@@ -207,6 +209,34 @@ impl LauncherSurfaceUi {
     }
 }
 
+fn requested_title(prompt: &str) -> Option<&str> {
+    let rest = ["标题叫", "名字叫", "取名为", "名为"]
+        .iter()
+        .find_map(|prefix| prompt.split_once(prefix).map(|(_, v)| v))
+        .or_else(|| prompt.strip_prefix('叫'))?
+        .trim();
+    let name = rest
+        .split(['，', ',', '。', '！', '!', '\n'])
+        .next()?
+        .trim();
+    let name = name
+        .split_once('的')
+        .map_or(name, |(first, _)| first)
+        .trim()
+        .trim_matches(['「', '」', '“', '”', '"', '《', '》']);
+    (!name.is_empty()).then_some(name)
+}
+
+#[test]
+fn plan046_keep_explicit_title_without_the_prompt() {
+    assert_eq!(
+        requested_title("叫 FocusFlow 的番茄钟待办工作台"),
+        Some("FocusFlow")
+    );
+    assert_eq!(requested_title("整理笔记，标题叫「青山」"), Some("青山"));
+    assert_eq!(requested_title("安静的桌面应用"), None);
+}
+
 fn strip_leading_prompt_fillers(s: &str) -> &str {
     const PREFIXES: &[&str] = &[
         "请帮我做一个",
@@ -258,9 +288,9 @@ impl SurfaceUi for LauncherSurfaceUi {
         let ai_badge = if self.prefer_remote_provider && self.remote_available {
             format!("Live AI: {}", self.model)
         } else if self.prefer_remote_provider {
-            "Live AI: Key missing (Offline fallback)".to_string()
+            "Offline · AI key missing".to_string()
         } else {
-            "AI: Offline Starter".to_string()
+            "Offline".to_string()
         };
 
         let header = container(
@@ -685,28 +715,24 @@ impl SurfaceUi for LauncherSurfaceUi {
                 let t_tri_card = tokens.clone();
                 let trial_card = container(
                     column![
-                        text(format!(
-                            "Preview Ready: {} · {}",
-                            trial.title,
-                            trial.kind.as_str()
-                        ))
-                        .size(14),
-                        text(format!(
-                            "{} · Tried: {}",
-                            trial.observation_summary, trial.interactions
-                        ))
-                        .size(12)
+                        text(&trial.title).size(18),
+                        text(if trial.interactions > 0 {
+                            "Preview tested. Open your project to keep working."
+                        } else {
+                            "Try the preview before saving a project."
+                        })
+                        .size(13)
                         .color(tokens.muted_foreground),
                         row![
                             container(
-                                button(text("Try Interaction").size(12))
+                                button(text("Try preview").size(13))
                                     .padding([6, 12])
                                     .on_press(LauncherMsg::TrialInteract)
                                     .style(move |_, status| t_tri1.button_secondary_style(status))
                             )
                             .id(Id::from("launcher-trial-interact")),
                             container(
-                                button(text("Open in Studio").size(12))
+                                button(text("Open project").size(13))
                                     .padding([6, 14])
                                     .on_press(LauncherMsg::TrialAccept)
                                     .style(move |_, status| t_tri2.button_primary_style(status))
@@ -716,7 +742,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                                 button(text("Discard").size(12))
                                     .padding([6, 12])
                                     .on_press(LauncherMsg::TrialDiscard)
-                                    .style(move |_, status| t_tri3.button_destructive_style(status))
+                                    .style(move |_, status| t_tri3.button_secondary_style(status))
                             )
                             .id(Id::from("launcher-trial-discard")),
                         ]
@@ -727,7 +753,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                 .id(Id::from("launcher-trial-card"))
                 .padding(14)
                 .width(Length::Fill)
-                .style(move |_| t_tri_card.surface_muted_banner(t_tri_card.success));
+                .style(move |_| t_tri_card.surface_card());
                 hero = hero.push(trial_card);
             } else if !self.recent_entries.is_empty() {
                 let mut chips = row![text("Recent:").size(12).color(tokens.muted_foreground)]
@@ -789,7 +815,7 @@ impl SurfaceUi for LauncherSurfaceUi {
                         .width(Length::Fill)
                         .style(move |_| t_err_card.surface_muted_banner(t_err_card.error));
                     hero = hero.push(err_card);
-                } else {
+                } else if self.trial.is_none() || is_err {
                     hero = hero.push(text(&self.status_message).size(12).color(if is_err {
                         tokens.error
                     } else {

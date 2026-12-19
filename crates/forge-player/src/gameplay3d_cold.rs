@@ -15,7 +15,10 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const COLD_FIXED_PLAY3D_DT: f32 = 1.0 / 60.0;
+#[path = "play3d_clock.rs"]
+mod play3d_clock;
+use play3d_clock::Play3dClock;
+pub use play3d_clock::FIXED_DT as COLD_FIXED_PLAY3D_DT;
 pub const COLD_GAMEPLAY3D_SCHEMA: &str = "forge.gameplay3d.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -85,14 +88,14 @@ pub struct ColdPlay3dWorld {
     pub facing_yaw: f32,
     pub grounded: bool,
     pub on_wall: bool,
+    pub steps_total: u64,
     pub camera_yaw: f32,
     pub camera_pitch: f32,
     pub camera_distance: f32,
     pub camera_target: [f32; 3],
     pub camera_eye: [f32; 3],
     coyote_timer: f32,
-    accumulator: f32,
-    prev_jump: bool,
+    clock: Play3dClock,
     walk_phase: f32,
 }
 
@@ -106,14 +109,14 @@ impl ColdPlay3dWorld {
             facing_yaw: std::f32::consts::PI,
             grounded: false,
             on_wall: false,
+            steps_total: 0,
             camera_yaw: 0.0,
             camera_pitch: 0.42,
             camera_distance: 8.5,
             camera_target: [0.0, 1.15, 0.0],
             camera_eye: [0.0, 4.4, 8.5],
             coyote_timer: 0.0,
-            accumulator: 0.0,
-            prev_jump: false,
+            clock: Play3dClock::default(),
             walk_phase: 0.0,
         };
         world.grounded = world.check_grounded_probe();
@@ -122,13 +125,19 @@ impl ColdPlay3dWorld {
     }
 
     pub fn reset(&mut self) {
-        self.pos = self.config.spawn_pos;
+        self.clock = Play3dClock::default();
+        self.steps_total = 0;
+        self.respawn_at(self.config.spawn_pos);
+    }
+
+    // A fall only resets the character. Keep the original spawn and unspent frame time.
+    fn respawn_at(&mut self, pos: [f32; 3]) {
+        self.pos = pos;
+        self.facing_yaw = std::f32::consts::PI;
         self.velocity = [0.0, 0.0, 0.0];
         self.grounded = self.check_grounded_probe();
         self.on_wall = false;
         self.coyote_timer = 0.0;
-        self.accumulator = 0.0;
-        self.prev_jump = false;
         self.walk_phase = 0.0;
         self.snap_camera_to_player();
     }
@@ -143,17 +152,35 @@ impl ColdPlay3dWorld {
         (self.camera_eye, self.camera_target)
     }
 
-    pub fn step_fixed(&mut self, dt: f32, move_input: [f32; 2], jump_pressed: bool) {
-        let clamped = dt.clamp(0.0, 0.1);
-        self.accumulator += clamped;
-        if self.accumulator < COLD_FIXED_PLAY3D_DT {
-            self.accumulator = COLD_FIXED_PLAY3D_DT;
+    pub fn step_fixed(
+        &mut self,
+        dt: f32,
+        move_input: [f32; 2],
+        jump_pressed: bool,
+        gp: &mut ColdGameplay3dRuntime,
+    ) -> ColdGameplay3dStepEvents {
+        let mut events = ColdGameplay3dStepEvents::default();
+        for _ in 0..self.clock.advance(dt, jump_pressed) {
+            if gp.outcome != ColdGameplay3dOutcome::Playing {
+                gp.step(COLD_FIXED_PLAY3D_DT, self.pos);
+                continue;
+            }
+            self.step_one_tick(
+                COLD_FIXED_PLAY3D_DT,
+                move_input,
+                jump_pressed,
+                gp.active_checkpoint,
+            );
+            self.steps_total += 1;
+            self.update_camera_follow(0.18);
+            let ev = gp.step(COLD_FIXED_PLAY3D_DT, self.pos);
+            events.picked_up.extend(ev.picked_up);
+            events.damaged |= ev.damaged;
+            events.won |= ev.won;
+            events.lost |= ev.lost;
+            events.checkpoint_activated = ev.checkpoint_activated.or(events.checkpoint_activated);
         }
-        while self.accumulator >= COLD_FIXED_PLAY3D_DT {
-            self.accumulator -= COLD_FIXED_PLAY3D_DT;
-            self.step_one_tick(COLD_FIXED_PLAY3D_DT, move_input, jump_pressed);
-        }
-        self.update_camera_follow((clamped * 10.0).clamp(0.18, 1.0));
+        events
     }
 
     pub fn hero_visuals(&self) -> Vec<ColdDynamicVisual3d> {
@@ -291,7 +318,13 @@ impl ColdPlay3dWorld {
         })
     }
 
-    fn step_one_tick(&mut self, dt: f32, move_input: [f32; 2], jump_pressed: bool) {
+    fn step_one_tick(
+        &mut self,
+        dt: f32,
+        move_input: [f32; 2],
+        jump_pressed: bool,
+        respawn_pos: [f32; 3],
+    ) {
         let mut in_len = (move_input[0] * move_input[0] + move_input[1] * move_input[1]).sqrt();
         let (mx, my) = if in_len > 1e-4 {
             if in_len < 1.0 {
@@ -326,8 +359,7 @@ impl ColdPlay3dWorld {
             self.coyote_timer = (self.coyote_timer - dt).max(0.0);
         }
 
-        let jump_trigger = jump_pressed && !self.prev_jump;
-        self.prev_jump = jump_pressed;
+        let jump_trigger = self.clock.take_jump();
         if (jump_trigger || (jump_pressed && self.grounded)) && self.coyote_timer > 0.0 {
             self.velocity[1] = self.config.jump_speed;
             self.grounded = false;
@@ -428,9 +460,29 @@ impl ColdPlay3dWorld {
         self.grounded = landed_now || self.check_grounded_probe();
 
         if self.pos[1] < self.config.fall_y_limit {
-            self.reset();
+            self.respawn_at(respawn_pos);
         }
     }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::{
+        ColdColliderBox3d as Collider, ColdGameplay3dDoc as Doc, ColdGameplay3dRuntime as Game,
+        ColdGameplay3dStepEvents, ColdPlay3dWorld as World, ColdPlayer3dConfig as Config,
+    };
+
+    fn advance(
+        w: &mut World,
+        gp: &mut Game,
+        dt: f32,
+        direction: [f32; 2],
+        jump: bool,
+    ) -> ColdGameplay3dStepEvents {
+        w.step_fixed(dt, direction, jump, gp)
+    }
+
+    include!("play3d_replay_tests.rs");
 }
 
 fn aabb_overlap(a_min: [f32; 3], a_max: [f32; 3], b_min: [f32; 3], b_max: [f32; 3]) -> bool {
@@ -644,6 +696,7 @@ pub struct ColdBurstDot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColdGameplay3dStepEvents {
     pub picked_up: Vec<String>,
+    pub checkpoint_activated: Option<String>,
     pub damaged: bool,
     pub won: bool,
     pub lost: bool,
@@ -789,6 +842,7 @@ impl ColdGameplay3dRuntime {
             {
                 self.activated_checkpoints.insert(cp.id.clone());
                 self.active_checkpoint = [cp.pos[0], cp.pos[1] + 0.04, cp.pos[2]];
+                ev.checkpoint_activated = Some(cp.id.clone());
                 new_cp_burst = Some([cp.pos[0], cp.pos[1] + 0.6, cp.pos[2]]);
                 break;
             }

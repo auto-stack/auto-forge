@@ -123,9 +123,18 @@ impl Scene3dColdRunner {
             });
         }
 
-        let mut sources = BTreeMap::new();
-        collect_output_at_sources(output_root, output_root, &mut sources)?;
-        let (pairs, entry) = scene3d_source_pairs(&sources);
+        let scene = crate::scene3d_runtime::Scene::load(output_root, &manifest.entry_module)
+            .map_err(|reason| OutputError::ExecutionFailed {
+                backend: expected.as_str().into(),
+                reason,
+            })?;
+        let (pairs, entry) = if let Some(scene) = scene {
+            (scene.modules(), scene.entry)
+        } else {
+            let mut sources = BTreeMap::new();
+            collect_output_at_sources(output_root, output_root, &mut sources)?;
+            scene3d_source_pairs(&sources)
+        };
         if pairs.is_empty() {
             return Err(OutputError::ExecutionFailed {
                 backend: expected.as_str().into(),

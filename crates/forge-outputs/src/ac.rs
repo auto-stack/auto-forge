@@ -3,9 +3,7 @@ use crate::request::{
     atomic_stage_and_publish, load_verified_package_sources, OutputBackend, OutputError,
     OutputManifest, OutputRequest, ProductShape,
 };
-use crate::scene3d::{
-    scene3d_default_vp, scene3d_source_pairs, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
-};
+use crate::scene3d::{scene3d_default_vp, SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS};
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{
     checked_scene_instances, compile_age_package, AgePackageDescription, AgeRowLayer,
@@ -250,7 +248,9 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                 })
             }
             ProductShape::Scene3d => {
-                let (pairs, entry) = scene3d_source_pairs(&sources);
+                let scene = crate::project_scene::descriptor(&sources)?;
+                let pairs = scene.modules();
+                let entry = scene.entry.clone();
                 let _lock = ENV_GUARD.lock().unwrap();
                 let prev_text_lib = std::env::var_os("ACE_TEXT_RUNTIME_LIB");
                 if let Some(lib) = &opt_text_lib {
@@ -282,13 +282,13 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                     }
                     fs::copy(req.source_package_dir.join(rel), dst)?;
                 }
-                for rel in pkg_manifest.files.keys() {
-                    let dst = stage.join(rel);
-                    if let Some(p) = dst.parent() {
-                        fs::create_dir_all(p)?;
-                    }
-                    fs::copy(req.source_package_dir.join(rel), dst)?;
-                }
+                fs::write(
+                    stage.join(crate::scene3d_runtime::DESCRIPTOR),
+                    scene.encode().map_err(|reason| OutputError::BuildFailed {
+                        backend: "ac".into(),
+                        reason,
+                    })?,
+                )?;
                 cleanup_ac_intermediates(stage)?;
 
                 Ok(OutputManifest {
@@ -305,7 +305,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                             .into(),
                     source_hashes: pkg_manifest.files.clone(),
                     asset_licenses: asset_licenses.clone(),
-                    entry_module: format!("src/{entry}.at"),
+                    entry_module: crate::scene3d_runtime::DESCRIPTOR.into(),
                 })
             }
         }

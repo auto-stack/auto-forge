@@ -291,46 +291,47 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             ),
         );
 
-        // Coordinate grid lines spaced every 64 world units.
+        // Only the tile brush and explicit diagnostics own a coordinate grid.
         let zoom = if self.viewport.zoom.abs() < 1e-6 {
             1.0
         } else {
             self.viewport.zoom
         };
-        let grid_step = if self.show_tile_grid {
-            let ts = self
-                .tilemap
-                .as_ref()
-                .map(|m| m.tile_size)
-                .unwrap_or(32.0)
-                .max(8.0);
-            (ts * zoom).max(12.0)
-        } else {
-            (64.0 * zoom).max(16.0)
-        };
-        let grid_color = if self.show_tile_grid {
-            Color::from_rgba(0.45, 0.72, 0.96, 0.28)
-        } else {
-            Color::from_rgba(0.35, 0.45, 0.62, 0.18)
-        };
-        let grid_stroke = Stroke::default().with_color(grid_color).with_width(1.0);
-        let mut gx = (bounds.width * 0.5) % grid_step;
-        while gx < bounds.width {
-            frame.stroke(
-                &Path::line(Point::new(gx, 0.0), Point::new(gx, bounds.height)),
-                grid_stroke,
-            );
-            gx += grid_step;
+        if self.show_tile_grid || self.debug_overlay.as_ref().is_some_and(|d| d.enabled) {
+            let grid_step = if self.show_tile_grid {
+                let ts = self
+                    .tilemap
+                    .as_ref()
+                    .map(|m| m.tile_size)
+                    .unwrap_or(32.0)
+                    .max(8.0);
+                (ts * zoom).max(12.0)
+            } else {
+                (64.0 * zoom).max(16.0)
+            };
+            let grid_color = if self.show_tile_grid {
+                Color::from_rgba(0.45, 0.72, 0.96, 0.28)
+            } else {
+                Color::from_rgba(0.35, 0.45, 0.62, 0.18)
+            };
+            let grid_stroke = Stroke::default().with_color(grid_color).with_width(1.0);
+            let mut gx = (bounds.width * 0.5) % grid_step;
+            while gx < bounds.width {
+                frame.stroke(
+                    &Path::line(Point::new(gx, 0.0), Point::new(gx, bounds.height)),
+                    grid_stroke,
+                );
+                gx += grid_step;
+            }
+            let mut gy = (bounds.height * 0.5) % grid_step;
+            while gy < bounds.height {
+                frame.stroke(
+                    &Path::line(Point::new(0.0, gy), Point::new(bounds.width, gy)),
+                    grid_stroke,
+                );
+                gy += grid_step;
+            }
         }
-        let mut gy = (bounds.height * 0.5) % grid_step;
-        while gy < bounds.height {
-            frame.stroke(
-                &Path::line(Point::new(0.0, gy), Point::new(bounds.width, gy)),
-                grid_stroke,
-            );
-            gy += grid_step;
-        }
-
         // Draw floor backdrop shapes beneath TileMap layers so painted tiles stay visible.
         let draw_shape = |frame: &mut Frame<iced_wgpu::Renderer>,
                           idx: usize,
@@ -701,7 +702,13 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         }
 
         if let Some(hud) = &self.play_hud_line {
-            let hud_w = (hud.len() as f32 * 7.8 + 24.0).clamp(220.0, bounds.width - 24.0);
+            let hud_w = (hud
+                .chars()
+                .map(|c| if c.is_ascii() { 7.8 } else { 14. })
+                .sum::<f32>()
+                + 24.0)
+                .max(220.)
+                .min((bounds.width - 28.).max(0.));
             frame.fill_rectangle(
                 Point::new(14.0, 14.0),
                 Size::new(hud_w, 30.0),

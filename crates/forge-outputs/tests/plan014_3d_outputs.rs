@@ -184,6 +184,8 @@ fn v_out3d_ac() {
     assert_eq!(manifest.backend, OutputBackend::Ac);
     assert_eq!(manifest.shape, ProductShape::Scene3d);
     assert_eq!(manifest.abi, "ac.mod/1");
+    assert_eq!(manifest.entry_module, "scene3d/descriptor.json");
+    assert!(find_files_with_ext(&ac_out, "at").is_empty());
     assert!(!manifest.uses_av_fallback);
     assert_clean_output_tree(&ac_out).unwrap();
     assert!(!find_files_with_ext(&ac_out, "dll").is_empty());
@@ -231,6 +233,8 @@ fn v_out3d_a2r() {
     assert_eq!(manifest.backend, OutputBackend::A2r);
     assert_eq!(manifest.shape, ProductShape::Scene3d);
     assert_eq!(manifest.abi, "a2r.mod/1");
+    assert_eq!(manifest.entry_module, "scene3d/descriptor.json");
+    assert!(find_files_with_ext(&a2r_out, "at").is_empty());
     assert!(!manifest.uses_av_fallback);
     assert_clean_output_tree(&a2r_out).unwrap();
     assert!(find_files_with_ext(&a2r_out, "rs").is_empty());

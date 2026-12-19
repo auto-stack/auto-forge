@@ -123,7 +123,7 @@ impl StudioOverlayUi {
     }
     pub fn selection_outline(&self, tokens: &ResolvedThemeTokens) -> SurfaceElement<'_, Msg> {
         let Some([x, y, w, h]) = self.anchor else {
-            return Space::new().into();
+            return Space::new().width(Length::Fill).height(Length::Fill).into();
         };
         let ring = tokens.ring;
         let rim = container(Space::new())

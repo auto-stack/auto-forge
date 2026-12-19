@@ -5,7 +5,11 @@ use ace_av::age_package::{ObservedLightingEnvScene, ObservedPrimitive3d};
 use glam::{EulerRot, Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-pub const FIXED_PLAY3D_DT: f32 = 1.0 / 60.0;
+#[path = "../../forge-player/src/play3d_clock.rs"]
+mod play3d_clock;
+use crate::gameplay3d::{Gameplay3dOutcome, Gameplay3dRuntime, Gameplay3dStepEvents};
+use play3d_clock::Play3dClock;
+pub use play3d_clock::FIXED_DT as FIXED_PLAY3D_DT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DynamicPrimitiveKind {
@@ -194,8 +198,7 @@ pub struct Play3dWorld {
     pub camera_target: [f32; 3],
     pub camera_eye: [f32; 3],
     coyote_timer: f32,
-    accumulator: f32,
-    prev_jump: bool,
+    clock: Play3dClock,
     walk_phase: f32,
 }
 
@@ -218,10 +221,10 @@ impl Play3dWorld {
             camera_target: [0.0, 1.15, 0.0],
             camera_eye: [0.0, 4.4, 8.5],
             coyote_timer: 0.0,
-            accumulator: 0.0,
-            prev_jump: false,
+            clock: Play3dClock::default(),
             walk_phase: 0.0,
         };
+        world.grounded = world.check_grounded_probe();
         world.snap_camera_to_player();
         world
     }
@@ -233,30 +236,32 @@ impl Play3dWorld {
             spawn_pos: spawn,
             ..Player3dConfig::default()
         };
-        let mut world = Self::new(cfg, colliders);
-        world.grounded = world.check_grounded_probe();
-        world.snap_camera_to_player();
-        world
+        Self::new(cfg, colliders)
     }
 
     pub fn reset(&mut self) {
-        self.pos = self.config.spawn_pos;
+        self.clock = Play3dClock::default();
+        self.steps_total = 0;
+        self.jump_count = 0;
+        self.wall_hit_count = 0;
+        self.respawn_at(self.config.spawn_pos);
+    }
+
+    // A fall only resets the character. Keep the original spawn and unspent frame time.
+    fn respawn_at(&mut self, pos: [f32; 3]) {
+        self.pos = pos;
+        self.facing_yaw = std::f32::consts::PI;
         self.velocity = [0.0, 0.0, 0.0];
         self.grounded = self.check_grounded_probe();
         self.on_wall = false;
         self.coyote_timer = 0.0;
-        self.accumulator = 0.0;
-        self.prev_jump = false;
         self.walk_phase = 0.0;
         self.snap_camera_to_player();
     }
 
     pub fn set_spawn(&mut self, spawn: [f32; 3]) {
         self.config.spawn_pos = spawn;
-        self.pos = spawn;
-        self.velocity = [0.0, 0.0, 0.0];
-        self.grounded = self.check_grounded_probe();
-        self.snap_camera_to_player();
+        self.respawn_at(spawn);
     }
 
     pub fn orbit_camera(&mut self, delta_yaw: f32, delta_pitch: f32) {
@@ -276,30 +281,56 @@ impl Play3dWorld {
         move_input: [f32; 2],
         jump_pressed: bool,
     ) -> Play3dStepResult {
-        let clamped = dt.clamp(0.0, 0.1);
-        self.accumulator += clamped;
+        self.step_fixed_with_gameplay(dt, move_input, jump_pressed, None)
+            .0
+    }
+
+    /// Evaluate gameplay at each intermediate position, including the respawn tick.
+    pub fn step_fixed_with_gameplay(
+        &mut self,
+        dt: f32,
+        move_input: [f32; 2],
+        jump_pressed: bool,
+        mut gameplay: Option<&mut Gameplay3dRuntime>,
+    ) -> (Play3dStepResult, Gameplay3dStepEvents) {
+        let mut events = Gameplay3dStepEvents::default();
         let mut steps_this_frame = 0u32;
         let mut jumped_any = false;
         let mut landed_any = false;
         let mut hit_wall_any = false;
         let mut respawned_any = false;
 
-        if self.accumulator < FIXED_PLAY3D_DT {
-            self.accumulator = FIXED_PLAY3D_DT;
-        }
-        while self.accumulator >= FIXED_PLAY3D_DT {
-            self.accumulator -= FIXED_PLAY3D_DT;
-            let (j, l, w, r) = self.step_one_tick(FIXED_PLAY3D_DT, move_input, jump_pressed);
+        for _ in 0..self.clock.advance(dt, jump_pressed) {
+            let mut respawn_pos = self.config.spawn_pos;
+            if let Some(gp) = gameplay.as_deref_mut() {
+                if gp.outcome != Gameplay3dOutcome::Playing {
+                    // Keep visual effects alive after the player stops moving.
+                    gp.step(FIXED_PLAY3D_DT, self.pos);
+                    continue;
+                }
+                respawn_pos = gp.active_checkpoint;
+            }
+            let (j, l, w, r) =
+                self.step_one_tick(FIXED_PLAY3D_DT, move_input, jump_pressed, respawn_pos);
             jumped_any |= j;
             landed_any |= l;
             hit_wall_any |= w;
             respawned_any |= r;
             steps_this_frame += 1;
             self.steps_total += 1;
+            self.update_camera_follow(0.18);
+            if let Some(gp) = gameplay.as_deref_mut() {
+                let ev = gp.step(FIXED_PLAY3D_DT, self.pos);
+                events.picked_up.extend(ev.picked_up);
+                events.damaged |= ev.damaged;
+                events.won |= ev.won;
+                events.lost |= ev.lost;
+                events.checkpoint_activated =
+                    ev.checkpoint_activated.or(events.checkpoint_activated);
+            }
         }
 
-        self.update_camera_follow((clamped * 10.0).clamp(0.18, 1.0));
-        Play3dStepResult {
+        let result = Play3dStepResult {
             pos: self.pos,
             velocity: self.velocity,
             facing_yaw: self.facing_yaw,
@@ -309,7 +340,8 @@ impl Play3dWorld {
             hit_wall_just_now: hit_wall_any,
             respawned_just_now: respawned_any,
             steps_this_frame,
-        }
+        };
+        (result, events)
     }
 
     pub fn hero_visuals(&self) -> Vec<DynamicVisual3d> {
@@ -444,6 +476,7 @@ impl Play3dWorld {
         dt: f32,
         move_input: [f32; 2],
         jump_pressed: bool,
+        respawn_pos: [f32; 3],
     ) -> (bool, bool, bool, bool) {
         let mut in_len = (move_input[0] * move_input[0] + move_input[1] * move_input[1]).sqrt();
         let (mx, my) = if in_len > 1e-4 {
@@ -480,8 +513,7 @@ impl Play3dWorld {
             self.coyote_timer = (self.coyote_timer - dt).max(0.0);
         }
 
-        let jump_trigger = jump_pressed && !self.prev_jump;
-        self.prev_jump = jump_pressed;
+        let jump_trigger = self.clock.take_jump();
         let mut jumped_just_now = false;
         if (jump_trigger || (jump_pressed && self.grounded)) && self.coyote_timer > 0.0 {
             self.velocity[1] = self.config.jump_speed;
@@ -596,7 +628,7 @@ impl Play3dWorld {
 
         let mut respawned_just_now = false;
         if self.pos[1] < self.config.fall_y_limit {
-            self.reset();
+            self.respawn_at(respawn_pos);
             respawned_just_now = true;
         }
 
@@ -672,6 +704,26 @@ fn choose_safe_spawn(colliders: &[ColliderBox3d]) -> [f32; 3] {
         }
     }
     [cx, ground.max[1] + 0.05, cz + 1.5]
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::{ColliderBox3d as Collider, Play3dWorld as World, Player3dConfig as Config};
+    use crate::gameplay3d::{
+        ForgeGameplay3dDoc as Doc, Gameplay3dRuntime as Game, Gameplay3dStepEvents,
+    };
+
+    fn advance(
+        w: &mut World,
+        gp: &mut Game,
+        dt: f32,
+        direction: [f32; 2],
+        jump: bool,
+    ) -> Gameplay3dStepEvents {
+        w.step_fixed_with_gameplay(dt, direction, jump, Some(gp)).1
+    }
+
+    include!("../../forge-player/src/play3d_replay_tests.rs");
 }
 
 #[cfg(test)]

@@ -281,6 +281,11 @@ fn v_gltf_standalone_bundle_export_and_cold_player_render() {
     .unwrap();
     assert!(!manifest.uses_av_fallback);
     assert!(bundle_dir.join("assets/hero_cube.glb").is_file());
+    assert_eq!(
+        manifest.output_manifest.entry_module,
+        "scene3d/descriptor.json"
+    );
+    assert!(!bundle_dir.join("src/main.at").exists());
 
     // Delete source project to guarantee cold execution.
     fs::remove_dir_all(&proj_dir).unwrap();
@@ -317,5 +322,18 @@ fn v_gltf_standalone_bundle_export_and_cold_player_render() {
         colors.len() > 24,
         "expected rich textured 3D render from cold exe, got {} samples",
         colors.len()
+    );
+
+    // A new bundle must not fall back to author code even if a stray file exists.
+    fs::write(bundle_dir.join("main.at"), src).unwrap();
+    fs::remove_file(bundle_dir.join("scene3d/descriptor.json")).unwrap();
+    let broken = Command::new(bundle_dir.join("GlbShowcase.exe"))
+        .arg("--verify")
+        .output()
+        .unwrap();
+    let diagnostic = String::from_utf8_lossy(&broken.stderr);
+    assert!(
+        !broken.status.success() && diagnostic.contains("scene3d/descriptor.json"),
+        "{diagnostic}"
     );
 }

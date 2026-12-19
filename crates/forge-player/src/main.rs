@@ -12,6 +12,8 @@ mod autoui_theme;
 mod gameplay3d_cold;
 mod glb_loader;
 mod runtime_ui;
+#[path = "../../scene3d_runtime.rs"]
+mod scene3d_runtime;
 
 use ace_av::age_gfx::{AgeGfxCall, AgeGfxFault, AgeGfxHost, AgeGfxReturn};
 use ace_av_core::contract::Value;
@@ -2755,35 +2757,18 @@ impl Scene3dBackend {
         let (Some(pw), Some(gp)) = (self.play_world.as_mut(), self.gameplay.as_mut()) else {
             return Ok(());
         };
-        if gp.outcome == gameplay3d_cold::ColdGameplay3dOutcome::Playing {
-            let mut move_x = 0.0f32;
-            let mut move_y = 0.0f32;
-            if keys.contains("w") || keys.contains("arrowup") {
-                move_y += 1.0;
-            }
-            if keys.contains("s") || keys.contains("arrowdown") {
-                move_y -= 1.0;
-            }
-            if keys.contains("d") || keys.contains("arrowright") {
-                move_x += 1.0;
-            }
-            if keys.contains("a") || keys.contains("arrowleft") {
-                move_x -= 1.0;
-            }
-            let jump = keys.contains("space");
-            pw.step_fixed(dt, [move_x, move_y], jump);
-            let ev = gp.step(dt, pw.pos);
-            if !ev.picked_up.is_empty() {
-                let _ = self.audio.play_sfx("assets/audio/pickup.wav", 0.85, 1.0);
-            }
-            if ev.damaged {
-                let _ = self.audio.play_sfx("assets/audio/hit.wav", 0.85, 1.0);
-            }
-            if ev.won {
-                let _ = self.audio.play_sfx("assets/audio/victory.wav", 0.90, 1.0);
-            }
-        } else {
-            let _ = gp.step(dt, pw.pos);
+        let pressed = |key: &str, arrow: &str| u8::from(keys.contains(key) || keys.contains(arrow));
+        let move_x = f32::from(pressed("d", "arrowright")) - f32::from(pressed("a", "arrowleft"));
+        let move_y = f32::from(pressed("w", "arrowup")) - f32::from(pressed("s", "arrowdown"));
+        let ev = pw.step_fixed(dt, [move_x, move_y], keys.contains("space"), gp);
+        if !ev.picked_up.is_empty() {
+            let _ = self.audio.play_sfx("assets/audio/pickup.wav", 0.85, 1.0);
+        }
+        if ev.damaged {
+            let _ = self.audio.play_sfx("assets/audio/hit.wav", 0.85, 1.0);
+        }
+        if ev.won || ev.checkpoint_activated.is_some() {
+            let _ = self.audio.play_sfx("assets/audio/victory.wav", 0.90, 1.0);
         }
         self.apply_gameplay_frame()
     }
@@ -2872,21 +2857,30 @@ impl Scene3dBackend {
 
     fn open(
         bundle_dir: &Path,
-        backend: OutputBackend,
+        manifest: &OutputManifest,
         width: u32,
         height: u32,
     ) -> Result<Self, PlayerError> {
+        let backend = manifest.backend;
         let mut sources = BTreeMap::new();
-        collect_output_at_sources(bundle_dir, bundle_dir, &mut sources)?;
-        let (pairs, entry) = scene3d_source_pairs(&sources);
+        let scene = scene3d_runtime::Scene::load(bundle_dir, &manifest.entry_module)
+            .map_err(PlayerError::Runtime)?;
+        let (pairs, entry) = match &scene {
+            Some(scene) => (scene.modules(), scene.entry.clone()),
+            None => {
+                collect_output_at_sources(bundle_dir, bundle_dir, &mut sources)?;
+                scene3d_source_pairs(&sources)
+            }
+        };
         if pairs.is_empty() {
             return Err(PlayerError::Runtime(
                 "cold Scene3d bundle is missing module descriptors".into(),
             ));
         }
 
-        let glb_overrides = glb_loader::load_bundle_glb_overrides(&sources, bundle_dir)
-            .map_err(PlayerError::Runtime)?;
+        let glb_overrides =
+            glb_loader::load_bundle_glb_overrides(&sources, scene.as_ref(), bundle_dir)
+                .map_err(PlayerError::Runtime)?;
 
         let pixels = [width.max(160) as f32, height.max(120) as f32];
         let eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
@@ -3037,10 +3031,7 @@ fn open_cold_runtime(
             bundle_dir, manifest,
         )?))),
         (_, ProductShape::Scene3d) => Ok(ColdRuntime::Scene3d(Box::new(Scene3dBackend::open(
-            bundle_dir,
-            manifest.backend,
-            width,
-            height,
+            bundle_dir, manifest, width, height,
         )?))),
         (OutputBackend::Av, _) => Err(PlayerError::Runtime(
             "standalone player only supports compiled AC or A2R artifacts".into(),

@@ -76,6 +76,7 @@ pub fn validate_pre_export_gate(
             || lower.contains("forge_agent")
             || lower.contains("forge_app")
             || lower.ends_with(".rs")
+            || (lower.ends_with(".at") && manifest.assets.contains_key(rel_path))
         {
             return Err(GateError::ForgeLeakageDetected(format!(
                 "disallowed creator artifact `{rel_path}`"

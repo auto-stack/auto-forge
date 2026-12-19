@@ -101,21 +101,34 @@ fn scene(id: &str, label: &str, expected: &'static str) {
     let (_tmp, mut rt, mut comp) = workspace(id);
     frame(&mut comp, &mut rt, &format!("{label}-default"));
     assert!(!rt.overlay_drawn());
-    rt.workbench.sync_hierarchy(&mut rt.session);
-    let idx = rt
-        .workbench
-        .hierarchy_nodes
-        .iter()
-        .position(|n| {
-            n.source_key
-                .as_ref()
-                .is_some_and(|k| !k.instance_path.is_empty())
-        })
-        .unwrap_or(0);
-    assert!(rt.workbench.hierarchy_nodes.get(idx).is_some());
-    rt.select_hierarchy_node(idx);
+    let initial = comp.capture_png_and_stats().unwrap().1;
+    if label == "3d" {
+        let pt = comp
+            .view3d
+            .as_ref()
+            .unwrap()
+            .screen_point_for_instance("beacon_pedestal")
+            .unwrap();
+        comp.route_window_left_click(&mut rt, pt, false).unwrap();
+        assert!(rt.overlay_ui.anchor.is_some());
+    } else {
+        rt.workbench.sync_hierarchy(&mut rt.session);
+        let idx = rt
+            .workbench
+            .hierarchy_nodes
+            .iter()
+            .position(|n| {
+                n.source_key
+                    .as_ref()
+                    .is_some_and(|k| !k.instance_path.is_empty())
+            })
+            .unwrap_or(0);
+        assert!(rt.workbench.hierarchy_nodes.get(idx).is_some());
+        rt.select_hierarchy_node(idx);
+    }
     rt.sync_surfaces();
     frame(&mut comp, &mut rt, &format!("{label}-toolkit"));
+    assert_ne!(initial, comp.capture_png_and_stats().unwrap().1);
     assert!(visible(&mut comp, &rt, expected));
     assert!(!visible(&mut comp, &rt, "studio-ai-bar"));
     rt.handle_overlay_msg(Msg::SetMode(InteractionMode::Play))

@@ -411,7 +411,7 @@ fn v_ui_scope_confirm_modal() {
         }
     }
     on {
-        .Pulse -> { .card_a_title = "Updated Card A" }
+        .Pulse -> { .card_a_title = "Card A" }
     }
 }
 "#;
@@ -419,7 +419,7 @@ fn v_ui_scope_confirm_modal() {
     msg { Pulse }
     model {
         var card_a_title str = "Gen A"
-        var card_b_title str = "Gen B"
+        var card_b_title str = "Updated Card B"
     }
     view {
         col {
@@ -428,7 +428,7 @@ fn v_ui_scope_confirm_modal() {
         }
     }
     on {
-        .Pulse -> { .card_a_title = "Gen A" }
+        .Pulse -> { .card_a_title = "Card A" }
     }
 }
 "#;
@@ -445,7 +445,10 @@ fn v_ui_scope_confirm_modal() {
             .source_index
             .entries
             .iter()
-            .filter(|e| e.key.canonical().contains("card_"))
+            .filter(|e| {
+                e.key.member_path == ["model", "card_a_title"]
+                    || e.key.member_path == ["model", "card_b_title"]
+            })
             .map(|e| e.key.canonical())
             .collect();
         assert_eq!(keys.len(), 2);
@@ -498,21 +501,20 @@ fn v_ui_scope_confirm_modal() {
             &mut comp.studio_surface,
         )
         .unwrap();
-        assert!(rt
-            .session
-            .project
-            .source_files
-            .get("src/app.at")
-            .unwrap()
-            .contains("Updated Card A"));
+        // Both model titles are authorized. The Pulse handler must remain byte-for-byte intact.
+        assert_eq!(
+            rt.session.project.source_files["src/app.at"],
+            patched_collection
+        );
 
         let rule_target = rt
             .session
             .project
             .source_index
             .entries
-            .first()
-            .expect("indexed entry")
+            .iter()
+            .find(|e| e.key.member_path == ["model", "card_a_title"])
+            .expect("model.card_a_title")
             .key
             .canonical();
 
@@ -520,10 +522,10 @@ fn v_ui_scope_confirm_modal() {
         rt.execute_script_step(
             3,
             &StudioScriptAction::RequestScopedAi {
-                prompt: "Apply generator template rule".into(),
+                prompt: "Update the generated Card A title".into(),
                 scope_kind: "generator".into(),
                 targets: vec![rule_target],
-                rule_summary: Some("Affects all generated cards".into()),
+                rule_summary: Some("Affects the Card A title".into()),
             },
             &mut comp.studio_surface,
         )
@@ -547,13 +549,7 @@ fn v_ui_scope_confirm_modal() {
             &mut comp.studio_surface,
         )
         .unwrap();
-        assert!(rt
-            .session
-            .project
-            .source_files
-            .get("src/app.at")
-            .unwrap()
-            .contains("Gen A"));
+        assert_eq!(rt.session.project.source_files["src/app.at"], patched_gen);
 
         rt.session.close();
     });

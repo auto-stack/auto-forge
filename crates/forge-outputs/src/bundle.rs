@@ -424,7 +424,7 @@ fn validate_product_name(name: &str) -> Result<(), OutputError> {
 }
 
 /// Scans every file inside the standalone bundle directory for `.rs`, `.forge`,
-/// `memory.json`, API credential markers, and (for widget apps) stray `.at` sources.
+/// `memory.json`, API credential markers, and stray widget or 3D `.at` sources.
 fn assert_clean_bundle_tree(bundle_dir: &Path, shape: ProductShape) -> Result<(), GateError> {
     assert_clean_output_tree(bundle_dir)?;
 
@@ -442,7 +442,7 @@ fn assert_clean_bundle_tree(bundle_dir: &Path, shape: ProductShape) -> Result<()
             let lower = name.to_ascii_lowercase();
             if check_at && lower.ends_with(".at") {
                 return Err(GateError::ForgeLeakageDetected(format!(
-                    "widget `.at` source `{}` leaked into standalone bundle",
+                    "product `.at` source `{}` leaked into standalone bundle",
                     path.display()
                 )));
             }
@@ -466,7 +466,7 @@ fn assert_clean_bundle_tree(bundle_dir: &Path, shape: ProductShape) -> Result<()
         Ok(())
     }
 
-    walk_bundle(bundle_dir, shape == ProductShape::WidgetApp)
+    walk_bundle(bundle_dir, shape != ProductShape::Topdown2d)
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), OutputError> {

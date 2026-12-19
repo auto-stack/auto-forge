@@ -162,7 +162,7 @@ fn v_viewport_2d_canvas_pick_play() {
             "Selected highlight outline must alter rendered 2D canvas pixels"
         );
 
-        // Enter Play mode and send movement key `d` (+X movement in TopdownAvSession).
+        // A single tap must advance the live Play world and its rendered actor.
         comp.execute_workspace_script_step(
             2,
             &StudioScriptAction::ClickOverlayButton {
@@ -180,16 +180,23 @@ fn v_viewport_2d_canvas_pick_play() {
             .unwrap()
             .x;
         let (_, sha_play_before, _) = comp.capture_png_and_stats().unwrap();
+        assert!(!rt.overlay_drawn());
+        assert!(rt.product_ui.play_hud_line.is_none());
+        let steps_before = rt.play_2d_world.as_ref().unwrap().steps_total;
 
-        comp.execute_workspace_script_step(
-            3,
-            &StudioScriptAction::SendKey {
-                key: "d".into(),
-                ctrl: false,
-            },
-            &mut rt,
-        )
-        .unwrap();
+        let tap = comp
+            .execute_workspace_script_step(
+                3,
+                &StudioScriptAction::SendKey {
+                    key: "d".into(),
+                    ctrl: false,
+                },
+                &mut rt,
+            )
+            .unwrap();
+        assert_eq!(tap.receiver, "product");
+        assert!(tap.error.is_none());
+        assert!(rt.input_held_codes.is_empty());
         comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
         let scout_after = rt
             .product_ui
@@ -199,6 +206,9 @@ fn v_viewport_2d_canvas_pick_play() {
             .unwrap()
             .x;
         let (_, sha_play_after, _) = comp.capture_png_and_stats().unwrap();
+        let world = rt.play_2d_world.as_ref().unwrap();
+        assert_eq!(world.steps_total, steps_before + 1);
+        assert_eq!(scout_after, world.player_pos[0]);
         assert!(
             scout_after > scout_before,
             "scout x should advance after Play key d ({scout_before} -> {scout_after})"
@@ -280,6 +290,29 @@ fn v_viewport_3d_orbit_zoom_pick() {
             .unwrap();
         assert!(t_pick.error.is_none(), "Pick3d failed: {:?}", t_pick.error);
         assert_eq!(rt.selected_instance_name(), Some("lighthouse_a"));
+
+        rt.handle_overlay_msg(StudioOverlayMsg::SetMode(forge_app::InteractionMode::Play))
+            .unwrap();
+        let steps_before = rt.play_3d_world.as_ref().unwrap().steps_total;
+        let tap = comp
+            .execute_workspace_script_step(
+                4,
+                &StudioScriptAction::SendKey {
+                    key: "ArrowRight".into(),
+                    ctrl: false,
+                },
+                &mut rt,
+            )
+            .unwrap();
+        assert_eq!(tap.receiver, "product");
+        assert!(tap.error.is_none());
+        assert!(rt.input_held_codes.is_empty());
+        assert!(!rt.overlay_drawn());
+        assert!(rt.product_ui.play_hud_line.is_none());
+        assert_eq!(
+            rt.play_3d_world.as_ref().unwrap().steps_total,
+            steps_before + 1
+        );
 
         rt.session.close();
     });

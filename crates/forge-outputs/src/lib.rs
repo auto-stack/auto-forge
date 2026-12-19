@@ -6,10 +6,13 @@ pub mod a2r;
 pub mod ac;
 pub mod bundle;
 pub mod gate;
+mod project_scene;
 mod publish;
 pub mod receipt;
 pub mod request;
 pub mod scene3d;
+#[path = "../../scene3d_runtime.rs"]
+mod scene3d_runtime;
 
 pub use a2r::{build_a2r_output, A2rTopdownRunner, A2rWidgetRunner};
 pub use ac::{build_ac_output, AcTopdownRunner, AcWidgetRunner};

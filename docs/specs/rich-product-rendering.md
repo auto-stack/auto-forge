@@ -1,5 +1,7 @@
 # Rich Product Rendering, 2D Sprites, Audio & Interactive 3D Player
 
+> PLAN-046 更新。默认画面、物理时钟和 3D 交付入口以[产品界面和独立运行规范](clean-product-surfaces.md)为准，以下保留历史验收记录。
+
 > Spec ID: `SD-RICHRENDER-01` (established by `PLAN-022`)
 
 ## 1. Recursive App Control Tree (`VerifiedWidgetElement` & `view_tree`)

@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-045
-status: executing
+status: execution_done
 feature_name: 纯产品默认界面与按需 Toolkit
 author: [Codex]
 created_at: 2026-12-19
 updated_at: 2026-12-19
 plan_revision: 1
-current_step: 0
+current_step: 4
 total_steps: 4
 depends_on: [auto-forge/PLAN-044]
 supersedes_spec_components: []
@@ -63,10 +63,10 @@ SD-TOOLKIT-01 → docs/specs/product-only-context-toolkit.md（新增，AC-01 �
 
 唯一实施工作树 D:/autostack/auto-forge，分支 codex/forge-043-047。材料目录 D:/autostack/plan-artifacts/plan-045/auto-forge。
 
-- [ ] T-01 / work（PLAN-044 后）按 §5 修复第一条路径，V-01，AC-01。
-- [ ] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
-- [ ] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
-- [ ] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-TOOLKIT-01 增量，AC-04。
+- [x] T-01 / work（PLAN-044 后）按 §5 修复第一条路径，V-01，AC-01。
+- [x] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
+- [x] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
+- [x] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-TOOLKIT-01 增量，AC-04。
 
 ## 9. 复审记录
 
@@ -75,6 +75,46 @@ SD-TOOLKIT-01 → docs/specs/product-only-context-toolkit.md（新增，AC-01 �
 2026-12-19 · stage: work · 以 c0bb7ba 真实点选为入口。
 
 2026-12-19 · stage: work · T-01 至 T-04 实现和测试代码已写入，等待机器上并行的 auto-ui 和 lang-1385 验证结束。保持 executing，按用户要求先后提交实现，验证结果另记。
+
+2026-12-19 · stage: work · PLAN-045 r1 · outcome: pass · T-01 至 T-04，AC-01 至 AC-04。codex/forge-043-047，§8 工作树，基线 7b3742d 与上项提交。实现和此记录同一提交。独立复审和主线合入待后续安排。
+
+实现 9ae7578。按顺序提交，045、046 的合并验证证据在 D:/autostack/plan-artifacts/plan-046/auto-forge。首次统一准备因机器上有 auto-ui 和 auto-lang 验证而等待，18:20 获得窗口。p46a 的字面量和 t46b 的旧选择、越界 AI 夹具、脚本移动及全屏分位数问题均已修复。更新 010 以目标标题行做像素比较，同时保留前后哈希和落盘检查。016 保留拒绝越界提案，正常确认只包含选中的修改。017 断言单步物理位移及松键。离屏检查额外发现无定位点时工具尺寸为零，现已修复。045 实测 3D 点击及像素变化，App 检查真实控件边界、关闭与业务事件计数。截图见同目录 screenshots 下 app、2d 和 3d 的 default 与 toolkit。未运行外部模型、手动输入法或交互式验收。
+
+采用 Cargo test 增量 profile 并以 --locked --offline --no-run 预编译下列目标，耗时 62.4359237 秒。逐例 --exact --test-threads=1，55 项通过，执行总计 58.18283 秒。独立进程计时含启动、夹具和清理，不另拆清理时间。证据为 PLAN-046 共享验证目录内 p46c.log、t45c.json。
+
+| 验证目标 | 执行 | 排除 | 发现（秒） | 含发现的总耗时（秒） |
+|---|---|---|---|---|
+| forge_studio | 7 | 3 | 0.27525 | 2.8656 |
+| plan045_product_only | 3 | 0 | 0.28167 | 6.34098 |
+| plan045_toolkit_scope | 3 | 0 | 0.11183 | 0.32339 |
+| plan043_ai_scope | 2 | 0 | 0.10464 | 0.2316 |
+| plan002_agent | 7 | 1 | 0.12091 | 1.25255 |
+| plan044_component_pick | 1 | 0 | 0.28344 | 1.21251 |
+| plan010_studio | 5 | 0 | 0.07367 | 4.39522 |
+| plan016_authoring_ui | 4 | 0 | 0.33814 | 4.57142 |
+| plan017_viewports | 4 | 0 | 0.08708 | 7.52479 |
+| plan018_workbench_ui | 4 | 0 | 0.07405 | 8.00765 |
+| plan020_window_routing | 4 | 0 | 0.07153 | 8.00367 |
+| plan023_creator_panels | 5 | 0 | 0.06948 | 4.35302 |
+| plan026_real_e2e_polish | 2 | 1 | 0.07637 | 1.7973 |
+| plan027_autoui_theme | 1 | 2 | 0.07671 | 1.42921 |
+| plan028_minimal_ui | 3 | 0 | 0.08382 | 5.86237 |
+
+新增及重点用例计时
+
+- forge_studio / compositor::plan044_window_input::focus_and_scroll_are_surface_local　0.06289 秒
+- forge_studio / compositor::plan044_window_input::ime_commits_once_and_ignores_unfocused_input　0.0628 秒
+- forge_studio / compositor::plan044_window_input::named_keys_reach_the_actual_game_input_map　0.07849 秒
+- forge_studio / compositor::plan045_toolkit_input::scrolling_a_selected_component_out_of_view_dismisses_its_toolkit　1.4853 秒
+- forge_studio / compositor::plan045_toolkit_input::secondary_click_and_command_shortcuts_ignore_play_and_modal_input　0.76503 秒
+- forge_studio / product_pick::plan044_nested_scroll_clips_and_restores_siblings　0.07298 秒
+- forge_studio / toolkit::plan045_flip_and_clamp_at_edges　0.06278 秒
+- plan045_product_only / app_toolkit_does_not_reflow_or_invoke_the_button　1.40246 秒
+- plan045_product_only / level_tools_are_contextual　2.66026 秒
+- plan045_product_only / sprite_tools_are_contextual　1.99653 秒
+- plan045_toolkit_scope / plan045_collection_preserves_the_unselected_middle_sibling　0.0742 秒
+- plan045_toolkit_scope / plan045_computed_text_is_readonly_and_model_edits_are_local　0.08035 秒
+- plan045_toolkit_scope / plan045_generated_json_has_no_invented_license　0.05698 秒
 
 ## 10. 待澄清事项
 

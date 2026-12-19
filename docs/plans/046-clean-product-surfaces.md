@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-046
-status: drafting
+status: execution_done
 feature_name: App、2D、3D 视觉统一与独立运行体验
 author: [Codex]
 created_at: 2026-12-19
 updated_at: 2026-12-19
 plan_revision: 1
-current_step: 0
+current_step: 4
 total_steps: 4
 depends_on: [auto-forge/PLAN-045]
 supersedes_spec_components: []
@@ -63,14 +63,47 @@ SD-SURFACE-01 → docs/specs/clean-product-surfaces.md（新增，AC-01 至 AC-0
 
 唯一实施工作树 D:/autostack/auto-forge，分支 codex/forge-043-047。材料目录 D:/autostack/plan-artifacts/plan-046/auto-forge。
 
-- [ ] T-01 / work（PLAN-045 后）按 §5 修复第一条路径，V-01，AC-01。
-- [ ] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
-- [ ] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
-- [ ] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-SURFACE-01 增量，AC-04。
+- [x] T-01 / work（PLAN-045 后）按 §5 修复第一条路径，V-01，AC-01。
+- [x] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
+- [x] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
+- [x] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-SURFACE-01 增量，AC-04。
 
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-046 r1 · outcome: pass · next: work。用户已授权。产品验收待实施。
+
+2026-12-19 · stage: work · 按序承接 9ae7578 的界面和点选路径。
+
+2026-12-19 · stage: work · PLAN-046 r1 · outcome: pass · T-01 至 T-04，AC-01 至 AC-04。codex/forge-043-047，§8 工作树，基线 7b3742d 与上项提交。实现和此记录同一提交。独立复审和主线合入待后续安排。
+
+承接 9ae7578。与 PLAN-045 共用 p46c 的准备，试用、HUD、属性面板和物理回放均验证通过。另以 cargo build --offline --locked -p forge-player -p forge-studio 预建独立程序（apps46.log，9.41 秒），设置现有 ACE_TEXT_RUNTIME_LIB，避免隐式构建 Cargo 工作区。集成组 integrate46.json 6/6，36.19275 秒。014 AC/A2R、AV 对照和遥测 4/4（发现 0.431 秒，含发现 18.54 秒，A2R 生成临时产品 DLL），025 GLB 独立 AC 1/1（发现 0.1748 秒，含发现 3.56 秒），042 中文路径 SkyBeacon 冷运行至胜利 1/1（发现 0.35473 秒，含发现 14.08 秒）。042 为既有长链用例，单例 13.73 秒，本次新增用例均小于 10 秒。无历史完整安装包试跑，兼容入口只做单测。新 3D 描述保留可还原的运行语义，不提供保密性。cargo fmt -- --check、git diff --check 通过。
+
+采用 Cargo test 增量 profile 并以 --locked --offline --no-run 预编译下列目标，耗时 62.4359237 秒。逐例 --exact --test-threads=1，19 项通过，执行总计 9.24993 秒。独立进程计时含启动、夹具和清理，不另拆清理时间。证据为 §8 目录内 p46c.log、t46c.json。
+
+| 验证目标 | 执行 | 排除 | 发现（秒） | 含发现的总耗时（秒） |
+|---|---|---|---|---|
+| forge-player | 6 | 2 | 0.01193 | 0.04398 |
+| forge_runtime | 5 | 16 | 0.01537 | 0.0596 |
+| forge_studio | 1 | 9 | 0.06229 | 0.12518 |
+| forge_outputs | 2 | 3 | 0.00617 | 0.3541 |
+| plan039_3d_physics_and_camera | 2 | 0 | 0.08359 | 3.34589 |
+| plan040_3d_gameplay_and_studio | 2 | 0 | 0.0702 | 3.28989 |
+| plan038_windows_acceptance | 1 | 1 | 0.08604 | 2.02411 |
+
+新增及重点用例计时
+
+- forge-player / gameplay3d_cold::play3d_clock::tests::plan046_clock_keeps_fraction_and_buffers_one_jump　0.00561 秒
+- forge-player / gameplay3d_cold::replay_tests::plan046_fall_uses_checkpoint_and_restart_uses_original_spawn　0.00716 秒
+- forge-player / gameplay3d_cold::replay_tests::plan046_same_replay_at_different_refresh_rates　0.00508 秒
+- forge-player / runtime_ui::plan046_player::plan046_false_if_renders_else_and_live_text　0.00497 秒
+- forge-player / runtime_ui::plan046_player::plan046_replay_f3_and_restart_are_edge_triggered　0.00465 秒
+- forge-player / runtime_ui::plan046_player::plan046_scene_debug_requires_opt_in　0.00453 秒
+- forge_runtime / physics3d::play3d_clock::tests::plan046_clock_keeps_fraction_and_buffers_one_jump　0.00741 秒
+- forge_runtime / physics3d::replay_tests::plan046_fall_uses_checkpoint_and_restart_uses_original_spawn　0.02006 秒
+- forge_runtime / physics3d::replay_tests::plan046_same_replay_at_different_refresh_rates　0.00647 秒
+- forge_studio / launcher::plan046_keep_explicit_title_without_the_prompt　0.06288 秒
+- forge_outputs / project_scene::tests::plan046_descriptor_round_trips_typed_scene_without_project_source　0.18625 秒
+- forge_outputs / project_scene::tests::plan046_missing_or_corrupt_descriptor_is_rejected　0.16165 秒
 
 ## 10. 待澄清事项
 

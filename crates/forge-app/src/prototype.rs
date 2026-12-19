@@ -1762,7 +1762,7 @@ fn builtin_app_workbench_template() -> TemplateSpec {
     let mut files = BTreeMap::new();
     files.insert(
         "src/front/app.at".into(),
-        r#"// @theme Solarized dark
+        r##"// @theme Solarized dark
 // AutoForge Production Workbench App Template (MIT)
 widget App {
     msg {
@@ -1778,14 +1778,14 @@ widget App {
     }
     view {
         col {
-            style: "gap-3 p-2"
+            style: "gap-4 p-6 w-full"
             row {
                 style: "gap-3"
                 image "Logo" {
                     src: "assets/logo.png"
                 }
-                text "Untitled App · #{todos.done}/#{todos.total} Done (#{todos.pct}) · Filter: #{kv.filter}" {
-                    style: "text-lg text-primary"
+                text "Untitled App" {
+                    style: "text-2xl text-foreground"
                 }
                 progress "Completion" {
                     bind: "@todos.ratio"
@@ -1794,10 +1794,14 @@ widget App {
                 }
             }
             card {
+                style: "p-5 gap-3"
+                text "Focus · #{timer.pomodoro.state} · #{kv.sessions_done} sessions" {
+                    style: "text-sm text-foreground"
+                }
                 row {
-                    style: "gap-3"
-                    text "Focus #{timer.pomodoro.mmss} (#{timer.pomodoro.state}) · Sessions #{kv.sessions_done}" {
-                        style: "text-lg text-primary"
+                    style: "gap-4"
+                    text "#{timer.pomodoro.mmss}" {
+                        style: "text-3xl text-foreground"
                     }
                     progress "Timer" {
                         bind: "@timer.pomodoro.ratio"
@@ -1821,6 +1825,10 @@ widget App {
                 page "Tasks" {
                     id: "tasks"
                     card {
+                        style: "gap-3 p-4"
+                        text "#{todos.done} of #{todos.total} tasks completed" {
+                            style: "text-base text-foreground"
+                        }
                         row {
                             style: "gap-2"
                             input "Add item..." {
@@ -1850,10 +1858,6 @@ widget App {
                                 bind: "filter"
                                 options: "All|Active|Done"
                             }
-                            select "TagFilter" {
-                                bind: "tag_filter"
-                                options: "All|Focus|Work|Study|Personal|UI|App"
-                            }
                         }
                         scrollable {
                             list {
@@ -1867,6 +1871,10 @@ widget App {
                     card {
                         text "Workspace Preferences" {
                             style: "text-lg text-primary"
+                        }
+                        select "Filter by tag" {
+                            bind: "tag_filter"
+                            options: "All|Focus|Work|Study|Personal|UI|App"
                         }
                         checkbox "Compact Layout" {
                             bind: "compact_mode"
@@ -1886,13 +1894,10 @@ widget App {
                     }
                 }
             }
-            text "Tab: #{kv.active_page} | Scale: #{kv.font_scale} | Theme: #{kv.filter}" {
-                style: "text-muted"
-            }
         }
     }
 }
-"#
+"##
         .into(),
     );
 

@@ -325,10 +325,23 @@ fn decode_gltf_bytes(bytes: &[u8]) -> Result<ModelData, String> {
 
 fn declared_primitive_names_and_bindings(
     sources: &BTreeMap<String, String>,
+    scene: Option<&crate::scene3d_runtime::Scene>,
     bundle_dir: &Path,
 ) -> (Vec<String>, BTreeMap<String, String>) {
     let mut prim_names = Vec::new();
     let mut bindings = BTreeMap::new();
+    if let Some(scene) = scene {
+        prim_names.extend(
+            scene
+                .units
+                .iter()
+                .flat_map(|u| &u.nodes)
+                .flat_map(|n| &n.objects)
+                .filter(|o| o.kind == "primitive3d")
+                .map(|o| o.name.clone()),
+        );
+        bindings.clone_from(&scene.glb);
+    }
     for (rel, content) in sources {
         if !rel.ends_with(".at") || rel == "pac.at" {
             continue;
@@ -380,9 +393,10 @@ fn declared_primitive_names_and_bindings(
 
 pub(crate) fn load_bundle_glb_overrides(
     sources: &BTreeMap<String, String>,
+    scene: Option<&crate::scene3d_runtime::Scene>,
     bundle_dir: &Path,
 ) -> Result<Vec<GlbOverrideGroup>, String> {
-    let (prim_names, bindings) = declared_primitive_names_and_bindings(sources, bundle_dir);
+    let (prim_names, bindings) = declared_primitive_names_and_bindings(sources, scene, bundle_dir);
     let mut groups = Vec::new();
     let admit_opt =
         |opt: Option<&ImageData>, srgb: bool| -> Result<Option<MaterialImage>, String> {
@@ -397,6 +411,13 @@ pub(crate) fn load_bundle_glb_overrides(
         let Some(asset_rel) = bindings.get(name) else {
             continue;
         };
+        if !asset_rel.starts_with("assets/")
+            || !Path::new(asset_rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(format!("invalid bundled GLB path `{asset_rel}`"));
+        }
         let path = bundle_dir.join(asset_rel);
         let bytes = std::fs::read(&path)
             .map_err(|e| format!("failed to read bundled GLB `{asset_rel}`: {e}"))?;
