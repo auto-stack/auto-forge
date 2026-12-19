@@ -3,6 +3,15 @@
 use super::*;
 use iced::widget::column;
 
+#[path = "../../../app_widgets.rs"]
+mod app_widgets;
+type AppBox = AutoUiBoxStyle;
+type AppData = AppDataStore;
+type AppMsg = ProductMsg;
+type AppNode = VerifiedWidgetElement;
+type AppTokens = ResolvedThemeTokens;
+const ID_PREFIX: &str = "product";
+
 /// Messages produced by interacting inside the created product surface.
 #[derive(Clone, Debug)]
 pub enum ProductMsg {
@@ -257,6 +266,8 @@ fn render_product_node<'a>(
             return Space::new().height(0).into();
         }
     }
+    let accent = app_widgets::accent(node, tokens);
+    let tokens = accent.as_ref().unwrap_or(tokens);
     let box_style = AutoUiBoxStyle::from_class_str(node.style.as_deref(), tokens);
     let element: SurfaceElement<'_, ProductMsg> = match node.tag.as_str() {
         "if" => {
@@ -288,7 +299,26 @@ fn render_product_node<'a>(
                     child, texts, states, drafts, app_data, sprites, tokens,
                 ));
             }
-            wrap_autoui_box(c.into(), &box_style)
+            let content = wrap_autoui_box(c.into(), &box_style);
+            if app_widgets::has(node, "overflow-y-auto") {
+                scrollable(content)
+                    .height(Length::Fill)
+                    .width(Length::Fill)
+                    .into()
+            } else {
+                content
+            }
+        }
+        "row" if app_widgets::has(node, "flex-wrap") => {
+            let t = tokens.clone();
+            let content = app_widgets::wrapping_row(
+                &node.children,
+                box_style.gap.unwrap_or(8.0),
+                move |child| {
+                    render_product_node(child, texts, states, drafts, app_data, sprites, &t)
+                },
+            );
+            wrap_autoui_box(content, &box_style)
         }
         "row" => {
             let mut r = row![]
@@ -299,20 +329,34 @@ fn render_product_node<'a>(
                     child, texts, states, drafts, app_data, sprites, tokens,
                 ));
             }
-            wrap_autoui_box(r.into(), &box_style)
+            let content = wrap_autoui_box(r.into(), &box_style);
+            if let Some(width) = app_widgets::max_width(node) {
+                container(content)
+                    .max_width(width)
+                    .width(Length::Fill)
+                    .into()
+            } else {
+                content
+            }
         }
         "card" => {
             let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            if let Some(align) = box_style.align_opt() {
+                c = c.width(Length::Fill).align_x(align);
+            }
             for child in &node.children {
                 c = c.push(render_product_node(
                     child, texts, states, drafts, app_data, sprites, tokens,
                 ));
             }
-            let tc = tokens.clone();
+            let mut card = tokens.surface_card();
+            if let Some(radius) = box_style.radius {
+                card.border.radius = radius.into();
+            }
             container(c)
                 .padding(box_style.padding.unwrap_or(12.0.into()))
                 .width(Length::Fill)
-                .style(move |_| tc.surface_card())
+                .style(move |_| card)
                 .into()
         }
         "scrollable" | "scroll" => {
@@ -322,78 +366,24 @@ fn render_product_node<'a>(
                     child, texts, states, drafts, app_data, sprites, tokens,
                 ));
             }
-            let sc = scrollable(c)
-                .height(Length::Fixed(210.0))
-                .width(Length::Fill);
-            wrap_autoui_box(sc.into(), &box_style)
-        }
-        "tabs" => {
-            let pages: Vec<&VerifiedWidgetElement> =
-                node.children.iter().filter(|ch| ch.tag == "page").collect();
-            let first_id = pages
-                .first()
-                .and_then(|p| p.page_id.as_deref().or(p.label.as_deref()))
-                .unwrap_or("tasks");
-            let active_page = app_data.get_str("active_page").unwrap_or(first_id);
-            let mut tab_bar = row![].spacing(6).align_y(Alignment::Center);
-            if !pages.is_empty() {
-                for pg in &pages {
-                    let pid = pg
-                        .page_id
-                        .as_deref()
-                        .or(pg.label.as_deref())
-                        .unwrap_or("page");
-                    let title = pg.label.as_deref().unwrap_or(pid);
-                    let active = pid.eq_ignore_ascii_case(active_page);
-                    let tb = tokens.clone();
-                    let action = format!("@page:{pid}");
-                    tab_bar = tab_bar.push(
-                        container(
-                            button(text(title).size(12))
-                                .padding([5, 12])
-                                .on_press(ProductMsg::AppAction(action))
-                                .style(move |_, status| tb.button_tab_style(active, status)),
-                        )
-                        .id(Id::from(format!("product-tab-{pid}"))),
-                    );
-                }
+            if let Some(height) = app_widgets::max_height(node) {
+                container(scrollable(c).height(Length::Shrink).width(Length::Fill))
+                    .max_height(height)
+                    .width(Length::Fill)
+                    .into()
             } else {
-                for opt in &node.options {
-                    let active = opt.eq_ignore_ascii_case(active_page);
-                    let tb = tokens.clone();
-                    let action = format!("@page:{opt}");
-                    tab_bar = tab_bar.push(
-                        container(
-                            button(text(opt.clone()).size(12))
-                                .padding([5, 12])
-                                .on_press(ProductMsg::AppAction(action))
-                                .style(move |_, status| tb.button_tab_style(active, status)),
-                        )
-                        .id(Id::from(format!("product-tab-{opt}"))),
-                    );
-                }
+                let sc = scrollable(c)
+                    .height(Length::Fixed(210.0))
+                    .width(Length::Fill);
+                wrap_autoui_box(sc.into(), &box_style)
             }
-            let mut out = column![tab_bar].spacing(10);
-            for child in &node.children {
-                if child.tag == "page" {
-                    let pid = child
-                        .page_id
-                        .as_deref()
-                        .or(child.label.as_deref())
-                        .unwrap_or("page");
-                    if pid.eq_ignore_ascii_case(active_page) {
-                        out = out.push(render_product_node(
-                            child, texts, states, drafts, app_data, sprites, tokens,
-                        ));
-                    }
-                } else {
-                    out = out.push(render_product_node(
-                        child, texts, states, drafts, app_data, sprites, tokens,
-                    ));
-                }
-            }
-            wrap_autoui_box(out.into(), &box_style)
         }
+        "tabs" => wrap_autoui_box(
+            app_widgets::tabs(node, app_data, &box_style, tokens, |child| {
+                render_product_node(child, texts, states, drafts, app_data, sprites, tokens)
+            }),
+            &box_style,
+        ),
         "page" => {
             let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
             for child in &node.children {
@@ -411,65 +401,10 @@ fn render_product_node<'a>(
                 .unwrap_or("todos")
                 .trim_start_matches('.')
                 .to_string();
-            let items = app_data.filtered_list_items(&list_name);
-            let mut c = column![].spacing(6);
-            if items.is_empty() {
-                c = c.push(
-                    text("No items yet.")
-                        .size(13)
-                        .color(tokens.muted_foreground),
-                );
-            } else {
-                for item in items {
-                    let item_id = item.id.clone();
-                    let list_toggle = list_name.clone();
-                    let list_tag = list_name.clone();
-                    let list_del = list_name.clone();
-                    let toggle_act = format!("@list:toggle:{list_toggle}:{item_id}");
-                    let tag_act = format!("@list:cycle_tag:{list_tag}:{item_id}");
-                    let del_act = format!("@list:delete:{list_del}:{item_id}");
-                    let tb_row = tokens.clone();
-                    let tb_tag = tokens.clone();
-                    let tb_del = tokens.clone();
-                    let tag_lbl = item.tag.clone();
-                    let title_col = if item.done {
-                        tokens.muted_foreground
-                    } else {
-                        tokens.foreground
-                    };
-                    let item_row = container(
-                        row![
-                            checkbox(item.done)
-                                .label(item.title.clone())
-                                .size(16)
-                                .text_size(13)
-                                .on_toggle(move |_| ProductMsg::AppAction(toggle_act.clone())),
-                            Space::new().width(Length::Fill),
-                            container(
-                                button(text(format!("[{tag_lbl}]")).size(11).color(title_col))
-                                    .padding([2, 6])
-                                    .on_press(ProductMsg::AppAction(tag_act))
-                                    .style(move |_, status| tb_tag.button_secondary_style(status)),
-                            )
-                            .id(Id::from(format!("product-list-tag-{item_id}"))),
-                            container(
-                                button(text("Del").size(11))
-                                    .padding([2, 8])
-                                    .on_press(ProductMsg::AppAction(del_act))
-                                    .style(move |_, status| tb_del.button_secondary_style(status)),
-                            )
-                            .id(Id::from(format!("product-list-del-{item_id}"))),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([6, 10])
-                    .width(Length::Fill)
-                    .style(move |_| tb_row.surface_card());
-                    c = c.push(item_row);
-                }
-            }
-            wrap_autoui_box(c.into(), &box_style)
+            wrap_autoui_box(
+                app_widgets::list(&list_name, app_data, &box_style, tokens),
+                &box_style,
+            )
         }
         "checkbox" => {
             let field = node
@@ -514,39 +449,12 @@ fn render_product_node<'a>(
             .into()
         }
         "select" | "picker" => {
-            let field = node
-                .bind_field
-                .clone()
-                .or_else(|| node.label.clone())
-                .unwrap_or_else(|| "filter".to_string());
-            let current = app_data
-                .get_str(&field)
-                .map(str::to_string)
-                .unwrap_or_else(|| node.options.first().cloned().unwrap_or_default());
-            let mut r = row![].spacing(6).align_y(Alignment::Center);
-            if let Some(lbl) = &node.label {
-                r = r.push(
-                    text(format!("{lbl}:"))
-                        .size(12)
-                        .color(tokens.muted_foreground),
-                );
+            let options = app_widgets::select(node, app_data, &box_style, tokens);
+            if app_widgets::has(node, "rounded-full") {
+                options
+            } else {
+                wrap_autoui_box(options, &box_style)
             }
-            for opt in &node.options {
-                let active = current.eq_ignore_ascii_case(opt);
-                let tb = tokens.clone();
-                let fk = field.clone();
-                let ov = opt.clone();
-                r = r.push(
-                    container(
-                        button(text(opt.clone()).size(11))
-                            .padding([4, 10])
-                            .on_press(ProductMsg::SelectChanged(fk, ov))
-                            .style(move |_, status| tb.button_tab_style(active, status)),
-                    )
-                    .id(Id::from(format!("product-select-{field}-{opt}"))),
-                );
-            }
-            wrap_autoui_box(r.into(), &box_style)
         }
         "slider" => {
             let field = node
@@ -590,17 +498,7 @@ fn render_product_node<'a>(
                 let max_v = node.max_val.unwrap_or(1.0).max(min_v + 0.001);
                 ((app_data.get_f32(field, 0.5) - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
             };
-            let pct = (val * 100.0).round() as u32;
-            let label = node.label.as_deref().unwrap_or("Progress");
-            let r = row![
-                text(format!("{label}: {pct}%"))
-                    .size(12)
-                    .color(tokens.foreground),
-                container(progress_bar(0.0..=1.0, val).girth(10.0)).width(Length::Fixed(150.0)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            wrap_autoui_box(r.into(), &box_style)
+            wrap_autoui_box(app_widgets::progress(node, val, tokens), &box_style)
         }
         "image" => {
             if let Some(handle) = resolve_product_sprite(node.src.as_deref(), sprites) {
@@ -632,11 +530,10 @@ fn render_product_node<'a>(
                     value.to_string()
                 }
             });
-            let mut txt = text(display).size(box_style.text_size.unwrap_or(15.0));
-            if let Some(c) = box_style.text_color {
-                txt = txt.color(c);
-            }
-            wrap_autoui_box(txt.into(), &box_style)
+            wrap_autoui_box(
+                app_widgets::label(node, display, &box_style, tokens),
+                &box_style,
+            )
         }
         "input" | "text_input" => {
             let field_key = node
@@ -653,6 +550,7 @@ fn render_product_node<'a>(
                 .get(&field_key)
                 .or_else(|| node.bind_field.as_ref().and_then(|f| states.get(f)))
                 .map(String::as_str)
+                .or_else(|| app_data.get_str(&field_key))
                 .unwrap_or("");
             let id_key = format!("product-input-{field_key}");
             let t_in = tokens.clone();
@@ -661,8 +559,8 @@ fn render_product_node<'a>(
             });
             let mut ti = text_input(placeholder, current)
                 .on_input(move |v| ProductMsg::InputChanged(field_key.clone(), v))
-                .style(move |_, status| t_in.text_input_style(status))
-                .padding(6)
+                .style(move |_, status| app_widgets::input_style(&t_in, box_style.radius, status))
+                .padding(box_style.padding.unwrap_or(6.0.into()))
                 .size(box_style.text_size.unwrap_or(14.0));
             if let Some(sub) = submit_action {
                 let sub_msg = if sub.starts_with('@') {
@@ -684,50 +582,12 @@ fn render_product_node<'a>(
                 .or_else(|| node.label.clone())
                 .unwrap_or_else(|| "Interact".to_string());
             let label = node.label.clone().unwrap_or_else(|| msg.clone());
-            let bs = box_style.clone();
-            let t_btn = tokens.clone();
             let on_press_msg = if msg.starts_with('@') {
                 ProductMsg::AppAction(msg.clone())
             } else {
                 ProductMsg::Interact(msg.clone())
             };
-            let btn = button(text(label).size(bs.text_size.unwrap_or(14.0)))
-                .on_press(on_press_msg)
-                .style(move |_, status| {
-                    if bs.bg.is_some() || bs.text_color.is_some() || bs.radius.is_some() {
-                        let base_bg = bs.bg.unwrap_or(t_btn.primary);
-                        let bg = match status {
-                            button::Status::Hovered => Color::from_rgba(
-                                (base_bg.r + 0.08).min(1.0),
-                                (base_bg.g + 0.08).min(1.0),
-                                (base_bg.b + 0.08).min(1.0),
-                                base_bg.a,
-                            ),
-                            button::Status::Pressed => Color::from_rgba(
-                                base_bg.r * 0.85,
-                                base_bg.g * 0.85,
-                                base_bg.b * 0.85,
-                                base_bg.a,
-                            ),
-                            _ => base_bg,
-                        };
-                        button::Style {
-                            background: Some(Background::Color(bg)),
-                            text_color: bs.text_color.unwrap_or_else(|| contrast_fg_on(base_bg)),
-                            border: Border {
-                                color: bs.border_color.unwrap_or(t_btn.border),
-                                width: bs.border_width.unwrap_or(1.0),
-                                radius: bs.radius.unwrap_or(6.0).into(),
-                            },
-                            ..Default::default()
-                        }
-                    } else {
-                        t_btn.button_primary_style(status)
-                    }
-                });
-            container(btn)
-                .id(Id::from(format!("product-btn-{msg}")))
-                .into()
+            app_widgets::action(node, label, &msg, on_press_msg, &box_style, tokens)
         }
         _ => {
             if node.children.is_empty() {
@@ -894,44 +754,54 @@ impl SurfaceUi for ProductSurfaceUi {
                 .into();
         }
         if self.profile == ProjectProfileKind::Scene2D {
-            return container(
+            let scene = |scenery_pass| {
                 canvas::Canvas::new(Canvas2dProgram {
-                    shapes: self.scene_shapes.clone(),
+                    scenery_pass,
+                    shapes: &self.scene_shapes,
                     viewport: self.viewport,
                     selected_instance: self.selected_instance.clone(),
                     show_gizmo: self.show_gizmo,
                     gizmo_preview_pos: self.gizmo_preview_pos.clone(),
                     accent_rgb: self.accent_rgb,
-                    sprites: self.sprite_handles.clone(),
+                    sprites: &self.sprite_handles,
                     actor_sprite_override: self.actor_sprite_override.clone(),
-                    tilemap: self.tilemap.clone(),
-                    tileset: self.tileset.clone(),
+                    tilemap: self.tilemap.as_ref(),
+                    tileset: self.tileset.as_ref(),
                     show_tile_grid: self.tilemap_paint_active && self.hud_visible,
                     play_hud_line: if !self.hud_visible {
                         self.play_hud_line.clone()
                     } else {
                         None
                     },
-                    fx_lighting: self.fx_lighting.clone(),
-                    fx_particles: self.fx_particles.clone(),
+                    fx_lighting: self.fx_lighting.as_ref(),
+                    fx_particles: &self.fx_particles,
                     gameplay_draw: if !self.hud_visible {
-                        self.gameplay_draw.clone()
+                        self.gameplay_draw.as_ref()
                     } else {
                         None
                     },
                     debug_overlay: if !self.hud_visible {
-                        self.play_debug.clone()
+                        self.play_debug.as_ref()
                     } else {
                         None
                     },
                 })
                 .width(Length::Fill)
-                .height(Length::Fill),
-            )
-            .id(Id::from("product-canvas"))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+                .height(Length::Fill)
+            };
+            // The renderer batches textures above vector geometry. Keep game
+            // effects, selection and the paint grid in the top canvas layer.
+            let canvas: SurfaceElement<'_, Self::Message> =
+                if crate::canvas2d::uses_courtyard(&self.sprite_handles) {
+                    iced::widget::stack![scene(true), scene(false)].into()
+                } else {
+                    scene(false).into()
+                };
+            return container(canvas)
+                .id(Id::from("product-canvas"))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
         }
 
         let prod_tokens =

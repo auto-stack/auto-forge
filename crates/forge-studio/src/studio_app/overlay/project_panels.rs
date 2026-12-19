@@ -19,72 +19,77 @@ impl StudioOverlayUi {
         let te_qac = tokens.clone();
         let te_qa2r = tokens.clone();
         let mut modal_col = column![
-            text("Export & Standalone Bundle").size(15),
             row![
-                text("Quick Target:")
-                    .size(11)
-                    .color(tokens.muted_foreground),
+                panel_heading(Icon::Export, "Export", tokens),
+                Space::new().width(Length::Fill),
+                dismiss(
+                    tokens,
+                    "export-close-btn",
+                    StudioOverlayMsg::CloseExportModal
+                )
+            ]
+            .align_y(Alignment::Center),
+            row![
+                text("Quick export").size(12).color(tokens.muted_foreground),
                 container(
-                    button(text("Export AC").size(11))
+                    button(text("Export AC").size(12))
                         .padding([4, 10])
                         .on_press(StudioOverlayMsg::ExportAc)
-                        .style(move |_, status| te_qac.button_tab_style(ac_act, status)),
+                        .style(move |_, status| te_qac.button_secondary_style(status)),
                 )
                 .id(Id::from("export-ac")),
                 container(
-                    button(text("Export A2R").size(11))
+                    button(text("Export A2R").size(12))
                         .padding([4, 10])
                         .on_press(StudioOverlayMsg::ExportA2r)
-                        .style(move |_, status| te_qa2r.button_tab_style(a2r_act, status)),
+                        .style(move |_, status| te_qa2r.button_secondary_style(status)),
                 )
                 .id(Id::from("export-a2r")),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            text("Product Name").size(11).color(tokens.muted_foreground),
+            text("Product name").size(14).font(SEMIBOLD),
             container(
-                text_input("Product Name", &self.export_modal.product_name)
+                text_input("Product name", &self.export_modal.product_name)
+                    .padding([9, 10])
                     .on_input(StudioOverlayMsg::ExportNameChanged)
                     .style(move |_, status| te_in1.text_input_style(status))
-                    .size(12),
+                    .size(13),
             )
             .id(Id::from("export-name-input")),
             row![
                 container(
-                    button(text(if ac_act { "AC Native *" } else { "AC Native" }).size(12))
+                    button(text("AC Native").size(14).center().width(Length::Fill))
+                        .padding([8, 12])
                         .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::Ac))
                         .style(move |_, status| te_ac.button_tab_style(ac_act, status)),
                 )
+                .width(Length::Fill)
                 .id(Id::from("export-backend-ac")),
                 container(
-                    button(
-                        text(if a2r_act {
-                            "A2R Native *"
-                        } else {
-                            "A2R Native"
-                        })
-                        .size(12)
-                    )
-                    .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r))
-                    .style(move |_, status| te_a2r.button_tab_style(a2r_act, status)),
+                    button(text("A2R Native").size(14).center().width(Length::Fill))
+                        .padding([8, 12])
+                        .on_press(StudioOverlayMsg::ExportBackendSelected(OutputBackend::A2r))
+                        .style(move |_, status| te_a2r.button_tab_style(a2r_act, status)),
                 )
+                .width(Length::Fill)
                 .id(Id::from("export-backend-a2r")),
             ]
             .spacing(6),
-            text("Output Directory")
-                .size(11)
-                .color(tokens.muted_foreground),
+            text("Output folder").size(14).font(SEMIBOLD),
             row![
                 container(
-                    text_input("Output Directory", &self.export_modal.output_dir)
+                    text_input("Output folder", &self.export_modal.output_dir)
+                        .padding([9, 10])
                         .on_input(StudioOverlayMsg::ExportDirChanged)
                         .style(move |_, status| te_in2.text_input_style(status))
-                        .size(12),
+                        .size(13),
                 )
                 .id(Id::from("export-dir-input"))
                 .width(Length::Fill),
                 container(
-                    button(text("Browse...").size(11))
+                    button(text("Browse").size(12))
+                        .padding([9, 12])
                         .on_press(StudioOverlayMsg::BrowseExportDir)
                         .style(move |_, status| te_br.button_secondary_style(status)),
                 )
@@ -93,16 +98,15 @@ impl StudioOverlayUi {
             .spacing(6)
             .align_y(Alignment::Center),
         ]
-        .spacing(6);
+        .spacing(11);
 
         if self.export_modal.gate_diagnostics.is_empty() {
-            modal_col =
-                modal_col.push(text("Pre-export gate: PASS").size(11).color(tokens.success));
+            modal_col = modal_col.push(text("Ready to export").size(12).color(tokens.success));
         } else {
             for diag in &self.export_modal.gate_diagnostics {
                 modal_col = modal_col.push(
-                    text(format!("Gate Blocked: {diag}"))
-                        .size(11)
+                    text(format!("Export unavailable · {diag}"))
+                        .size(12)
                         .color(tokens.error),
                 );
             }
@@ -110,41 +114,49 @@ impl StudioOverlayUi {
         if self.export_modal.in_flight && !self.export_modal.job_stage.is_empty() {
             modal_col = modal_col.push(
                 text(format!("Stage: {}", self.export_modal.job_stage))
-                    .size(11)
+                    .size(12)
                     .color(tokens.info),
             );
         }
         if !self.export_modal.status.is_empty() {
-            modal_col = modal_col.push(text(&self.export_modal.status).size(11));
+            modal_col = modal_col.push(text(&self.export_modal.status).size(12));
         }
         if let Some(err) = &self.export_modal.last_error {
-            modal_col = modal_col.push(text(format!("Error: {err}")).size(11).color(tokens.error));
+            modal_col = modal_col.push(text(format!("Error: {err}")).size(12).color(tokens.error));
         }
         if let Some(verify_line) = &self.export_modal.last_verify_status {
-            modal_col = modal_col.push(text(verify_line).size(11).color(tokens.success));
+            modal_col = modal_col.push(text(verify_line).size(12).color(tokens.success));
         }
         if let Some(exe) = &self.export_modal.last_built_exe {
             modal_col = modal_col.push(
                 text(format!("Output Exe: {}", exe.display()))
-                    .size(11)
+                    .size(12)
                     .color(tokens.success),
             );
         }
 
         let te_bld = tokens.clone();
-        let te_cls = tokens.clone();
+
         let mut modal_btns = row![container(
-            button(text("Build Bundle").size(12))
-                .on_press(StudioOverlayMsg::BuildExportBundle)
-                .style(move |_, status| te_bld.button_primary_style(status)),
+            button(
+                text("Build bundle")
+                    .font(SEMIBOLD)
+                    .size(14)
+                    .center()
+                    .width(Length::Fill)
+            )
+            .padding([9, 18])
+            .on_press(StudioOverlayMsg::BuildExportBundle)
+            .style(move |_, status| te_bld.button_primary_style(status)),
         )
+        .width(Length::Fill)
         .id(Id::from("export-build-btn"))]
         .spacing(8);
         if self.export_modal.last_built_exe.is_some() {
             let te_open = tokens.clone();
             modal_btns = modal_btns.push(
                 container(
-                    button(text("Open Output Folder").size(12))
+                    button(text("Open Output Folder").size(13))
                         .on_press(StudioOverlayMsg::OpenExportDir)
                         .style(move |_, status| te_open.button_secondary_style(status)),
                 )
@@ -155,27 +167,19 @@ impl StudioOverlayUi {
             let te_can = tokens.clone();
             modal_btns = modal_btns.push(
                 container(
-                    button(text("Cancel Export").size(12))
+                    button(text("Cancel Export").size(13))
                         .on_press(StudioOverlayMsg::CancelExport)
                         .style(move |_, status| te_can.button_destructive_style(status)),
                 )
                 .id(Id::from("export-cancel-btn")),
             );
         }
-        modal_btns = modal_btns.push(
-            container(
-                button(text("Close").size(12))
-                    .on_press(StudioOverlayMsg::CloseExportModal)
-                    .style(move |_, status| te_cls.button_secondary_style(status)),
-            )
-            .id(Id::from("export-close-btn")),
-        );
         modal_col = modal_col.push(modal_btns);
 
         container(
-            container(modal_col)
-                .padding(14)
-                .width(Length::Fixed(460.0))
+            container(scrollable(modal_col).spacing(5))
+                .padding(20)
+                .width(Length::Fixed(472.0))
                 .style(move |_| te_pop.surface_popover()),
         )
         .id(Id::from("studio-export-modal"))
@@ -217,22 +221,16 @@ impl StudioOverlayUi {
             )
             .id(Id::from(format!("studio-theme-mode-{m_id}")))
         };
-        let ts_close = tokens.clone();
         let ts_pop = tokens.clone();
-        let modal_col = column![
+        let modal_col =
+            column![
             row![
-                text("Studio Settings").size(16),
+                panel_heading(Icon::Settings,"Studio Settings",tokens),
                 container(text("")).width(Length::Fill),
-                container(
-                    button(text("Close").size(12))
-                        .padding([5, 10])
-                        .on_press(StudioOverlayMsg::CloseSettingsModal)
-                        .style(move |_, status| ts_close.button_secondary_style(status)),
-                )
-                .id(Id::from("studio-settings-close")),
+                dismiss(tokens,"studio-settings-close",StudioOverlayMsg::CloseSettingsModal),
             ]
             .align_y(Alignment::Center),
-            text("Appearance").size(12).color(tokens.muted_foreground),
+            text("Appearance").size(14).font(SEMIBOLD),
             row![
                 text("Theme")
                     .size(12)
@@ -257,9 +255,7 @@ impl StudioOverlayUi {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            text("AI Edit Scope")
-                .size(12)
-                .color(tokens.muted_foreground),
+            text("AI edit scope").size(14).font(SEMIBOLD),
             row![
                 self.scope_button(
                     tokens,
@@ -283,12 +279,12 @@ impl StudioOverlayUi {
             .size(11)
             .color(tokens.muted_foreground),
         ]
-        .spacing(10);
+            .spacing(10);
 
         container(
             container(modal_col)
                 .padding(18)
-                .width(Length::Fixed(480.0))
+                .width(Length::Fixed(510.0))
                 .style(move |_| ts_pop.surface_popover()),
         )
         .id(Id::from("studio-settings-modal"))
@@ -315,7 +311,7 @@ impl StudioOverlayUi {
         let tm_pop = tokens.clone();
         let menu_col = column![
             row![
-                text("Studios").size(15),
+                panel_heading(Icon::Layers, "Studios", tokens),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Close").size(11))

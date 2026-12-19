@@ -146,7 +146,7 @@ impl StudioOverlayUi {
 
         let modal_col = column![
             row![
-                text("FX & Lighting Studio").size(15),
+                panel_heading(Icon::Spark, "FX & Lighting Studio", tokens),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Save & Apply").size(11))
@@ -217,7 +217,7 @@ impl StudioOverlayUi {
             .unwrap_or(0.0);
         let gp_col = column![
             row![
-                text("3D Gameplay & Atmosphere Studio").size(15),
+                panel_heading(Icon::Layers, "3D Gameplay & Atmosphere Studio", tokens),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Save & Apply").size(11))
@@ -413,7 +413,7 @@ impl StudioOverlayUi {
 
         let modal_col = column![
             row![
-                text("InputMap & Audio Studio").size(15),
+                panel_heading(Icon::Settings, "InputMap & Audio Studio", tokens),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Save & Apply").size(11))

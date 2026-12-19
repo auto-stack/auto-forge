@@ -59,7 +59,7 @@ impl StudioOverlayUi {
         let is_solid = self.tilemap.selected_tile_solid();
         let modal_col = column![
             row![
-                text("TileSet Studio").size(16),
+                panel_heading(Icon::Layers, "TileSet Studio", tokens),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Close").size(12))
@@ -171,7 +171,7 @@ impl StudioOverlayUi {
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let am_cls = tokens.clone();
+        let am_input = tokens.clone();
         let am_play = tokens.clone();
         let am_prev = tokens.clone();
         let am_next = tokens.clone();
@@ -184,8 +184,8 @@ impl StudioOverlayUi {
             let act = (self.anim_studio.speed - spd).abs() < 0.05;
             let tc = tokens.clone();
             container(
-                button(text(label).size(11))
-                    .padding([4, 8])
+                button(text(label).size(13))
+                    .padding([6, 10])
                     .on_press(StudioOverlayMsg::AnimSetSpeed(spd))
                     .style(move |_, status| tc.button_tab_style(act, status)),
             )
@@ -195,8 +195,8 @@ impl StudioOverlayUi {
             let act = self.anim_studio.grid_cols == cols && self.anim_studio.grid_rows == rows;
             let tc = tokens.clone();
             container(
-                button(text(label).size(11))
-                    .padding([4, 8])
+                button(text(label).size(13))
+                    .padding([6, 10])
                     .on_press(StudioOverlayMsg::AnimSetSliceGrid(cols, rows))
                     .style(move |_, status| tc.button_tab_style(act, status)),
             )
@@ -206,8 +206,8 @@ impl StudioOverlayUi {
             let act = self.anim_studio.ai_frame_count == n;
             let tc = tokens.clone();
             container(
-                button(text(label).size(11))
-                    .padding([4, 8])
+                button(text(label).size(13))
+                    .padding([6, 10])
                     .on_press(StudioOverlayMsg::AnimSetAiFrames(n))
                     .style(move |_, status| tc.button_tab_style(act, status)),
             )
@@ -215,17 +215,17 @@ impl StudioOverlayUi {
         };
 
         let clip_keys = self.anim_studio.doc.clip_keys();
-        let mut clip_row = row![text("Clips:").size(11).color(tokens.muted_foreground)]
+        let mut clip_row = row![text("Clips").size(13).color(tokens.muted_foreground)]
             .spacing(6)
             .align_y(Alignment::Center);
-        for (idx, k) in clip_keys.iter().take(4).enumerate() {
+        for (idx, k) in clip_keys.iter().enumerate() {
             let act = *k == self.anim_studio.selected_clip;
             let tc = tokens.clone();
             let id_str = format!("anim-clip-{idx}");
             clip_row = clip_row.push(
                 container(
-                    button(text(k.clone()).size(11))
-                        .padding([4, 8])
+                    button(text(k.clone()).size(13))
+                        .padding([6, 10])
                         .on_press(StudioOverlayMsg::AnimSelectClip(idx))
                         .style(move |_, status| tc.button_tab_style(act, status)),
                 )
@@ -244,23 +244,56 @@ impl StudioOverlayUi {
             None => self.anim_studio.selected_clip.clone(),
         };
 
-        let mut modal_col = column![
-            row![
-                text("Sprite Anim Studio").size(15),
-                container(text(frame_info).size(11).color(tokens.muted_foreground)).padding([0, 8]),
-                container(text("")).width(Length::Fill),
-                container(
-                    button(text("Close").size(11))
-                        .padding([4, 10])
-                        .on_press(StudioOverlayMsg::CloseAnimStudio)
-                        .style(move |_, status| am_cls.button_secondary_style(status)),
-                )
-                .id(Id::from("anim-close-btn")),
-            ]
-            .align_y(Alignment::Center),
+        let control = |label: &'static str| text(label).size(13).font(SEMIBOLD);
+        let stage = container(
             canvas::Canvas::new(AnimPreviewCanvas::from_state(&self.anim_studio))
                 .width(Length::Fill)
-                .height(Length::Fixed(210.0)),
+                .height(272),
+        )
+        .width(Length::Fill)
+        .padding(4)
+        .style({
+            let t = tokens.clone();
+            move |_| t.surface_code_frame()
+        });
+        let narrow = self.logical_size[0] < 724.;
+        let settings = column![
+            row![
+                control("Slice"),
+                Space::new().width(Length::Fill),
+                grid_btn(4, 2, "4 × 2", "anim-slice-4x2"),
+                grid_btn(6, 1, "6 × 1", "anim-slice-6x1")
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+            row![
+                control("Speed"),
+                Space::new().width(Length::Fill),
+                spd_btn(0.5, "0.5×", "anim-speed-05"),
+                spd_btn(1.0, "1×", "anim-speed-10"),
+                spd_btn(2.0, "2×", "anim-speed-20")
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+            row![
+                control("Onion skin"),
+                Space::new().width(Length::Fill),
+                container(
+                    button(
+                        text(if self.anim_studio.onion_skin {
+                            "On"
+                        } else {
+                            "Off"
+                        })
+                        .size(13)
+                    )
+                    .padding([6, 14])
+                    .on_press(StudioOverlayMsg::AnimToggleOnion)
+                    .style(move |_, s| am_on.button_tab_style(self.anim_studio.onion_skin, s))
+                )
+                .id(Id::from("anim-onion-toggle"))
+            ]
+            .align_y(Alignment::Center),
             row![
                 container(
                     button(
@@ -269,101 +302,113 @@ impl StudioOverlayUi {
                         } else {
                             "Play"
                         })
-                        .size(11)
+                        .size(13)
                     )
-                    .padding([4, 9])
+                    .padding([7, 16])
                     .on_press(StudioOverlayMsg::AnimTogglePlay)
-                    .style(
-                        move |_, status| am_play.button_tab_style(self.anim_studio.playing, status)
-                    ),
+                    .style(move |_, s| am_play.button_primary_style(s))
                 )
                 .id(Id::from("anim-play-toggle")),
                 container(
-                    button(text("<").size(11))
-                        .padding([4, 8])
+                    button(text("Previous").size(13))
+                        .padding([7, 12])
                         .on_press(StudioOverlayMsg::AnimPrevFrame)
-                        .style(move |_, status| am_prev.button_secondary_style(status)),
+                        .style(move |_, s| am_prev.button_secondary_style(s))
                 )
                 .id(Id::from("anim-prev-frame")),
                 container(
-                    button(text(">").size(11))
-                        .padding([4, 8])
+                    button(text("Next").size(13))
+                        .padding([7, 12])
                         .on_press(StudioOverlayMsg::AnimNextFrame)
-                        .style(move |_, status| am_next.button_secondary_style(status)),
+                        .style(move |_, s| am_next.button_secondary_style(s))
                 )
-                .id(Id::from("anim-next-frame")),
-                container(
-                    button(
-                        text(if self.anim_studio.onion_skin {
-                            "Onion: ON"
-                        } else {
-                            "Onion: OFF"
-                        })
-                        .size(11)
-                    )
-                    .padding([4, 9])
-                    .on_press(StudioOverlayMsg::AnimToggleOnion)
-                    .style(move |_, status| am_on
-                        .button_tab_style(self.anim_studio.onion_skin, status)),
-                )
-                .id(Id::from("anim-onion-toggle")),
-                spd_btn(0.5, "0.5x", "anim-speed-05"),
-                spd_btn(1.0, "1.0x", "anim-speed-10"),
-                spd_btn(2.0, "2.0x", "anim-speed-20"),
-                grid_btn(4, 2, "Slice 4x2", "anim-slice-4x2"),
-                grid_btn(6, 1, "Slice 6x1", "anim-slice-6x1"),
+                .id(Id::from("anim-next-frame"))
             ]
-            .spacing(5)
+            .spacing(8),
+            row![
+                control("Frames"),
+                Space::new().width(Length::Fill),
+                fc_btn(4, "4", "anim-frames-4"),
+                fc_btn(6, "6", "anim-frames-6"),
+                fc_btn(8, "8", "anim-frames-8")
+            ]
+            .spacing(7)
             .align_y(Alignment::Center),
-            clip_row,
             row![
                 container(
-                    text_input(
-                        "Action prompt (e.g. Katana Slash 6 frames)",
-                        &self.anim_studio.ai_prompt,
-                    )
-                    .on_input(StudioOverlayMsg::AnimAiPromptChanged)
-                    .padding([5, 8])
-                    .size(12)
-                    .width(Length::Fill),
+                    text_input("Describe a motion...", &self.anim_studio.ai_prompt)
+                        .on_input(StudioOverlayMsg::AnimAiPromptChanged)
+                        .padding([8, 10])
+                        .size(13)
+                        .style(move |_, s| am_input.text_input_style(s))
                 )
                 .width(Length::Fill)
                 .id(Id::from("anim-ai-prompt")),
-                fc_btn(4, "4f", "anim-frames-4"),
-                fc_btn(6, "6f", "anim-frames-6"),
-                fc_btn(8, "8f", "anim-frames-8"),
                 container(
-                    button(text("AI Generate").size(11))
-                        .padding([5, 10])
+                    button(text("Generate").size(13))
+                        .padding([8, 12])
                         .on_press(StudioOverlayMsg::AnimGenerateAiKeyframes)
-                        .style(move |_, status| am_gen.button_primary_style(status)),
+                        .style(move |_, s| am_gen.button_primary_style(s))
                 )
                 .id(Id::from("anim-ai-generate")),
-                container(
-                    button(text("Save").size(11))
-                        .padding([5, 10])
-                        .on_press(StudioOverlayMsg::SaveAnimDoc)
-                        .style(move |_, status| am_sv.button_secondary_style(status)),
-                )
-                .id(Id::from("anim-save-btn")),
             ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            .spacing(8)
+            .align_y(Alignment::Center)
         ]
-        .spacing(8);
-
+        .spacing(15)
+        .width(if narrow {
+            Length::Fill
+        } else {
+            Length::Fixed(310.)
+        });
+        let body: SurfaceElement<'_, StudioOverlayMsg> = if narrow {
+            column![stage, settings].spacing(14).into()
+        } else {
+            row![stage, settings]
+                .spacing(22)
+                .align_y(Alignment::Center)
+                .into()
+        };
+        let mut modal_col = column![
+            row![
+                panel_heading(Icon::Play, "Sprite Animation", tokens),
+                Space::new().width(Length::Fill),
+                text(frame_info).size(12).color(tokens.muted_foreground),
+                dismiss(tokens, "anim-close-btn", StudioOverlayMsg::CloseAnimStudio)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            body,
+            clip_row.wrap(),
+            container(
+                button(
+                    text("Save")
+                        .size(14)
+                        .font(SEMIBOLD)
+                        .center()
+                        .width(Length::Fill)
+                )
+                .width(Length::Fill)
+                .padding(10)
+                .on_press(StudioOverlayMsg::SaveAnimDoc)
+                .style(move |_, s| am_sv.button_primary_style(s))
+            )
+            .width(Length::Fill)
+            .id(Id::from("anim-save-btn")),
+        ]
+        .spacing(16);
         if !self.anim_studio.status.is_empty() {
             modal_col = modal_col.push(
                 text(&self.anim_studio.status)
-                    .size(11)
+                    .size(13)
                     .color(tokens.muted_foreground),
             );
         }
 
         container(
-            container(modal_col)
-                .padding(16)
-                .width(Length::Fixed(680.0))
+            container(scrollable(modal_col))
+                .padding(20)
+                .width(Length::Fixed(824.0))
                 .style(move |_| am_pop.surface_popover()),
         )
         .id(Id::from("anim-studio-modal"))

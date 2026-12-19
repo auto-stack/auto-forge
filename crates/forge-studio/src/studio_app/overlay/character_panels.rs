@@ -241,7 +241,7 @@ impl StudioOverlayUi {
 
         let modal_col = column![
             row![
-                text("Character Foundry").size(15),
+                panel_heading(Icon::Pencil, "Character Foundry", tokens),
                 container(text(header_info).size(11).color(tokens.muted_foreground))
                     .padding([0, 8]),
                 container(text("")).width(Length::Fill),
@@ -454,7 +454,7 @@ impl StudioOverlayUi {
 
         let modal_col = column![
             row![
-                text("Wardrobe & Gear Studio").size(15),
+                panel_heading(Icon::Layers, "Wardrobe & Gear Studio", tokens),
                 container(text(stats_line).size(11).color(tokens.muted_foreground)).padding([0, 8]),
                 container(text("")).width(Length::Fill),
                 container(
@@ -763,7 +763,7 @@ impl StudioOverlayUi {
 
         let modal_col = column![
             row![
-                text("Rig & Skinning Studio").size(15),
+                panel_heading(Icon::Move, "Rig & Skinning Studio", tokens),
                 container(text(header_info).size(11).color(tokens.muted_foreground))
                     .padding([0, 8]),
                 container(text("")).width(Length::Fill),

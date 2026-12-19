@@ -127,6 +127,27 @@ pub struct FrozenView3dInstance {
     pub source_key: Option<SourceKey>,
 }
 
+// Group the submeshes of an imported model once, outside the frame loop.
+fn world_bounds(instances: &[FrozenView3dInstance]) -> BTreeMap<String, (Vec3, Vec3)> {
+    let mut bounds = BTreeMap::new();
+    for instance in instances
+        .iter()
+        .filter(|i| i.pickable && !i.mesh.positions.is_empty())
+    {
+        let (lo, hi) = bounds
+            .entry(instance.instance_name.clone())
+            .or_insert((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
+        for &vertex in &instance.mesh.positions {
+            let point = instance
+                .transform
+                .transform_point3(Vec3::from_array(vertex));
+            *lo = lo.min(point);
+            *hi = hi.max(point);
+        }
+    }
+    bounds
+}
+
 #[derive(Clone)]
 struct BasePrimitiveVisual {
     instance_name: String,
@@ -151,6 +172,7 @@ struct FrozenView3dFrame {
     scale: f32,
     revision_seq: u64,
     instances: Vec<FrozenView3dInstance>,
+    preview_offsets: BTreeMap<String, Vec3>,
 }
 
 impl FrozenView3dFrame {
@@ -204,6 +226,7 @@ fn plan044_projection_and_ray_round_trip_at_scaled_dpi() {
             revision_seq: 1,
             scale,
             instances: vec![],
+            preview_offsets: BTreeMap::new(),
         };
         assert_eq!(frame.project(Vec3::ZERO), Some([480.0, 320.0]));
         let projected = frame.project(point).unwrap();
@@ -263,6 +286,7 @@ pub struct View3dGpuSession {
     revision_seq: u64,
     instances: Vec<FrozenView3dInstance>,
     frozen: FrozenView3dFrame,
+    selection_bounds: BTreeMap<String, (Vec3, Vec3)>,
     tracker: Option<View3dGpuOwnerTracker>,
     closed: bool,
 }
@@ -378,6 +402,7 @@ impl View3dGpuSession {
             scale: 1.0,
             revision_seq,
             instances: projected.instances.clone(),
+            preview_offsets: BTreeMap::new(),
         };
 
         if let Some(tr) = tracker {
@@ -418,6 +443,7 @@ impl View3dGpuSession {
             gizmo_enabled: true,
             preview_offsets: BTreeMap::new(),
             revision_seq,
+            selection_bounds: world_bounds(&projected.instances),
             instances: projected.instances,
             frozen,
             tracker: tracker.cloned(),
@@ -479,6 +505,7 @@ impl View3dGpuSession {
         self.base_points = self.frame.points.clone();
         self.base_sky = self.frame.sky;
         self.base_fog = self.frame.fog;
+        self.selection_bounds = world_bounds(&projected.instances);
         self.instances = projected.instances;
         self.revision_seq = revision_seq;
         if self.atmosphere_override.is_some() || self.dynamic_point_light.is_some() {
@@ -719,7 +746,16 @@ impl View3dGpuSession {
                 let matrix = Mat4::from_translation(delta) * prim.matrix;
                 let (color, emissive) = if is_selected {
                     if prim.material_maps.is_empty() {
-                        ([1.0, 0.90, 0.22, 1.0], [1.0, 0.72, 0.15])
+                        // Keep the original material legible under a warm selection light.
+                        let [r, g, b, a] = prim.color;
+                        (
+                            [r * 0.65 + 0.35, g * 0.65 + 0.29, b * 0.65 + 0.18, a],
+                            [
+                                0.27 + prim.emissive[0] * 0.52,
+                                0.19 + prim.emissive[1] * 0.52,
+                                0.08 + prim.emissive[2] * 0.52,
+                            ],
+                        )
                     } else {
                         ([1.0, 0.96, 0.74, 1.0], [0.22, 0.16, 0.04])
                     }
@@ -995,7 +1031,17 @@ impl View3dGpuSession {
             scale: self.scale,
             revision_seq: self.revision_seq,
             instances: self.instances.clone(),
+            preview_offsets: self.preview_offsets.clone(),
         };
+        // Keep temporary gizmo moves on the same frame as the hit test and the selection ring.
+        if !self.frozen.preview_offsets.is_empty() {
+            for inst in &mut self.frozen.instances {
+                if let Some(&delta) = self.frozen.preview_offsets.get(&inst.instance_name) {
+                    inst.world_center += delta;
+                    inst.transform = Mat4::from_translation(delta) * inst.transform;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1031,6 +1077,45 @@ impl View3dGpuSession {
             .iter()
             .find(|i| i.instance_name == name)?;
         self.frozen.project(inst.world_center)
+    }
+
+    /// Logical selection rectangle from the last rendered camera. Project only
+    /// eight corners per frame, even for dense assets. Fall back to the pivot
+    /// for a near-plane crossing instead of projecting behind the camera.
+    pub fn selection_rect(&self, name: &str) -> Option<[f32; 4]> {
+        let fallback = || {
+            self.screen_point_for_instance(name)
+                .map(|[x, y]| [x, y, 1., 1.])
+        };
+        let Some(&(lo, hi)) = self.selection_bounds.get(name) else {
+            return fallback();
+        };
+        let offset = self
+            .frozen
+            .preview_offsets
+            .get(name)
+            .copied()
+            .unwrap_or_default();
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = Vec2::splat(f32::NEG_INFINITY);
+        for x in [lo.x, hi.x] {
+            for y in [lo.y, hi.y] {
+                for z in [lo.z, hi.z] {
+                    let Some(p) = self.frozen.project(Vec3::new(x, y, z) + offset) else {
+                        return fallback();
+                    };
+                    let p = Vec2::from_array(p);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+            }
+        }
+        Some([
+            min.x,
+            min.y,
+            (max.x - min.x).max(1.),
+            (max.y - min.y).max(1.),
+        ])
     }
 
     /// Perform CPU `raycast` against the EXACT camera, dimensions, and world transforms frozen at the last GPU render.

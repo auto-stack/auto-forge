@@ -422,8 +422,42 @@ impl ResolvedThemeTokens {
         }
     }
 
+    /// Only the host's default skin gets the Forge palette. A project that
+    /// requests Stella must still receive the exact AutoUI theme it declared.
+    pub fn studio(family: &str, mode: &str) -> Self {
+        let mut t = Self::resolve(family, mode);
+        if t.family != ThemeFamily::Stella {
+            return t;
+        }
+        let pair = |dark: u32, light: u32| {
+            let rgb = if t.is_dark { dark } else { light };
+            srgb_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+        };
+        t.background = pair(0x14151b, 0xf5f5fa);
+        t.foreground = pair(0xf6f6fc, 0x1b1b28);
+        t.card = pair(0x22232d, 0xffffff);
+        t.card_foreground = t.foreground;
+        t.popover = t.card;
+        t.popover_foreground = t.foreground;
+        t.primary = pair(0xafa6ff, 0x5942bf);
+        t.primary_foreground = pair(0x16132b, 0xffffff);
+        t.secondary = pair(0x2b2c37, 0xf3f3f9);
+        t.secondary_foreground = t.foreground;
+        t.muted = pair(0x333441, 0xe9e9f3);
+        t.muted_foreground = pair(0xb5b6cb, 0x5a5a73);
+        t.accent = pair(0x474461, 0xded9fd);
+        t.accent_foreground = t.foreground;
+        t.border = pair(0x454654, 0xd3d3e2);
+        t.input = pair(0x606171, 0xa2a3b5);
+        t.ring = pair(0xb6a6ff, 0x6143d5);
+        t.error = pair(0xff949f, 0xaa1d39);
+        t.success = pair(0x69e6b7, 0x006c4a);
+        t.info = pair(0xa7c8ff, 0x2c50a5);
+        t
+    }
+
     pub fn studio_default() -> Self {
-        Self::resolve("stella", "dark")
+        Self::studio("stella", "dark")
     }
 
     pub fn product_default(theme_hint: Option<&str>, mode_hint: Option<&str>) -> Self {
@@ -463,7 +497,7 @@ impl ResolvedThemeTokens {
     }
 
     pub fn toolbar_bg(&self) -> Color {
-        with_alpha(mix_color(self.card, self.background, 0.25), 0.96)
+        mix_color(self.card, self.background, 0.12)
     }
 
     pub fn code_bg(&self) -> Color {
@@ -474,30 +508,30 @@ impl ResolvedThemeTokens {
         }
     }
 
-    pub fn surface_toolbar(&self) -> container::Style {
+    fn elevated(&self, bg: Color, fg: Color, radius: f32) -> container::Style {
         container::Style {
-            background: Some(Background::Color(self.toolbar_bg())),
-            text_color: Some(self.foreground),
+            background: Some(Background::Color(bg)),
+            text_color: Some(fg),
             border: Border {
                 color: self.border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: radius.into(),
+            },
+            shadow: iced::Shadow {
+                color: with_alpha(Color::BLACK, if self.is_dark { 0.34 } else { 0.17 }),
+                offset: iced::Vector::new(0., 5.),
+                blur_radius: 16.,
             },
             ..Default::default()
         }
     }
 
+    pub fn surface_toolbar(&self) -> container::Style {
+        self.elevated(self.toolbar_bg(), self.foreground, 12.)
+    }
+
     pub fn surface_panel(&self) -> container::Style {
-        container::Style {
-            background: Some(Background::Color(self.panel_bg())),
-            text_color: Some(self.card_foreground),
-            border: Border {
-                color: self.border,
-                width: 1.2,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        }
+        self.elevated(self.card, self.card_foreground, 14.)
     }
 
     pub fn surface_card(&self) -> container::Style {
@@ -514,14 +548,18 @@ impl ResolvedThemeTokens {
     }
 
     pub fn surface_popover(&self) -> container::Style {
-        container::Style {
-            background: Some(Background::Color(self.popover)),
-            text_color: Some(self.popover_foreground),
-            border: Border {
-                color: self.ring,
-                width: 1.5,
-                radius: 10.0.into(),
+        self.elevated(self.popover, self.popover_foreground, 14.)
+    }
+
+    pub(crate) fn quiet_button(&self, status: button::Status) -> button::Style {
+        button::Style {
+            background: match status {
+                button::Status::Hovered => Some(self.muted.into()),
+                button::Status::Pressed => Some(self.accent.into()),
+                _ => None,
             },
+            text_color: self.foreground,
+            border: Border::default().rounded(7),
             ..Default::default()
         }
     }

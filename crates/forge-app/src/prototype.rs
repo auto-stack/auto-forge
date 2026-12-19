@@ -1645,13 +1645,13 @@ fn builtin_game_3d_adventure_template() -> TemplateSpec {
 node SkyBeaconScene {
     view-3d {
         camera3d cam {
-            eye: (0.0, 5.2, 12.8)
-            target: (0.0, 1.0, -0.8)
-            fov: 48.0
+            eye: (0.55, 3.0, 8.4)
+            target: (0.0, 1.88, -4.8)
+            fov: 36.0
         }
         hemisphereLight hemi {
-            sky_color: (0.42, 0.56, 0.88)
-            ground_color: (0.20, 0.16, 0.14)
+            sky_color: (0.56, 0.38, 0.88)
+            ground_color: (0.25, 0.15, 0.32)
             energy: 0.85
         }
         directionalLight sun {
@@ -1661,10 +1661,17 @@ node SkyBeaconScene {
         }
         pointLight shrine_glow {
             position: (0.0, 3.0, -4.8)
-            color: (0.35, 0.85, 1.0)
-            energy: 4.2
+            color: (1.0, 0.61, 0.29)
+            energy: 6.0
             distance: 16.0
             decay: 2.0
+        }
+        pointLight violet_bounce {
+            position: (-2.5, 2.8, -1.8)
+            color: (0.56, 0.22, 0.94)
+            energy: 7.4
+            distance: 13.0
+            decay: 1.5
         }
         primitive3d ground {
             kind: "box"
@@ -1673,7 +1680,7 @@ node SkyBeaconScene {
             depth: 16.0
             position: (0.0, -0.3, 0.0)
             scale: (1.0, 1.0, 1.0)
-            color: (0.22, 0.30, 0.32)
+            color: (0.085, 0.067, 0.14)
             pickable: false
         }
         primitive3d step_platform {
@@ -1683,7 +1690,7 @@ node SkyBeaconScene {
             depth: 3.2
             position: (0.0, 0.5, -1.6)
             scale: (1.0, 1.0, 1.0)
-            color: (0.44, 0.48, 0.58)
+            color: (0.42, 0.32, 0.58)
             pickable: true
         }
         primitive3d upper_terrace {
@@ -1693,7 +1700,7 @@ node SkyBeaconScene {
             depth: 3.0
             position: (0.0, 0.55, -4.8)
             scale: (1.0, 1.0, 1.0)
-            color: (0.38, 0.44, 0.54)
+            color: (0.59, 0.42, 0.74)
             pickable: true
         }
         primitive3d west_arch_pillar {
@@ -1703,27 +1710,72 @@ node SkyBeaconScene {
             depth: 1.6
             position: (-4.2, 1.7, 0.6)
             scale: (1.0, 1.0, 1.0)
-            color: (0.62, 0.54, 0.48)
+            color: (0.36, 0.24, 0.45)
             pickable: true
         }
         primitive3d east_watch_pillar {
             kind: "cylinder"
-            radius_top: 0.45
+            radius_top: 0.65
             radius_bottom: 0.65
             height: 2.8
             position: (3.6, 1.4, -2.4)
             scale: (1.0, 1.0, 1.0)
-            color: (0.90, 0.72, 0.42)
+            color: (0.87, 0.39, 0.24)
             pickable: true
         }
+        // @glb beacon_pedestal assets/beacon.glb
         primitive3d beacon_pedestal {
             kind: "cylinder"
-            radius_top: 0.55
+            radius_top: 0.10
             radius_bottom: 0.85
             height: 1.6
+            rotation: (0.0, 0.16, 0.0)
             position: (0.0, 1.9, -4.8)
             scale: (1.0, 1.0, 1.0)
-            color: (0.86, 0.88, 0.94)
+            color: (0.74, 0.59, 0.95)
+            emissive: (0.49, 0.30, 0.43)
+            pickable: true
+        }
+        primitive3d stair_base {
+            kind: "box"
+            width: 5.0
+            height: 0.30
+            depth: 3.9
+            position: (0.0, 0.15, -1.50)
+            color: (0.28, 0.20, 0.42)
+            pickable: true
+        }
+        primitive3d stair_middle {
+            kind: "box"
+            width: 4.40
+            height: 0.64
+            depth: 3.50
+            position: (0.0, 0.32, -1.54)
+            color: (0.36, 0.27, 0.54)
+            pickable: true
+        }
+        // @glb west_gate assets/arcade.glb
+        primitive3d west_gate {
+            kind: "box"
+            position: (-7.25, 0.0, -12.0)
+            scale: (1.0, 1.0, 1.0)
+            rotation: (0.0, 0.23, 0.0)
+            pickable: true
+        }
+        // @glb east_gate assets/arcade.glb
+        primitive3d east_gate {
+            kind: "box"
+            position: (10.3, 0.0, -18.0)
+            scale: (1.0, 0.79, 1.0)
+            rotation: (0.0, -0.32, 0.0)
+            pickable: true
+        }
+        // @glb dawn_tower assets/tower.glb
+        primitive3d dawn_tower {
+            kind: "box"
+            position: (4.75, 0.0, -12.8)
+            scale: (1.0, 1.0, 1.0)
+            rotation: (0.0, -0.35, 0.0)
             pickable: true
         }
     }
@@ -1731,10 +1783,26 @@ node SkyBeaconScene {
 "#
         .into(),
     );
-    let mut assets = BTreeMap::new();
-    if let Ok(gp_bytes) =
-        serde_json::to_vec_pretty(&forge_runtime::ForgeGameplay3dDoc::skybeacon_preset())
-    {
+    let mut assets = BTreeMap::from([
+        (
+            "assets/arcade.glb".into(),
+            include_bytes!("../assets/sky-ruins/arcade.glb").to_vec(),
+        ),
+        (
+            "assets/tower.glb".into(),
+            include_bytes!("../assets/sky-ruins/tower.glb").to_vec(),
+        ),
+        (
+            "assets/beacon.glb".into(),
+            include_bytes!("../assets/sky-ruins/beacon.glb").to_vec(),
+        ),
+    ]);
+    let mut gameplay = forge_runtime::ForgeGameplay3dDoc::skybeacon_preset();
+    // Anchor the goal ring at the monument and keep the animated crown above its tip.
+    if let Some(beacon) = &mut gameplay.goal_beacon {
+        beacon.pos = [0.0, 1.9, -4.8];
+    }
+    if let Ok(gp_bytes) = serde_json::to_vec_pretty(&gameplay) {
         assets.insert(forge_runtime::DEFAULT_GAMEPLAY3D_REL.into(), gp_bytes);
     }
     let content_sha256 = TemplateSpec::compute_sha256(&files, &assets);
@@ -1768,101 +1836,117 @@ widget App {
     }
     view {
         col {
-            style: "gap-4 p-6 w-full"
+            style: "gap-4 px-4 py-5 w-full overflow-y-auto accent-[#aaa1ff]"
             row {
-                style: "gap-3"
+                style: "gap-4 px-2 w-full flex-wrap"
                 image "Logo" {
                     src: "assets/logo.png"
                 }
                 text "Untitled App" {
-                    style: "text-2xl text-foreground"
+                    style: "text-2xl font-bold text-foreground max-w-sm"
                 }
-                progress "Completion" {
+                progress "" {
+                    style: "w-full"
                     bind: "@todos.ratio"
                     min: 0
                     max: 1
                 }
+                text "#{todos.pct} complete" {
+                    style: "text-lg font-medium text-foreground"
+                }
             }
             card {
-                style: "p-5 gap-3"
+                style: "items-center px-4 py-6 gap-3 rounded-xl"
                 text "Focus · #{timer.pomodoro.state} · #{kv.sessions_done} sessions" {
-                    style: "text-sm text-foreground"
+                    style: "text-lg font-semibold text-foreground"
+                }
+                text "#{timer.pomodoro.mmss}" {
+                    style: "text-8xl font-bold text-foreground"
+                }
+                progress "" {
+                    style: "w-full max-w-xl justify-center"
+                    bind: "@timer.pomodoro.ratio"
+                    min: 0
+                    max: 1
                 }
                 row {
-                    style: "gap-4"
-                    text "#{timer.pomodoro.mmss}" {
-                        style: "text-3xl text-foreground"
-                    }
-                    progress "Timer" {
-                        bind: "@timer.pomodoro.ratio"
-                        min: 0
-                        max: 1
-                    }
+                    style: "gap-3 w-full max-w-xl pt-3"
                     button "Start" {
-                        style: "bg-primary text-primary-foreground px-3 py-1 rounded-md"
+                        style: "w-full bg-primary text-primary-foreground text-lg font-semibold px-2 py-3 rounded-lg"
                         onclick: "@timer:start:pomodoro:1500"
                     }
                     button "Pause" {
+                        style: "w-full bg-secondary text-foreground text-lg font-semibold px-2 py-3 border rounded-lg"
                         onclick: "@timer:pause:pomodoro"
                     }
                     button "Reset" {
+                        style: "w-full bg-secondary text-foreground text-lg font-semibold px-2 py-3 border rounded-lg"
                         onclick: "@timer:reset:pomodoro:1500"
                     }
                 }
             }
-            tabs {
-                options: "tasks|settings"
-                page "Tasks" {
-                    id: "tasks"
-                    card {
-                        style: "gap-3 p-4"
-                        text "#{todos.done} of #{todos.total} tasks completed" {
-                            style: "text-base text-foreground"
-                        }
+            card {
+                style: "p-4 rounded-xl"
+                tabs {
+                    style: "flex-row justify-between gap-3 text-base"
+                    options: "tasks|settings"
+                    text "#{todos.done} of #{todos.total} tasks completed" {
+                        style: "w-full text-right text-base font-medium text-foreground"
+                    }
+                    page "Tasks" {
+                        id: "tasks"
+                        style: "gap-4"
                         row {
-                            style: "gap-2"
+                            style: "gap-3 flex-wrap"
                             input "Add item..." {
+                                style: "text-base px-4 py-3 rounded-lg"
                                 bind: "new_task"
                                 placeholder: "Write a task & press Enter..."
                                 on_submit: "@list:add:todos:new_task:new_tag"
                             }
                             select "Tag" {
+                                style: "text-sm rounded-full"
                                 bind: "new_tag"
                                 options: "Focus|Work|Study|Personal|UI|App"
                             }
                             button "Add" {
-                                style: "bg-primary text-primary-foreground px-3 py-1 rounded-md"
+                                style: "bg-primary text-primary-foreground text-base font-semibold px-5 py-3 rounded-lg"
                                 onclick: "@list:add:todos:new_task:new_tag"
                             }
                             button "Sync" {
+                                style: "bg-secondary text-foreground text-base px-4 py-3 border rounded-lg"
                                 onclick: .SyncNow
                             }
                         }
                         row {
-                            style: "gap-2"
+                            style: "gap-3"
                             input "Search..." {
+                                style: "text-base px-4 py-2 rounded-lg"
                                 bind: "search"
                                 placeholder: "Search tasks or tags..."
                             }
                             select "Show" {
+                                style: "text-sm rounded-full"
                                 bind: "filter"
                                 options: "All|Active|Done"
                             }
                         }
                         scrollable {
+                            style: "max-h-48"
                             list {
+                                style: "text-base gap-2"
                                 source: "todos"
                             }
                         }
                     }
-                }
-                page "Settings" {
-                    id: "settings"
-                    card {
+                    page "Settings" {
+                        id: "settings"
+                        style: "gap-4"
                         text "Workspace Preferences" {
-                            style: "text-lg text-primary"
+                            style: "text-lg font-semibold text-foreground"
                         }
                         select "Filter by tag" {
+                            style: "flex-wrap text-sm"
                             bind: "tag_filter"
                             options: "All|Focus|Work|Study|Personal|UI|App"
                         }
@@ -2069,11 +2153,7 @@ node Hero {
         .into(),
     );
 
-    let mut assets = BTreeMap::new();
-    assets.insert(
-        "assets/atlas.png".into(),
-        include_bytes!("../../../fixtures/plan003/topdown-2d/assets/atlas.png").to_vec(),
-    );
+    let mut assets = forge_runtime::torchkeep::starter_assets();
     let mut tilemap = forge_runtime::ForgeTileMapDoc::default();
     for x in 0..10 {
         for y in 0..8 {
@@ -2086,7 +2166,11 @@ node Hero {
     if let Ok(tm_bytes) = serde_json::to_vec_pretty(&tilemap) {
         assets.insert(forge_runtime::DEFAULT_TILEMAP_REL.into(), tm_bytes);
     }
-    if let Ok(fx_bytes) = serde_json::to_vec_pretty(&forge_runtime::ForgeFxLightingDoc::default()) {
+    let mut fx = forge_runtime::ForgeFxLightingDoc::default();
+    // The two lanterns carry their own radial glow in world space. Additional
+    // screen-space lights are still available through the FX editor.
+    fx.lights.clear();
+    if let Ok(fx_bytes) = serde_json::to_vec_pretty(&fx) {
         assets.insert(forge_runtime::DEFAULT_FX_DOC_REL.into(), fx_bytes);
     }
     if let Ok(gp_bytes) =
@@ -2109,21 +2193,20 @@ node Hero {
 fn encode_badge_png_32x32() -> Vec<u8> {
     let width = 32u32;
     let height = 32u32;
+    // Two rounded strokes on transparency so the mark also works on light layouts.
+    let stroke = |x: f32, y: f32, x0: f32, y0: f32, dx: f32, dy: f32| {
+        let t = (((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        let distance = (x - x0 - t * dx).hypot(y - y0 - t * dy);
+        (4.7 - distance).clamp(0.0, 1.0)
+    };
     let mut raw = Vec::with_capacity((height * (1 + width * 4)) as usize);
     for y in 0..height {
         raw.push(0); // filter 0
         for x in 0..width {
-            let dx = x as i32 - 16;
-            let dy = y as i32 - 16;
-            let dist2 = dx * dx + dy * dy;
-            let px = if dist2 <= 100 {
-                [0x2a, 0xa1, 0x98, 0xff]
-            } else if dist2 <= 196 {
-                [0x26, 0x8b, 0xd2, 0xff]
-            } else {
-                [0x07, 0x36, 0x42, 0xff]
-            };
-            raw.extend_from_slice(&px);
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            let alpha =
+                stroke(x, y, 5.0, 24.0, 13.0, -16.0).max(stroke(x, y, 21.0, 24.0, 6.0, -7.5));
+            raw.extend_from_slice(&[0x5c, 0xe7, 0xc1, (255.0 * alpha).round() as u8]);
         }
     }
     encode_rgba_png(width, height, &raw)

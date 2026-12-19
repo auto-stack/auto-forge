@@ -8,6 +8,7 @@ use forge_runtime::sprite_anim2d::{
 use iced::widget::canvas::{self, Frame, Geometry, Path as CanvasPath, Stroke};
 use iced::widget::image::Handle as ImageHandle;
 use iced::{mouse, Color, Point, Rectangle, Size};
+use iced_wgpu::core::image::{FilterMethod, Image};
 use image::{Rgba, RgbaImage};
 use std::collections::BTreeMap;
 use std::fs;
@@ -384,7 +385,7 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for AnimPreviewCanv
         frame.fill_rectangle(
             Point::ORIGIN,
             bounds.size(),
-            Color::from_rgb(0.08, 0.10, 0.15),
+            crate::theme::srgb_rgb8(25, 26, 35),
         );
 
         let stage_h = (bounds.height - 62.0).max(80.0);
@@ -400,7 +401,7 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for AnimPreviewCanv
                     frame.fill_rectangle(
                         Point::new(x, y),
                         Size::new(cell.min(bounds.width - x), cell.min(stage_h - y)),
-                        Color::from_rgb(0.11, 0.14, 0.21),
+                        crate::theme::srgb_rgb8(35, 36, 47),
                     );
                 }
                 x += cell;
@@ -444,7 +445,9 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for AnimPreviewCanv
                     );
                     f.draw_image(
                         Rectangle::new(tl, Size::new(ghost_sz, ghost_sz)),
-                        &ImageHandle::from_rgba(w, h, rgba),
+                        Image::new(ImageHandle::from_rgba(w, h, rgba))
+                            .filter_method(FilterMethod::Nearest)
+                            .snap(true),
                     );
                     f.stroke(
                         &CanvasPath::rectangle(tl, Size::new(ghost_sz, ghost_sz)),
@@ -471,7 +474,9 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for AnimPreviewCanv
         let (mw, mh, mrgba) = extract_frame_rgba(&self.sheet_rgba, clip.frames[cur], self.flip_x);
         frame.draw_image(
             Rectangle::new(main_tl, Size::new(preview_size, preview_size)),
-            &ImageHandle::from_rgba(mw, mh, mrgba),
+            Image::new(ImageHandle::from_rgba(mw, mh, mrgba))
+                .filter_method(FilterMethod::Nearest)
+                .snap(true),
         );
         frame.stroke(
             &CanvasPath::rectangle(main_tl, Size::new(preview_size, preview_size)),
@@ -503,7 +508,7 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for AnimPreviewCanv
 
         // Horizontal keyframe timeline thumbnail strip along bottom of canvas.
         let strip_y = stage_h + 6.0;
-        let thumb_sz = 44.0_f32;
+        let thumb_sz = ((bounds.width - 16.) / len.min(10) as f32 - 6.).clamp(10., 44.);
         let gap = 6.0_f32;
         let shown = len.min(10);
         let total_w = shown as f32 * thumb_sz + (shown.saturating_sub(1)) as f32 * gap;
@@ -519,14 +524,16 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for AnimPreviewCanv
             );
             frame.draw_image(
                 Rectangle::new(tl, Size::new(thumb_sz, thumb_sz)),
-                &ImageHandle::from_rgba(tw, th, trgba),
+                Image::new(ImageHandle::from_rgba(tw, th, trgba))
+                    .filter_method(FilterMethod::Nearest)
+                    .snap(true),
             );
             let active = i == cur;
             frame.stroke(
                 &CanvasPath::rectangle(tl, Size::new(thumb_sz, thumb_sz)),
                 Stroke::default()
                     .with_color(if active {
-                        Color::from_rgb(0.55, 0.52, 0.98)
+                        crate::theme::srgb_rgb8(179, 166, 255)
                     } else {
                         Color::from_rgba(0.45, 0.50, 0.65, 0.45)
                     })

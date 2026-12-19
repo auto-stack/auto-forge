@@ -1,7 +1,43 @@
 //! Editor surface state, visible panel dispatch and input drafts.
 
 use super::*;
+use crate::icons::{icon, Icon};
 use iced::widget::column;
+
+const SEMIBOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Semibold,
+    ..iced::Font::DEFAULT
+};
+
+fn panel_heading(
+    glyph: Icon,
+    label: &'static str,
+    tokens: &ResolvedThemeTokens,
+) -> SurfaceElement<'static, StudioOverlayMsg> {
+    row![
+        icon(glyph, 19., tokens.primary),
+        text(label).font(SEMIBOLD).size(17).color(tokens.foreground)
+    ]
+    .align_y(Alignment::Center)
+    .spacing(9)
+    .into()
+}
+
+fn dismiss(
+    tokens: &ResolvedThemeTokens,
+    id: &'static str,
+    msg: StudioOverlayMsg,
+) -> SurfaceElement<'static, StudioOverlayMsg> {
+    let t = tokens.clone();
+    container(
+        button(icon(Icon::Close, 17., t.muted_foreground))
+            .padding(6)
+            .on_press(msg)
+            .style(move |_, s| t.quiet_button(s)),
+    )
+    .id(Id::from(id))
+    .into()
+}
 
 /// Commands emitted by clicking interactive Studio overlay controls.
 #[derive(Clone, Debug)]
@@ -338,22 +374,52 @@ mod scene_panels;
 mod workbench_panel;
 
 impl StudioOverlayUi {
-    fn tab_button(
+    fn command(
+        &self,
         tokens: &ResolvedThemeTokens,
-        label: String,
+        glyph: Icon,
+        label: &'static str,
         msg: StudioOverlayMsg,
         active: bool,
         id_name: &'static str,
     ) -> SurfaceElement<'static, StudioOverlayMsg> {
         let t = tokens.clone();
-        container(
-            button(text(label).size(11))
-                .padding([5, 8])
+        let ink = if active {
+            t.primary_foreground
+        } else {
+            t.foreground
+        };
+        let wide = self.logical_size[0] >= 1080.;
+        let mut content = row![].align_y(Alignment::Center).spacing(6);
+        if wide || self.logical_size[0] < 780. {
+            content = content.push(icon(glyph, 16., ink));
+        }
+        if self.logical_size[0] >= 780. {
+            content = content.push(text(label).size(13));
+        }
+        let control = container(
+            button(content)
+                .padding([7, if wide { 9 } else { 6 }])
                 .on_press(msg)
-                .style(move |_, status| t.button_tab_style(active, status)),
+                .style(move |_, status| {
+                    if active {
+                        t.button_primary_style(status)
+                    } else {
+                        t.quiet_button(status)
+                    }
+                }),
         )
-        .id(Id::from(id_name))
-        .into()
+        .id(Id::from(id_name));
+        if self.logical_size[0] < 780. {
+            iced::widget::tooltip(
+                control,
+                text(label).size(13),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into()
+        } else {
+            control.into()
+        }
     }
 
     fn scope_button(
@@ -364,14 +430,11 @@ impl StudioOverlayUi {
         id_name: &'static str,
     ) -> SurfaceElement<'static, StudioOverlayMsg> {
         let active = self.authoring.ai_scope_tier == tier;
-        let title = if active {
-            format!("{label} *")
-        } else {
-            label.to_string()
-        };
+        let title = label.to_string();
         let t = tokens.clone();
         container(
-            button(text(title).size(11))
+            button(text(title).size(12))
+                .padding([5, 10])
                 .on_press(StudioOverlayMsg::SetAiScopeTier(tier))
                 .style(move |_, status| t.button_tab_style(active, status)),
         )
@@ -384,7 +447,7 @@ impl SurfaceUi for StudioOverlayUi {
     type Message = StudioOverlayMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
-        let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
+        let tokens = ResolvedThemeTokens::studio(&self.theme_family, &self.theme_mode);
         if !self.visible() {
             return Space::new().width(Length::Fill).height(Length::Fill).into();
         }
@@ -538,7 +601,16 @@ impl SurfaceUi for StudioOverlayUi {
         } else {
             root.into()
         };
-        themer(Some(tokens.iced_theme()), content).into()
+        let dim = self.panel_open() && !self.tilemap.active_paint;
+        let overlay = container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: dim
+                    .then_some(Background::Color(Color::from_rgba(0.01, 0.01, 0.025, 0.43))),
+                ..Default::default()
+            });
+        themer(Some(tokens.iced_theme()), overlay).into()
     }
 
     fn update(&mut self, message: Self::Message) {

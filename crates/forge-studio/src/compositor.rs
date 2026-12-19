@@ -1063,12 +1063,12 @@ impl StudioCompositor {
                 })
             }),
             ProjectProfileKind::View3d => rt.selected_instance_name().and_then(|name| {
-                let [x, y] = self.view3d.as_ref()?.screen_point_for_instance(name)?;
+                let [x, y, width, height] = self.view3d.as_ref()?.selection_rect(name)?;
                 Some(iced_wgpu::core::Rectangle {
                     x,
                     y,
-                    width: 1.0,
-                    height: 1.0,
+                    width,
+                    height,
                 })
             }),
         };

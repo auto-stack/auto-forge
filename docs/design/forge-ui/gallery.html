@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoForge · 设计与实拍</title>
+<style>
+  :root { color-scheme:dark; font:16px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif; background:#14151b; color:#f6f6fb }
+  body { max-width:1920px; margin:auto; padding:clamp(16px,3.5vw,64px) }
+  h1 { margin:0; font-size:clamp(25px,2.5vw,40px); letter-spacing:-.03em }
+  h1 span { color:#b7afff }
+  nav, #states { display:flex; gap:7px; flex-wrap:wrap; align-items:center }
+  nav { margin:24px 0 32px; padding-bottom:22px; border-bottom:1px solid #373844 }
+  button { font:inherit; font-size:14px; padding:7px 15px; background:#24252f; border:1px solid #3a3b49;
+    border-radius:9px; color:inherit; cursor:pointer }
+  button:hover { border-color:#afa6ff }
+  button[aria-pressed=true] { background:#afa6ff; color:#161624; border-color:#afa6ff; font-weight:600 }
+  h2 { margin:0; font-size:24px }
+  p { margin:7px 0 20px; color:#bcbcca }
+  main { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; margin-top:24px }
+  figure { margin:0; min-width:0 }
+  figcaption { font-weight:600; margin:0 0 10px }
+  a { display:grid; place-items:center; aspect-ratio:16/10; border:1px solid #3d3e4c; border-radius:12px;
+    background:#101117; overflow:hidden; cursor:zoom-in }
+  a:hover { border-color:#afa6ff }
+  img { width:100%; height:100%; max-height:100%; object-fit:contain; min-height:0 }
+  footer { font-size:13px; color:#a7a8ba; margin-top:18px }
+  @media(max-width:850px){ main { grid-template-columns:1fr } nav { margin:14px 0 20px } }
+</style>
+<h1><span>AutoForge</span> · 设计与实拍</h1>
+<nav aria-label="场景"></nav>
+<h2></h2>
+<p></p>
+<div id="states" role="group" aria-label="实拍状态"></div>
+<main>
+  <figure><figcaption>设计稿</figcaption><a target="_blank" rel="noopener"><img alt=""></a></figure>
+  <figure><figcaption aria-live="polite"></figcaption><a target="_blank" rel="noopener"><img alt=""></a></figure>
+</main>
+<footer>点击图片查看原图。概念图由内置 imagegen 生成，实拍来自 Studio 和独立 Player 的渲染输出。</footer>
+<script>
+  const scenes = [
+    ["启动器", "01-launcher", "选择产品类型，填写想法后创建。项目和设置从右上角打开。", [
+      ["标准窗口", "launcher-1280x800"], ["窄窗口", "launcher-720x520"]]],
+    ["App", "02-app", "单击按钮执行产品操作。按住 Alt 单击或右击按钮，打开就近的编辑工具。", [
+      ["选中按钮", "app-toolkit"], ["默认", "app-default"], ["窄窗口", "app-layout-540"],
+      ["应用设置", "app-settings"], ["独立运行", "03_cjk_path_focusflow_cold"]]],
+    ["2D 游戏", "03-game-2d", "点选角色后可编辑变换和动作。进入 Play 后只保留游戏画面和游戏信息。", [
+      ["选中精灵", "2d-toolkit"], ["默认", "2d-default"], ["独立运行", "03_player_torchkeep_midplay"]]],
+    ["3D 场景", "04-scene-3d", "点选场景物体后，选框跟随模型，工具条提供变换、关卡和 AI 入口。", [
+      ["选中石碑", "3d-toolkit"], ["默认", "3d-default"], ["独立运行", "03_cold_skybeacon_midrun"]]],
+    ["属性与 AI", "05-properties-ai", "从选中工具条分别打开属性和 AI 面板，按 Esc 收起。", [
+      ["属性", "app-properties"], ["AI", "app-ai"]]],
+    ["命令与工作台", "06-workbench", "按 F10、Ctrl+K 或右击空白打开全局命令。选择 Tools 打开工作台。", [
+      ["标准窗口", "workbench-1280"], ["窄窗口", "workbench-540"]]],
+    ["项目与导出", "07-projects-settings-export", "项目、设置和导出使用独立弹窗，按操作分别打开。", [
+      ["项目", "03-launcher-projects-modal"], ["启动器设置", "02-launcher-settings-modal"],
+      ["编辑器设置", "05-studio-settings-modal"], ["导出", "export"]]],
+    ["动画编辑", "08-studios", "选中精灵后，点 Animate 预览动作、切换帧和调整播放速度。", [
+      ["精灵动画", "sprite-animation"]]]
+  ];
+  const [concept, screen] = document.querySelectorAll("figure a");
+  function show(link, file, caption) {
+    link.href = file;
+    link.firstElementChild.alt = caption;
+    link.firstElementChild.src = file;
+  }
+  function choices(parent, items, select) {
+    const buttons = items.map(([label], index) => {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.onclick = () => {
+        buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(i === index)));
+        select(items[index]);
+      };
+      return button;
+    });
+    parent.replaceChildren(...buttons);
+    buttons[0].click();
+  }
+  choices(document.querySelector("nav"), scenes, ([title, conceptId, hint, states]) => {
+    document.querySelector("h2").textContent = title;
+    document.querySelector("p").textContent = hint;
+    show(concept, "concepts/" + conceptId + ".png", title + "设计稿");
+    choices(document.querySelector("#states"), states, ([label, id]) => {
+      const caption = "实拍 · " + label;
+      screen.previousElementSibling.textContent = caption;
+      show(screen, "screens/" + id + ".png", title + caption);
+    });
+  });
+</script>
+</html>

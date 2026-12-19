@@ -142,8 +142,15 @@ widget App {
 fn v_studio_theme_tokens_switch_and_persist() {
     spawn_8mb(|| {
         // 1. Verify AutoUI Design Token sources for Studio & Product themes.
-        let stella = ResolvedThemeTokens::studio_default();
-        assert!(stella.is_dark);
+        // The Studio palette is a host layer. It must not replace a theme
+        // selected by a project or alter the registry's Stella tokens.
+        let studio = ResolvedThemeTokens::studio_default();
+        assert!(studio.is_dark);
+        assert_eq!(iced_to_srgb8(studio.background), (0x14, 0x15, 0x1b));
+        assert_eq!(iced_to_srgb8(studio.primary), (0xaf, 0xa6, 0xff));
+        let stella = ResolvedThemeTokens::resolve("stella", "dark");
+        let product = ResolvedThemeTokens::product_default(Some("stella"), Some("dark"));
+        assert!(stella.is_dark && product.is_dark);
         let expect_bg = auto_ui_compiler::design_tokens::registry::resolve_rgb(
             auto_ui_compiler::design_tokens::registry::builtin("stella").unwrap(),
             TokenName::Background,
@@ -151,6 +158,8 @@ fn v_studio_theme_tokens_switch_and_persist() {
         )
         .unwrap();
         assert_eq!(iced_to_srgb8(stella.background), expect_bg);
+        assert_eq!(iced_to_srgb8(product.background), expect_bg);
+        assert_eq!(product.primary, stella.primary);
 
         let auto_light = ResolvedThemeTokens::resolve("Auto", "light");
         assert!(!auto_light.is_dark);
@@ -188,6 +197,7 @@ fn v_studio_theme_tokens_switch_and_persist() {
         comp.render_launcher_frame(&mut shell.launcher_ui, &[], mouse::Cursor::Unavailable);
         let (stella_png, stella_sha, _) = comp.capture_png_and_stats().unwrap();
         assert_png_non_blank("launcher-stella-dark", &stella_png);
+        assert_eq!(shell.launcher_ui.background(), studio.background);
 
         // Switch theme to Auto + Light via Launcher Settings UI.
         shell.launcher_ui.update(LauncherMsg::ToggleSettings);

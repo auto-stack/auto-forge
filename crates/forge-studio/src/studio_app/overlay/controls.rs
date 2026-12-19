@@ -9,56 +9,63 @@ impl StudioOverlayUi {
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
         let mut top_row = row![
-            Self::tab_button(
+            self.command(
                 tokens,
-                "Home".into(),
+                Icon::Home,
+                "Home",
                 StudioOverlayMsg::ReturnHome,
                 false,
                 "return-home"
             ),
-            Self::tab_button(
+            self.command(
                 tokens,
-                "Create".into(),
+                Icon::Plus,
+                "Create",
                 StudioOverlayMsg::SetMode(InteractionMode::Create),
                 self.mode == InteractionMode::Create,
                 "mode-create"
             ),
-            Self::tab_button(
+            self.command(
                 tokens,
-                "Edit".into(),
+                Icon::Pencil,
+                "Edit",
                 StudioOverlayMsg::SetMode(InteractionMode::Edit),
                 self.mode == InteractionMode::Edit,
                 "mode-edit"
             ),
-            Self::tab_button(
+            self.command(
                 tokens,
-                "Play".into(),
+                Icon::Play,
+                "Play",
                 StudioOverlayMsg::SetMode(InteractionMode::Play),
                 self.mode == InteractionMode::Play,
                 "mode-play"
             ),
-            Self::tab_button(
+            self.command(
                 tokens,
-                "Undo".into(),
+                Icon::Undo,
+                "Undo",
                 StudioOverlayMsg::Undo,
                 false,
                 "action-undo"
             ),
-            Self::tab_button(
+            self.command(
                 tokens,
-                "Redo".into(),
+                Icon::Redo,
+                "Redo",
                 StudioOverlayMsg::Redo,
                 false,
                 "action-redo"
             ),
         ]
-        .spacing(6)
+        .spacing(4)
         .align_y(Alignment::Center);
 
         if self.has_pending_preview || self.authoring.pending_proposal.is_some() {
-            top_row = top_row.push(Self::tab_button(
+            top_row = top_row.push(self.command(
                 tokens,
-                "Accept".into(),
+                Icon::Check,
+                "Accept",
                 StudioOverlayMsg::AcceptPreview,
                 false,
                 "accept-preview",
@@ -67,23 +74,26 @@ impl StudioOverlayUi {
 
         top_row = top_row
             .push(container(text("")).width(Length::Fill))
-            .push(Self::tab_button(
+            .push(self.command(
                 tokens,
-                "Tools".into(),
+                Icon::Tools,
+                "Tools",
                 StudioOverlayMsg::ToggleWorkbench,
                 self.workbench.open,
                 "workbench-toggle",
             ))
-            .push(Self::tab_button(
+            .push(self.command(
                 tokens,
-                "Ask AI".into(),
+                Icon::Spark,
+                "Ask AI",
                 StudioOverlayMsg::ToggleAiBar,
                 self.ai_visible(),
                 "command-ai",
             ))
-            .push(Self::tab_button(
+            .push(self.command(
                 tokens,
-                "Studios".into(),
+                Icon::Layers,
+                "Studios",
                 StudioOverlayMsg::ToggleStudiosMenu,
                 self.studios_menu_open
                     || self.tilemap.tileset_modal_open
@@ -97,16 +107,18 @@ impl StudioOverlayUi {
                     || self.tilemap.active_paint,
                 "studio-studios-toggle",
             ))
-            .push(Self::tab_button(
+            .push(self.command(
                 tokens,
-                "Export".into(),
+                Icon::Export,
+                "Export",
                 StudioOverlayMsg::ToggleExportModal,
                 self.export_modal.open,
                 "export-bundle-toggle",
             ))
-            .push(Self::tab_button(
+            .push(self.command(
                 tokens,
-                "Settings".into(),
+                Icon::Settings,
+                "Settings",
                 StudioOverlayMsg::ToggleSettingsModal,
                 self.settings_open,
                 "studio-settings-toggle",
@@ -121,7 +133,10 @@ impl StudioOverlayUi {
                 move |_| t.surface_toolbar()
             });
 
-        top_bar.into()
+        container(top_bar)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .into()
     }
 
     pub(super) fn inspector(
@@ -129,27 +144,28 @@ impl StudioOverlayUi {
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
         let mut inspector_col = column![row![
-            text(if self.needs_reset_confirm {
-                "Review reset"
-            } else {
-                "Properties"
-            })
-            .size(15),
+            panel_heading(
+                Icon::Pencil,
+                if self.needs_reset_confirm {
+                    "Review reset"
+                } else {
+                    "Properties"
+                },
+                tokens
+            ),
             Space::new().width(Length::Fill),
-            Self::tab_button(
+            dismiss(
                 tokens,
-                "Close".into(),
+                "inspector-close",
                 if self.needs_reset_confirm {
                     StudioOverlayMsg::CancelReset
                 } else {
                     StudioOverlayMsg::ToggleInspector
-                },
-                false,
-                "inspector-close"
-            )
+                }
+            ),
         ]
         .align_y(Alignment::Center),]
-        .spacing(6);
+        .spacing(10);
 
         if self.has_selection {
             inspector_col = inspector_col.push(
@@ -171,31 +187,36 @@ impl StudioOverlayUi {
                 if field.editable {
                     let ti = tokens.clone();
                     let tb = tokens.clone();
+                    let label = match field.label.as_str() {
+                        "label" => "Label",
+                        "style" => "Style",
+                        "position" => "Position",
+                        "scale" => "Scale",
+                        "size" => "Size",
+                        other => other,
+                    };
+                    let input = container(
+                        text_input(&field.value_text, &field.draft)
+                            .on_input(move |v| StudioOverlayMsg::InspectorDraftChanged(idx, v))
+                            .style(move |_, status| ti.text_input_style(status))
+                            .padding([8, 10])
+                            .size(13),
+                    )
+                    .id(Id::from(format!("inspector-input-{idx}")))
+                    .width(Length::Fill);
+                    let apply = container(
+                        button(text("Apply").font(SEMIBOLD).size(13))
+                            .padding([8, 12])
+                            .on_press(StudioOverlayMsg::ApplyInspectorField(idx))
+                            .style(move |_, status| tb.button_primary_style(status)),
+                    )
+                    .id(Id::from(format!("inspector-apply-{idx}")));
                     inspector_col = inspector_col.push(
-                        row![
-                            text(&field.label)
-                                .size(12)
-                                .color(tokens.muted_foreground)
-                                .width(Length::Fixed(78.0)),
-                            container(
-                                text_input(&field.value_text, &field.draft)
-                                    .on_input(move |v| {
-                                        StudioOverlayMsg::InspectorDraftChanged(idx, v)
-                                    })
-                                    .style(move |_, status| ti.text_input_style(status))
-                                    .size(12),
-                            )
-                            .id(Id::from(format!("inspector-input-{idx}")))
-                            .width(Length::Fill),
-                            container(
-                                button(text("Apply").size(11))
-                                    .on_press(StudioOverlayMsg::ApplyInspectorField(idx))
-                                    .style(move |_, status| tb.button_primary_style(status)),
-                            )
-                            .id(Id::from(format!("inspector-apply-{idx}"))),
+                        column![
+                            text(label).font(SEMIBOLD).size(14),
+                            row![input, apply].spacing(8).align_y(Alignment::Center)
                         ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
+                        .spacing(6),
                     );
                 } else {
                     inspector_col = inspector_col
@@ -304,10 +325,10 @@ impl StudioOverlayUi {
         }
 
         let t_insp = tokens.clone();
-        container(scrollable(inspector_col))
+        container(scrollable(inspector_col).spacing(4))
             .id(Id::from("studio-inspector"))
-            .padding(10)
-            .width(Length::Fixed(310.0))
+            .padding(16)
+            .width(Length::Fixed(330.0))
             .style(move |_| t_insp.surface_panel())
             .into()
     }
@@ -318,64 +339,65 @@ impl StudioOverlayUi {
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
         let ta_in = tokens.clone();
         let ta_ask = tokens.clone();
-        let mut ai_row = row![].spacing(6).align_y(Alignment::Center);
+        let mut header = row![
+            panel_heading(Icon::Spark, "Ask AI", tokens),
+            Space::new().width(Length::Fill)
+        ];
+        header = header.push(dismiss(tokens, "ai-close", StudioOverlayMsg::ToggleAiBar));
+        let mut ai_col = column![header.align_y(Alignment::Center)].spacing(10);
         if self.mode == InteractionMode::Edit || self.has_selection {
-            ai_row = ai_row
-                .push(self.scope_button(
-                    tokens,
-                    ScopeTier::SingleInstance,
-                    "Single",
-                    "ai-scope-single",
-                ))
-                .push(self.scope_button(
-                    tokens,
-                    ScopeTier::Collection,
-                    "Collection",
-                    "ai-scope-collection",
-                ))
-                .push(self.scope_button(tokens, ScopeTier::GeneratorRule, "Rule", "ai-scope-rule"));
+            ai_col = ai_col.push(
+                row![
+                    self.scope_button(
+                        tokens,
+                        ScopeTier::SingleInstance,
+                        "Selection",
+                        "ai-scope-single"
+                    ),
+                    self.scope_button(
+                        tokens,
+                        ScopeTier::Collection,
+                        "Collection",
+                        "ai-scope-collection"
+                    ),
+                    self.scope_button(tokens, ScopeTier::GeneratorRule, "Rule", "ai-scope-rule"),
+                ]
+                .spacing(8),
+            );
         }
-        ai_row = ai_row
-            .push(
-                container(
-                    text_input(
-                        "Ask AI to refine this app/game...",
-                        &self.authoring.ai_prompt,
-                    )
+        let mut ai_row = row![
+            container(
+                text_input("Describe a change...", &self.authoring.ai_prompt)
                     .on_input(StudioOverlayMsg::AiPromptChanged)
                     .style(move |_, status| ta_in.text_input_style(status))
-                    .size(13),
-                )
-                .id(Id::from("ai-prompt-input"))
-                .width(Length::Fill),
+                    .padding([9, 12])
+                    .size(14)
             )
-            .push(
-                container(
-                    button(text("Ask AI").size(13))
-                        .on_press(StudioOverlayMsg::AskAi)
-                        .style(move |_, status| ta_ask.button_primary_style(status)),
-                )
-                .id(Id::from("ai-ask-btn")),
-            );
+            .id(Id::from("ai-prompt-input"))
+            .width(Length::Fill),
+            container(
+                button(text("Ask AI").font(SEMIBOLD).size(14))
+                    .padding([9, 16])
+                    .on_press(StudioOverlayMsg::AskAi)
+                    .style(move |_, status| ta_ask.button_primary_style(status))
+            )
+            .id(Id::from("ai-ask-btn")),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
         if self.authoring.ai_in_flight {
             let ta_can = tokens.clone();
             ai_row = ai_row.push(
                 container(
                     button(text("Cancel").size(13))
+                        .padding([9, 12])
                         .on_press(StudioOverlayMsg::CancelAi)
                         .style(move |_, status| ta_can.button_secondary_style(status)),
                 )
                 .id(Id::from("ai-cancel-btn")),
             );
         }
-        ai_row = ai_row.push(Self::tab_button(
-            tokens,
-            "Close".into(),
-            StudioOverlayMsg::ToggleAiBar,
-            false,
-            "ai-close",
-        ));
-        let mut ai_col = column![ai_row].spacing(6);
+        ai_col = ai_col.push(ai_row);
 
         if let Some(prop) = &self.authoring.pending_proposal {
             ai_col = ai_col.push(
@@ -441,12 +463,17 @@ impl StudioOverlayUi {
         }
 
         let t_ai = tokens.clone();
-        let ai_bar = container(ai_col)
+        let ai_bar = container(scrollable(ai_col).spacing(4))
             .id(Id::from("studio-ai-bar"))
-            .padding(8)
+            .padding(16)
+            .max_width(720.)
+            .max_height((self.logical_size[1] * 0.58).max(170.))
             .width(Length::Fill)
-            .style(move |_| t_ai.surface_toolbar());
+            .style(move |_| t_ai.surface_popover());
 
-        ai_bar.into()
+        container(ai_bar)
+            .padding([12, 16])
+            .center_x(Length::Fill)
+            .into()
     }
 }

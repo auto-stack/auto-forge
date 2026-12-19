@@ -11,6 +11,30 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::{mouse, Color, Point, Rectangle, Size};
 use std::collections::BTreeMap;
 
+#[path = "../../torchkeep_canvas.rs"]
+mod courtyard;
+
+pub(crate) fn fit_product_viewport(
+    session: &forge_app::ForgeAppSession,
+    shapes: &[VerifiedSceneShape],
+    width: u32,
+    height: u32,
+) -> ViewportTransform {
+    let mut view = fit_2d_viewport(shapes, width, height);
+    if courtyard::has_tileset(&session.project.asset_files) {
+        if let Some(ground) = shapes.iter().find(|s| s.instance_name == "ground") {
+            view.pan_x = ground.x;
+            view.pan_y = ground.y;
+            view.zoom = courtyard::zoom(view.width, view.height);
+        }
+    }
+    view
+}
+
+pub(crate) fn uses_courtyard(sprites: &BTreeMap<String, ImageHandle>) -> bool {
+    courtyard::has_tileset(sprites)
+}
+
 /// Decodes PNG byte blobs into cached `iced::widget::image::Handle` textures.
 pub fn decode_png_sprites(
     asset_files: &BTreeMap<String, Vec<u8>>,
@@ -28,6 +52,7 @@ pub fn decode_png_sprites(
             }
         }
     }
+    courtyard::cache_idle(&mut out);
     out
 }
 
@@ -248,26 +273,27 @@ pub struct CanvasParticleDot {
 /// Real `iced::widget::canvas::Program` drawing all `Scene2D` shapes, selection outlines,
 /// and interactive Edit-mode translation Gizmo handles.
 #[derive(Clone, Debug)]
-pub struct Canvas2dProgram {
-    pub shapes: Vec<VerifiedSceneShape>,
+pub struct Canvas2dProgram<'a> {
+    pub scenery_pass: bool,
+    pub shapes: &'a [VerifiedSceneShape],
     pub viewport: ViewportTransform,
     pub selected_instance: Option<String>,
     pub show_gizmo: bool,
     pub gizmo_preview_pos: Option<(String, [f32; 2])>,
     pub accent_rgb: [f32; 3],
-    pub sprites: BTreeMap<String, ImageHandle>,
+    pub sprites: &'a BTreeMap<String, ImageHandle>,
     pub actor_sprite_override: Option<ImageHandle>,
-    pub tilemap: Option<ForgeTileMapDoc>,
-    pub tileset: Option<TileSetV2>,
+    pub tilemap: Option<&'a ForgeTileMapDoc>,
+    pub tileset: Option<&'a TileSetV2>,
     pub show_tile_grid: bool,
     pub play_hud_line: Option<String>,
-    pub fx_lighting: Option<ForgeFxLightingDoc>,
-    pub fx_particles: Vec<CanvasParticleDot>,
-    pub gameplay_draw: Option<Gameplay2dDrawState>,
-    pub debug_overlay: Option<PlayDebugSnapshot>,
+    pub fx_lighting: Option<&'a ForgeFxLightingDoc>,
+    pub fx_particles: &'a [CanvasParticleDot],
+    pub gameplay_draw: Option<&'a Gameplay2dDrawState>,
+    pub debug_overlay: Option<&'a PlayDebugSnapshot>,
 }
 
-impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Canvas2dProgram {
+impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Canvas2dProgram<'_> {
     type State = ();
 
     fn draw(
@@ -280,16 +306,23 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
     ) -> Vec<Geometry<iced_wgpu::Renderer>> {
         let mut frame = Frame::new(renderer, bounds.size());
 
-        // Deep background tinted subtly by scene accent.
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            bounds.size(),
-            Color::from_rgb(
-                0.06 + self.accent_rgb[0] * 0.05,
-                0.08 + self.accent_rgb[1] * 0.05,
-                0.12 + self.accent_rgb[2] * 0.05,
-            ),
-        );
+        let themed = uses_courtyard(self.sprites);
+        let scene = !themed || self.scenery_pass;
+        if scene {
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                if themed {
+                    courtyard::NIGHT
+                } else {
+                    Color::from_rgb(
+                        0.06 + self.accent_rgb[0] * 0.05,
+                        0.08 + self.accent_rgb[1] * 0.05,
+                        0.12 + self.accent_rgb[2] * 0.05,
+                    )
+                },
+            );
+        }
 
         // Only the tile brush and explicit diagnostics own a coordinate grid.
         let zoom = if self.viewport.zoom.abs() < 1e-6 {
@@ -297,7 +330,9 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         } else {
             self.viewport.zoom
         };
-        if self.show_tile_grid || self.debug_overlay.as_ref().is_some_and(|d| d.enabled) {
+        if !self.scenery_pass
+            && (self.show_tile_grid || self.debug_overlay.as_ref().is_some_and(|d| d.enabled))
+        {
             let grid_step = if self.show_tile_grid {
                 let ts = self
                     .tilemap
@@ -353,51 +388,56 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             if is_hero {
                 *hero_center = Some(center);
             }
-            let sprite_opt = if is_hero && self.actor_sprite_override.is_some() {
-                self.actor_sprite_override.as_ref()
-            } else {
-                find_sprite_for_shape(&shape.instance_name, &self.sprites)
-            };
-            if let Some(sprite) = sprite_opt {
-                frame.draw_image(Rectangle::new(top_left, Size::new(w_px, h_px)), sprite);
-            } else {
-                match shape.kind.as_str() {
-                    "circle" => {
-                        let radius = (w_px.max(h_px) * 0.5).max(3.0);
-                        frame.fill(&Path::circle(center, radius), fill_color);
+            let rect = Rectangle::new(top_left, Size::new(w_px, h_px));
+            if scene {
+                let sprite_opt = if is_hero && self.actor_sprite_override.is_some() {
+                    self.actor_sprite_override.as_ref()
+                } else if is_hero && themed {
+                    self.sprites
+                        .get(courtyard::IDLE)
+                        .or_else(|| find_sprite_for_shape(&shape.instance_name, self.sprites))
+                } else {
+                    find_sprite_for_shape(&shape.instance_name, self.sprites)
+                };
+                if themed && lower_inst == "ground" {
+                    courtyard::ground(frame, self.sprites, rect);
+                } else if themed && matches!(lower_inst.as_str(), "wall_north" | "wall_east") {
+                    courtyard::wall(frame, self.sprites, rect);
+                } else if themed && lower_inst.starts_with("lantern_") {
+                    courtyard::lantern(frame, self.sprites, rect);
+                } else if let Some(sprite) = sprite_opt {
+                    if themed {
+                        courtyard::blit(frame, rect, sprite)
+                    } else {
+                        frame.draw_image(rect, sprite);
                     }
-                    "line" => {
-                        let p0 = Point::new(center.x - w_px * 0.5, center.y);
-                        let p1 = Point::new(center.x + w_px * 0.5, center.y);
-                        frame.stroke(
-                            &Path::line(p0, p1),
-                            Stroke::default().with_color(fill_color).with_width(3.0),
-                        );
-                    }
-                    _ => {
-                        frame.fill_rectangle(top_left, Size::new(w_px, h_px), fill_color);
+                } else {
+                    match shape.kind.as_str() {
+                        "circle" => {
+                            let radius = (w_px.max(h_px) * 0.5).max(3.0);
+                            frame.fill(&Path::circle(center, radius), fill_color);
+                        }
+                        "line" => {
+                            let p0 = Point::new(center.x - w_px * 0.5, center.y);
+                            let p1 = Point::new(center.x + w_px * 0.5, center.y);
+                            frame.stroke(
+                                &Path::line(p0, p1),
+                                Stroke::default().with_color(fill_color).with_width(3.0),
+                            );
+                        }
+                        _ => {
+                            frame.fill_rectangle(top_left, Size::new(w_px, h_px), fill_color);
+                        }
                     }
                 }
             }
-
             let is_selected = self
                 .selected_instance
                 .as_deref()
                 .map(|sel| sel == shape.instance_name)
                 .unwrap_or(false);
-            if is_selected {
+            if is_selected && !self.scenery_pass {
                 *selected_center = Some(center);
-                let pad = 4.0;
-                let hl_rect = Path::rectangle(
-                    Point::new(top_left.x - pad, top_left.y - pad),
-                    Size::new(w_px + pad * 2.0, h_px + pad * 2.0),
-                );
-                frame.stroke(
-                    &hl_rect,
-                    Stroke::default()
-                        .with_color(Color::from_rgb(1.0, 0.86, 0.20))
-                        .with_width(3.0),
-                );
             }
         };
 
@@ -417,7 +457,7 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         }
 
         // Render TileMap layers in z_index order above ground backdrop and beneath actors/gizmos.
-        if let Some(tilemap) = &self.tilemap {
+        if let Some(tilemap) = self.tilemap.filter(|_| scene) {
             let ts = tilemap.tile_size.max(8.0);
             let tile_w_px = (ts * zoom).max(4.0);
             let mut layer_order: Vec<(usize, &_)> = tilemap.layers.iter().enumerate().collect();
@@ -443,6 +483,17 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                             .unwrap_or(false)
                     });
                     let base = tile_fill_color(cell.tile_id, cell.terrain, solid);
+                    if themed {
+                        let rect = Rectangle::new(top_left, Size::new(tile_w_px, tile_w_px));
+                        if !courtyard::tile(&mut frame, self.sprites, cell.tile_id, [cx, cy], rect)
+                        {
+                            courtyard::swatch(&mut frame, rect, base);
+                        }
+                        if self.show_tile_grid || self.debug_overlay.is_some_and(|d| d.enabled) {
+                            courtyard::annotate(&mut frame, rect, solid, cell.mask > 0);
+                        }
+                        continue;
+                    }
                     frame.fill_rectangle(top_left, Size::new(tile_w_px, tile_w_px), base);
                     if solid {
                         frame.stroke(
@@ -481,6 +532,9 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
             }
         }
 
+        if self.scenery_pass {
+            return vec![frame.into_geometry()];
+        }
         // Draw FX 2D lighting modulation, radial point lights, and live particles when enabled.
         if let Some(fx) = &self.fx_lighting {
             if fx.ambient_enabled {
@@ -494,7 +548,11 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                             (amb[0] * 0.18).clamp(0.0, 0.5),
                             (amb[1] * 0.22).clamp(0.0, 0.5),
                             (amb[2] * 0.36).clamp(0.0, 0.6),
-                            (darkness * 0.58).clamp(0.05, 0.52),
+                            if themed {
+                                darkness * 0.15
+                            } else {
+                                (darkness * 0.58).clamp(0.05, 0.52)
+                            },
                         ),
                     );
                 }
@@ -507,6 +565,10 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                     bounds.size(),
                 );
                 let rad_px = (light.radius * 42.0 * zoom).max(18.0);
+                if themed {
+                    courtyard::soft_light(&mut frame, c, rad_px, light.color, light.intensity);
+                    continue;
+                }
                 for (mul, alpha) in [(1.0f32, 0.14f32), (0.60, 0.22), (0.28, 0.36)] {
                     frame.fill(
                         &Path::circle(c, rad_px * mul),
@@ -523,7 +585,7 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
                 }
             }
         }
-        for p in &self.fx_particles {
+        for p in self.fx_particles {
             let pt = world_to_canvas(
                 self.viewport.pan_x + p.pos[0],
                 self.viewport.pan_y + p.pos[1],

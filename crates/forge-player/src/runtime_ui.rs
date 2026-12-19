@@ -1,7 +1,18 @@
 //! Windowed (`winit` + `wgpu`) and offscreen (`--smoke-frames`) GPU presentation
 //! for cold AC / A2R standalone bundles (`WidgetApp`, `Topdown2d`, `Scene3d`).
 
+#[path = "../../torchkeep_canvas.rs"]
+mod courtyard;
 mod input;
+
+#[path = "../../app_widgets.rs"]
+mod app_widgets;
+type AppBox = PlayerBoxStyle;
+type AppData = ColdAppDataStore;
+type AppMsg = PlayerUiMsg;
+type AppNode = BundleWidgetNode;
+type AppTokens = PlayerThemeTokens;
+const ID_PREFIX: &str = "player";
 
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::AppDataCheckpoint;
@@ -23,8 +34,8 @@ use autographics_auto_driver::authoring::gfx_host_arms::HostRow;
 use glam::Vec3;
 use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{
-    button, canvas, checkbox, column, container, image as iced_image, progress_bar, row,
-    scrollable, slider, text, text_input, themer, toggler, Canvas, Space,
+    canvas, checkbox, column, container, image as iced_image, progress_bar, row, scrollable,
+    slider, text, text_input, themer, toggler, Canvas, Space,
 };
 use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Size};
 use iced_wgpu::core::widget::Id;
@@ -47,6 +58,7 @@ pub(crate) fn load_bundle_media(bundle_dir: &Path) -> (BTreeMap<String, ImageHan
     let assets_dir = bundle_dir.join("assets");
     if assets_dir.is_dir() {
         walk_bundle_media(bundle_dir, &assets_dir, &mut sprites, &mut audio);
+        courtyard::cache_idle(&mut sprites);
     }
     (sprites, audio)
 }
@@ -103,6 +115,7 @@ pub struct PlayerIcedUi {
     pub texts: Vec<String>,
     pub input_fields: BTreeMap<String, String>,
     pub rows: Vec<HostRow>,
+    row_names: Vec<String>,
     pub tick_world: Option<[f32; 2]>,
     pub sprite_handles: BTreeMap<String, ImageHandle>,
     pub pending_dispatches: Vec<String>,
@@ -229,6 +242,8 @@ fn render_player_bundle_node<'a>(
     let Some(branch) = visible_children(node, app_data) else {
         return Space::new().height(0).into();
     };
+    let accent = app_widgets::accent(node, tokens);
+    let tokens = accent.as_ref().unwrap_or(tokens);
     let box_style = PlayerBoxStyle::from_class_str(node.style.as_deref(), tokens);
     match node.tag.as_str() {
         "if" => {
@@ -260,7 +275,26 @@ fn render_player_bundle_node<'a>(
                     tokens,
                 ));
             }
-            wrap_player_box(c.into(), &box_style)
+            let content = wrap_player_box(c.into(), &box_style);
+            if app_widgets::has(node, "overflow-y-auto") {
+                scrollable(content)
+                    .height(Length::Fill)
+                    .width(Length::Fill)
+                    .into()
+            } else {
+                content
+            }
+        }
+        "row" if app_widgets::has(node, "flex-wrap") => {
+            let t = tokens.clone();
+            let content = app_widgets::wrapping_row(
+                &node.children,
+                box_style.gap.unwrap_or(8.0),
+                move |child| {
+                    render_player_bundle_node(child, texts, input_fields, app_data, sprites, &t)
+                },
+            );
+            wrap_player_box(content, &box_style)
         }
         "row" => {
             let mut r = row![]
@@ -276,10 +310,21 @@ fn render_player_bundle_node<'a>(
                     tokens,
                 ));
             }
-            wrap_player_box(r.into(), &box_style)
+            let content = wrap_player_box(r.into(), &box_style);
+            if let Some(width) = app_widgets::max_width(node) {
+                container(content)
+                    .max_width(width)
+                    .width(Length::Fill)
+                    .into()
+            } else {
+                content
+            }
         }
         "card" => {
             let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
+            if let Some(align) = box_style.align_opt() {
+                c = c.width(Length::Fill).align_x(align);
+            }
             for child in &node.children {
                 c = c.push(render_player_bundle_node(
                     child,
@@ -290,11 +335,14 @@ fn render_player_bundle_node<'a>(
                     tokens,
                 ));
             }
-            let tc = tokens.clone();
+            let mut card = tokens.surface_card();
+            if let Some(radius) = box_style.radius {
+                card.border.radius = radius.into();
+            }
             container(c)
                 .padding(box_style.padding.unwrap_or(12.0.into()))
                 .width(Length::Fill)
-                .style(move |_| tc.surface_card())
+                .style(move |_| card)
                 .into()
         }
         "scrollable" | "scroll" => {
@@ -309,98 +357,24 @@ fn render_player_bundle_node<'a>(
                     tokens,
                 ));
             }
-            let sc = scrollable(c)
-                .height(Length::Fixed(210.0))
-                .width(Length::Fill);
-            wrap_player_box(sc.into(), &box_style)
-        }
-        "tabs" => {
-            let pages: Vec<&BundleWidgetNode> =
-                node.children.iter().filter(|ch| ch.tag == "page").collect();
-            let first_id = pages
-                .first()
-                .and_then(|p| p.page_id.as_deref().or(p.label.as_deref()))
-                .unwrap_or("tasks");
-            let active_page = app_data
-                .get_str("active_page")
-                .filter(|active| {
-                    pages.iter().any(|p| {
-                        p.page_id
-                            .as_deref()
-                            .or(p.label.as_deref())
-                            .is_some_and(|id| id.eq_ignore_ascii_case(active))
-                    })
-                })
-                .unwrap_or(first_id);
-            let mut tab_bar = row![].spacing(6).align_y(Alignment::Center);
-            if !pages.is_empty() {
-                for pg in &pages {
-                    let pid = pg
-                        .page_id
-                        .as_deref()
-                        .or(pg.label.as_deref())
-                        .unwrap_or("page");
-                    let title = pg.label.as_deref().unwrap_or(pid);
-                    let active = pid.eq_ignore_ascii_case(active_page);
-                    let tb = tokens.clone();
-                    let action = format!("@page:{pid}");
-                    tab_bar = tab_bar.push(
-                        container(
-                            button(text(title).size(14))
-                                .padding([5, 12])
-                                .on_press(PlayerUiMsg::AppAction(action))
-                                .style(move |_, status| {
-                                    if active {
-                                        tb.button_primary_style(status)
-                                    } else {
-                                        button::Style {
-                                            background: Some(Background::Color(tb.card)),
-                                            text_color: tb.foreground,
-                                            border: Border {
-                                                color: tb.border,
-                                                width: 1.0,
-                                                radius: 6.0.into(),
-                                            },
-                                            ..Default::default()
-                                        }
-                                    }
-                                }),
-                        )
-                        .id(Id::from(format!("player-tab-{pid}"))),
-                    );
-                }
+            if let Some(height) = app_widgets::max_height(node) {
+                container(scrollable(c).height(Length::Shrink).width(Length::Fill))
+                    .max_height(height)
+                    .width(Length::Fill)
+                    .into()
+            } else {
+                let sc = scrollable(c)
+                    .height(Length::Fixed(210.0))
+                    .width(Length::Fill);
+                wrap_player_box(sc.into(), &box_style)
             }
-            let mut out = column![tab_bar].spacing(10);
-            for child in &node.children {
-                if child.tag == "page" {
-                    let pid = child
-                        .page_id
-                        .as_deref()
-                        .or(child.label.as_deref())
-                        .unwrap_or("page");
-                    if pid.eq_ignore_ascii_case(active_page) {
-                        out = out.push(render_player_bundle_node(
-                            child,
-                            texts,
-                            input_fields,
-                            app_data,
-                            sprites,
-                            tokens,
-                        ));
-                    }
-                } else {
-                    out = out.push(render_player_bundle_node(
-                        child,
-                        texts,
-                        input_fields,
-                        app_data,
-                        sprites,
-                        tokens,
-                    ));
-                }
-            }
-            wrap_player_box(out.into(), &box_style)
         }
+        "tabs" => wrap_player_box(
+            app_widgets::tabs(node, app_data, &box_style, tokens, |child| {
+                render_player_bundle_node(child, texts, input_fields, app_data, sprites, tokens)
+            }),
+            &box_style,
+        ),
         "page" => {
             let mut c = column![].spacing(box_style.gap.unwrap_or(8.0));
             for child in &node.children {
@@ -423,83 +397,10 @@ fn render_player_bundle_node<'a>(
                 .unwrap_or("todos")
                 .trim_start_matches('.')
                 .to_string();
-            let items = app_data.filtered_list_items(&list_name);
-            let mut c = column![].spacing(6);
-            if items.is_empty() {
-                c = c.push(
-                    text("No items yet.")
-                        .size(13)
-                        .color(tokens.muted_foreground),
-                );
-            } else {
-                for item in items {
-                    let item_id = item.id.clone();
-                    let list_toggle = list_name.clone();
-                    let list_tag = list_name.clone();
-                    let list_del = list_name.clone();
-                    let toggle_act = format!("@list:toggle:{list_toggle}:{item_id}");
-                    let tag_act = format!("@list:cycle_tag:{list_tag}:{item_id}");
-                    let del_act = format!("@list:delete:{list_del}:{item_id}");
-                    let tb_row = tokens.clone();
-                    let tb_tag = tokens.clone();
-                    let tb_del = tokens.clone();
-                    let tag_lbl = item.tag.clone();
-                    let tag_col = if item.done {
-                        tokens.muted_foreground
-                    } else {
-                        tokens.foreground
-                    };
-                    let item_row = container(
-                        row![
-                            checkbox(item.done)
-                                .label(item.title.clone())
-                                .size(16)
-                                .text_size(13)
-                                .on_toggle(move |_| PlayerUiMsg::AppAction(toggle_act.clone())),
-                            Space::new().width(Length::Fill),
-                            container(
-                                button(text(format!("[{tag_lbl}]")).size(13).color(tag_col))
-                                    .padding([2, 6])
-                                    .on_press(PlayerUiMsg::AppAction(tag_act))
-                                    .style(move |_, _status| button::Style {
-                                        background: Some(Background::Color(tb_tag.card)),
-                                        text_color: tag_col,
-                                        border: Border {
-                                            color: tb_tag.border,
-                                            width: 1.0,
-                                            radius: 5.0.into(),
-                                        },
-                                        ..Default::default()
-                                    }),
-                            )
-                            .id(Id::from(format!("player-list-tag-{item_id}"))),
-                            container(
-                                button(text("Del").size(13))
-                                    .padding([2, 8])
-                                    .on_press(PlayerUiMsg::AppAction(del_act))
-                                    .style(move |_, _status| button::Style {
-                                        background: Some(Background::Color(tb_del.card)),
-                                        text_color: tb_del.foreground,
-                                        border: Border {
-                                            color: tb_del.border,
-                                            width: 1.0,
-                                            radius: 5.0.into(),
-                                        },
-                                        ..Default::default()
-                                    }),
-                            )
-                            .id(Id::from(format!("player-list-del-{item_id}"))),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([6, 10])
-                    .width(Length::Fill)
-                    .style(move |_| tb_row.surface_card());
-                    c = c.push(item_row);
-                }
-            }
-            wrap_player_box(c.into(), &box_style)
+            wrap_player_box(
+                app_widgets::list(&list_name, app_data, &box_style, tokens),
+                &box_style,
+            )
         }
         "checkbox" => {
             let field = node
@@ -532,51 +433,12 @@ fn render_player_bundle_node<'a>(
                 .into()
         }
         "select" | "picker" => {
-            let field = node
-                .bind_field
-                .clone()
-                .or_else(|| node.label.clone())
-                .unwrap_or_else(|| "filter".to_string());
-            let current = app_data
-                .get_str(&field)
-                .map(str::to_string)
-                .unwrap_or_else(|| node.options.first().cloned().unwrap_or_default());
-            let mut r = row![].spacing(6).align_y(Alignment::Center);
-            if let Some(lbl) = &node.label {
-                r = r.push(
-                    text(format!("{lbl}:"))
-                        .size(13)
-                        .color(tokens.muted_foreground),
-                );
+            let options = app_widgets::select(node, app_data, &box_style, tokens);
+            if app_widgets::has(node, "rounded-full") {
+                options
+            } else {
+                wrap_player_box(options, &box_style)
             }
-            for opt in &node.options {
-                let active = current.eq_ignore_ascii_case(opt);
-                let tb = tokens.clone();
-                let fk = field.clone();
-                let ov = opt.clone();
-                r = r.push(
-                    button(text(opt.clone()).size(14))
-                        .padding([4, 10])
-                        .on_press(PlayerUiMsg::SelectChanged(fk, ov))
-                        .style(move |_, status| {
-                            if active {
-                                tb.button_primary_style(status)
-                            } else {
-                                button::Style {
-                                    background: Some(Background::Color(tb.card)),
-                                    text_color: tb.foreground,
-                                    border: Border {
-                                        color: tb.border,
-                                        width: 1.0,
-                                        radius: 5.0.into(),
-                                    },
-                                    ..Default::default()
-                                }
-                            }
-                        }),
-                );
-            }
-            wrap_player_box(r.into(), &box_style)
         }
         "slider" => {
             let field = node
@@ -619,15 +481,7 @@ fn render_player_bundle_node<'a>(
                 let max_v = node.max_val.unwrap_or(1.0).max(min_v + 0.001);
                 ((app_data.get_f32(field, 0.5) - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
             };
-            let pct = (val * 100.0).round() as u32;
-            let label = node.label.as_deref().unwrap_or("Progress");
-            let r = row![
-                text(format!("{label}: {pct}%")).size(13),
-                container(progress_bar(0.0..=1.0, val).girth(10.0)).width(Length::Fixed(150.0)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            wrap_player_box(r.into(), &box_style)
+            wrap_player_box(app_widgets::progress(node, val, tokens), &box_style)
         }
         "image" => {
             if let Some(handle) = resolve_player_sprite(node.src.as_deref(), sprites) {
@@ -645,11 +499,10 @@ fn render_player_bundle_node<'a>(
         }
         "text" => {
             let display = display_text(node, texts, app_data);
-            let mut txt = text(display).size(box_style.text_size.unwrap_or(15.0));
-            if let Some(c) = box_style.text_color {
-                txt = txt.color(c);
-            }
-            wrap_player_box(txt.into(), &box_style)
+            wrap_player_box(
+                app_widgets::label(node, display, &box_style, tokens),
+                &box_style,
+            )
         }
         "input" | "text_input" => {
             let field_key = node
@@ -674,8 +527,8 @@ fn render_player_bundle_node<'a>(
             });
             let mut ti = text_input(placeholder, current)
                 .on_input(move |s| PlayerUiMsg::InputChanged(field_key.clone(), s))
-                .style(move |_, status| t_in.text_input_style(status))
-                .padding(8)
+                .style(move |_, status| app_widgets::input_style(&t_in, box_style.radius, status))
+                .padding(box_style.padding.unwrap_or(8.0.into()))
                 .size(box_style.text_size.unwrap_or(14.0));
             if let Some(sub) = submit_action {
                 let sub_msg = if sub.starts_with('@') {
@@ -697,50 +550,12 @@ fn render_player_bundle_node<'a>(
                 .or_else(|| node.label.clone())
                 .unwrap_or_else(|| "Interact".to_string());
             let label = node.label.clone().unwrap_or_else(|| msg.clone());
-            let bs = box_style.clone();
-            let t_btn = tokens.clone();
             let on_press_msg = if msg.starts_with('@') {
                 PlayerUiMsg::AppAction(msg.clone())
             } else {
                 PlayerUiMsg::TriggerHandler(msg.clone())
             };
-            let btn = button(text(label).size(bs.text_size.unwrap_or(14.0)))
-                .on_press(on_press_msg)
-                .style(move |_, status| {
-                    if bs.bg.is_some() || bs.text_color.is_some() || bs.radius.is_some() {
-                        let base_bg = bs.bg.unwrap_or(t_btn.primary);
-                        let bg = match status {
-                            button::Status::Hovered => Color::from_rgba(
-                                (base_bg.r + 0.08).min(1.0),
-                                (base_bg.g + 0.08).min(1.0),
-                                (base_bg.b + 0.08).min(1.0),
-                                base_bg.a,
-                            ),
-                            button::Status::Pressed => Color::from_rgba(
-                                base_bg.r * 0.85,
-                                base_bg.g * 0.85,
-                                base_bg.b * 0.85,
-                                base_bg.a,
-                            ),
-                            _ => base_bg,
-                        };
-                        button::Style {
-                            background: Some(Background::Color(bg)),
-                            text_color: bs.text_color.unwrap_or_else(|| contrast_fg_on(base_bg)),
-                            border: Border {
-                                color: bs.border_color.unwrap_or(t_btn.border),
-                                width: bs.border_width.unwrap_or(1.0),
-                                radius: bs.radius.unwrap_or(6.0).into(),
-                            },
-                            ..Default::default()
-                        }
-                    } else {
-                        t_btn.button_primary_style(status)
-                    }
-                });
-            container(btn)
-                .id(Id::from(format!("player-btn-{msg}")))
-                .into()
+            app_widgets::action(node, label, &msg, on_press_msg, &box_style, tokens)
         }
         _ => {
             if node.children.is_empty() {
@@ -784,9 +599,11 @@ impl SurfaceUi for PlayerIcedUi {
         if self.is_topdown {
             // The HUD overlays the scene, so toggling diagnostics cannot change
             // the viewport, camera framing, or pointer coordinates.
-            let canvas = Canvas::new(PlayerCanvas2d(self))
-                .width(Length::Fill)
-                .height(Length::Fill);
+            let canvas = |scenery_pass| {
+                Canvas::new(PlayerCanvas2d(self, scenery_pass))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+            };
             let banner = self.gameplay_draw.as_ref().and_then(|gp| {
                 let (title, win) = match gp.outcome {
                     ColdGameplay2dOutcome::Playing => return None,
@@ -807,7 +624,10 @@ impl SurfaceUi for PlayerIcedUi {
                 .filter(|d| d.enabled)
                 .map(|d| d.hud_line.as_str());
             let hud = gameplay_overlay(self.gameplay_hud.as_deref(), banner, debug);
-            return iced::widget::stack![canvas, hud].into();
+            if courtyard::has_tileset(&self.sprite_handles) {
+                return iced::widget::stack![canvas(true), canvas(false), hud].into();
+            }
+            return iced::widget::stack![canvas(false), hud].into();
         }
 
         let tokens = self.tokens();
@@ -900,7 +720,7 @@ impl SurfaceUi for PlayerIcedUi {
     }
 }
 
-struct PlayerCanvas2d<'a>(&'a PlayerIcedUi);
+struct PlayerCanvas2d<'a>(&'a PlayerIcedUi, bool);
 
 fn topdown_debug(
     topdown: &crate::TopdownBackend,
@@ -944,13 +764,7 @@ fn player_tile_fill_color(tile_id: u32, terrain: Option<u8>, solid: bool) -> Col
     }
 }
 
-fn find_player_canvas_sprite<'a>(
-    row: &HostRow,
-    sprites: &'a BTreeMap<String, ImageHandle>,
-) -> Option<&'a ImageHandle> {
-    if sprites.is_empty() || row.ordinal != 1 {
-        return None;
-    }
+fn find_player_canvas_sprite(sprites: &BTreeMap<String, ImageHandle>) -> Option<&ImageHandle> {
     sprites
         .iter()
         .find(|(rel, _)| rel.to_ascii_lowercase().contains("atlas"))
@@ -971,11 +785,27 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
     ) -> Vec<canvas::Geometry<iced_wgpu::Renderer>> {
         let ui = self.0;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            bounds.size(),
-            Color::from_rgb(0.06, 0.08, 0.13),
-        );
+        let themed = courtyard::has_tileset(&ui.sprite_handles);
+        let name = |row: &HostRow| ui.row_names.get(row.ordinal).map_or("", String::as_str);
+        let is_ground = |row: &HostRow| {
+            if themed {
+                name(row) == "ground"
+            } else {
+                row.ordinal == 0
+            }
+        };
+        let scene = !themed || self.1;
+        if scene {
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                if themed {
+                    courtyard::NIGHT
+                } else {
+                    Color::from_rgb(0.06, 0.08, 0.13)
+                },
+            );
+        }
 
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
@@ -988,7 +818,9 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
             max_y = max_y.max(row.world[1] + row.half[1]);
         }
 
-        if let Some(tilemap) = &ui.tilemap {
+        // The authored room already supplies the framing for the starter.
+        // Compute map extents only for projects that need automatic fitting.
+        if let Some(tilemap) = ui.tilemap.as_ref().filter(|_| !themed) {
             let ts = tilemap.tile_size.max(8.0);
             for layer in tilemap.layers.iter().filter(|l| l.visible) {
                 for k in layer.cells.keys() {
@@ -1012,12 +844,17 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
         } else {
             (0.0, 0.0, 24.0)
         };
+        let zoom = if themed {
+            courtyard::zoom(bounds.width, bounds.height)
+        } else {
+            zoom
+        };
         let (pan_x, pan_y) = match ui.camera_pan {
             Some([cx, cy]) => (cx, cy),
             None => (fitted_pan_x, fitted_pan_y),
         };
 
-        if ui.debug_draw.as_ref().is_some_and(|debug| debug.enabled) {
+        if !self.1 && ui.debug_draw.as_ref().is_some_and(|debug| debug.enabled) {
             let grid_step = if let Some(tm) = &ui.tilemap {
                 (tm.tile_size.max(8.0) * zoom).max(16.0)
             } else {
@@ -1049,8 +886,16 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
                         hero_center: &mut Option<Point>| {
             let cx = bounds.width * 0.5 + (row.world[0] - pan_x) * zoom;
             let cy = bounds.height * 0.5 - (row.world[1] - pan_y) * zoom;
-            if row.ordinal == 1 {
+            let is_hero = if themed {
+                matches!(name(row), "hero" | "scout" | "player")
+            } else {
+                row.ordinal == 1
+            };
+            if is_hero {
                 *hero_center = Some(Point::new(cx, cy));
+            }
+            if !scene {
+                return;
             }
             let w_px = (row.half[0] * 2.0 * zoom).max(10.0);
             let h_px = (row.half[1] * 2.0 * zoom).max(10.0);
@@ -1058,15 +903,29 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
                 Point::new(cx - w_px * 0.5, cy - h_px * 0.5),
                 Size::new(w_px, h_px),
             );
-            let sprite_opt = if row.ordinal == 1 && ui.actor_frame.is_some() {
+            let sprite_opt = if !is_hero {
+                None
+            } else if ui.actor_frame.is_some() {
                 ui.actor_frame.as_ref()
+            } else if themed {
+                ui.sprite_handles.get(courtyard::IDLE)
             } else {
-                find_player_canvas_sprite(row, &ui.sprite_handles)
+                find_player_canvas_sprite(&ui.sprite_handles)
             };
-            if let Some(sprite) = sprite_opt {
-                frame.draw_image(rect, sprite);
+            if themed && is_ground(row) {
+                courtyard::ground(frame, &ui.sprite_handles, rect);
+            } else if themed && matches!(name(row), "wall_east" | "wall_north") {
+                courtyard::wall(frame, &ui.sprite_handles, rect);
+            } else if themed && name(row).starts_with("lantern_") {
+                courtyard::lantern(frame, &ui.sprite_handles, rect);
+            } else if let Some(sprite) = sprite_opt {
+                if themed {
+                    courtyard::blit(frame, rect, sprite);
+                } else {
+                    frame.draw_image(rect, sprite);
+                }
             } else {
-                let color = if row.ordinal == 1 {
+                let color = if is_hero {
                     Color::from_rgb(0.98, 0.80, 0.22)
                 } else if matches!(row.layer, Layer::RenderOnly) {
                     Color::from_rgb(0.28, 0.78, 0.94)
@@ -1078,11 +937,11 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
         };
 
         let mut hero_center: Option<Point> = None;
-        for row in ui.rows.iter().filter(|r| r.visible && r.ordinal == 0) {
+        for row in ui.rows.iter().filter(|r| r.visible && is_ground(r)) {
             draw_row(&mut frame, row, &mut hero_center);
         }
 
-        if let Some(tilemap) = &ui.tilemap {
+        if let Some(tilemap) = ui.tilemap.as_ref().filter(|_| scene) {
             let ts = tilemap.tile_size.max(8.0);
             let tile_w_px = (ts * zoom).max(4.0);
             let mut order: Vec<&crate::PlayerTileLayer> = tilemap.layers.iter().collect();
@@ -1101,6 +960,23 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
                     let sy = bounds.height * 0.5 - (world_cy - pan_y) * zoom;
                     let top_left = Point::new(sx - tile_w_px * 0.5, sy - tile_w_px * 0.5);
                     let solid = is_player_cell_solid(ui.tileset.as_ref(), cell);
+                    if themed {
+                        let rect = Rectangle::new(top_left, Size::new(tile_w_px, tile_w_px));
+                        if !courtyard::tile(
+                            &mut frame,
+                            &ui.sprite_handles,
+                            cell.tile_id,
+                            [cx, cy],
+                            rect,
+                        ) {
+                            let fill = player_tile_fill_color(cell.tile_id, cell.terrain, solid);
+                            courtyard::swatch(&mut frame, rect, fill);
+                        }
+                        if ui.debug_draw.as_ref().is_some_and(|debug| debug.enabled) {
+                            courtyard::annotate(&mut frame, rect, solid, cell.mask > 0);
+                        }
+                        continue;
+                    }
                     frame.fill_rectangle(
                         top_left,
                         Size::new(tile_w_px, tile_w_px),
@@ -1129,10 +1005,13 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
             }
         }
 
-        for row in ui.rows.iter().filter(|r| r.visible && r.ordinal != 0) {
+        for row in ui.rows.iter().filter(|r| r.visible && !is_ground(r)) {
             draw_row(&mut frame, row, &mut hero_center);
         }
 
+        if self.1 {
+            return vec![frame.into_geometry()];
+        }
         if let Some(fx) = &ui.fx_draw {
             if fx.ambient_enabled {
                 let amb = fx.ambient_rgb;
@@ -1145,7 +1024,11 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
                             (amb[0] * 0.18).clamp(0.0, 0.5),
                             (amb[1] * 0.22).clamp(0.0, 0.5),
                             (amb[2] * 0.36).clamp(0.0, 0.6),
-                            (darkness * 0.58).clamp(0.05, 0.52),
+                            if themed {
+                                darkness * 0.15
+                            } else {
+                                (darkness * 0.58).clamp(0.05, 0.52)
+                            },
                         ),
                     );
                 }
@@ -1154,6 +1037,16 @@ impl<M> canvas::Program<M, iced::Theme, iced_wgpu::Renderer> for PlayerCanvas2d<
                 let sx = bounds.width * 0.5 + (light.position[0] * 48.0) * zoom;
                 let sy = bounds.height * 0.5 - (light.position[1] * 48.0) * zoom;
                 let rad_px = (light.radius * 42.0 * zoom).max(16.0);
+                if themed {
+                    courtyard::soft_light(
+                        &mut frame,
+                        Point::new(sx, sy),
+                        rad_px,
+                        light.color,
+                        light.intensity,
+                    );
+                    continue;
+                }
                 for (mul, alpha) in [(1.0f32, 0.14f32), (0.60, 0.22), (0.28, 0.36)] {
                     frame.fill(
                         &canvas::Path::circle(Point::new(sx, sy), rad_px * mul),
@@ -1595,6 +1488,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 texts: widget.read_texts()?,
                 input_fields: BTreeMap::new(),
                 rows: Vec::new(),
+                row_names: Vec::new(),
                 tick_world: None,
                 sprite_handles,
                 pending_dispatches: Vec::new(),
@@ -1659,6 +1553,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 texts: Vec::new(),
                 input_fields: BTreeMap::new(),
                 rows: topdown.rows().to_vec(),
+                row_names: topdown.row_names.clone(),
                 tick_world: topdown.scout_world(),
                 sprite_handles,
                 pending_dispatches: Vec::new(),
@@ -2149,6 +2044,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                     texts: widget.read_texts().unwrap_or_default(),
                     input_fields: BTreeMap::new(),
                     rows: Vec::new(),
+                    row_names: Vec::new(),
                     tick_world: None,
                     sprite_handles: self.sprite_handles.clone(),
                     pending_dispatches: Vec::new(),
@@ -2194,6 +2090,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                     texts: Vec::new(),
                     input_fields: BTreeMap::new(),
                     rows: topdown.rows().to_vec(),
+                    row_names: topdown.row_names.clone(),
                     tick_world: topdown.scout_world(),
                     sprite_handles: self.sprite_handles.clone(),
                     pending_dispatches: Vec::new(),

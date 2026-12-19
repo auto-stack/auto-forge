@@ -17,6 +17,7 @@ pub mod selection;
 pub mod sprite_anim2d;
 pub mod tilemap2d;
 pub mod topdown;
+pub mod torchkeep;
 pub mod view3d_gpu;
 pub mod world3d;
 

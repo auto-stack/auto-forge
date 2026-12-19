@@ -1,12 +1,13 @@
 use agp::host::iced_surface::SurfaceUi;
-use forge_studio::launcher::LauncherMsg;
+use forge_app::PrototypeKind;
+use forge_studio::launcher::{LauncherCommand, LauncherMsg};
 use forge_studio::studio_app::StudioOverlayMsg;
 use forge_studio::{
     load_settings, LauncherSettings, StudioCliArgs, StudioCompositor, StudioRuntime,
     StudioScriptAction, StudioShell,
 };
-use iced_wgpu::core::mouse;
 use iced_wgpu::core::widget::Id;
+use iced_wgpu::core::{mouse, Event};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -88,6 +89,114 @@ widget App {
 "#,
     )
     .unwrap();
+}
+
+#[test]
+fn v_launcher_responsive_cards_and_creation() {
+    spawn_8mb(|| {
+        let mut comp = StudioCompositor::new(1280, 800, 1.0).unwrap();
+        let tmp = TempDir::new().unwrap();
+        let settings = LauncherSettings::default_for_home(tmp.path());
+        let mut ui = forge_studio::LauncherSurfaceUi::new(&settings, &[]);
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        for (width, height) in [(1280, 800), (960, 640), (720, 520)] {
+            comp.resize(width, height, 1.0).unwrap();
+            comp.render_launcher_frame(&mut ui, &[], mouse::Cursor::Unavailable);
+            let mut bounds = |id: &'static str| {
+                let r = comp
+                    .studio_surface
+                    .widget_bounds(&ui, Id::from(id))
+                    .unwrap_or_else(|| panic!("missing {id} at {width}×{height}"));
+                assert!(
+                    r.x >= 0.0
+                        && r.y >= 0.0
+                        && r.width > 0.0
+                        && r.height > 0.0
+                        && r.x + r.width <= width as f32
+                        && r.y + r.height <= height as f32,
+                    "{id} outside {width}×{height}: {r:?}"
+                );
+                r
+            };
+            let cards = ["kind-app", "kind-game2d", "kind-game3d"].map(&mut bounds);
+            let prompt = bounds("launcher-prompt");
+            let create = bounds("launcher-create");
+            let projects = bounds("launcher-projects-toggle");
+            let settings = bounds("launcher-settings-toggle");
+            assert!(projects.x + projects.width < settings.x);
+            assert!(settings.y + settings.height < cards[0].y);
+            for [left, right] in [[cards[0], cards[1]], [cards[1], cards[2]]] {
+                assert!(left.x + left.width < right.x);
+                assert!((left.y - right.y).abs() < 1.0);
+                assert!((left.width - right.width).abs() <= 1.0);
+                assert!((left.height - right.height).abs() <= 1.0);
+            }
+            assert!(cards[0].width >= 180.0 && cards[0].height >= 130.0);
+            assert!(cards[0].y + cards[0].height < prompt.y.min(create.y));
+            assert!(prompt.x + prompt.width < create.x);
+            assert!((prompt.center_y() - create.center_y()).abs() <= 1.0);
+            assert!(create.width >= 90.0 && create.height >= 32.0);
+            if std::env::var_os("AUTOFORGE_SAVE_SCREENSHOTS_DIR").is_some() {
+                let (png, _, _) = comp.capture_png_and_stats().unwrap();
+                save_screenshot_if_requested(&format!("launcher-{width}x{height}.png"), &png);
+            }
+
+            // Send real pointer events through the canvas and caption layers.
+            for (card, kind) in [
+                (cards[1], PrototypeKind::Game2D),
+                (cards[2], PrototypeKind::Game3D),
+                (cards[0], PrototypeKind::App),
+            ] {
+                comp.render_launcher_frame(
+                    &mut ui,
+                    &click,
+                    mouse::Cursor::Available(card.center()),
+                );
+                assert_eq!(ui.selected_kind, kind, "click at {width}×{height}");
+            }
+            comp.render_launcher_frame(&mut ui, &click, mouse::Cursor::Available(create.center()));
+            assert_eq!(
+                ui.pending_cmd.take(),
+                Some(LauncherCommand::CreatePrototype)
+            );
+            for (trigger, id, expected) in [
+                (settings, "settings-save", LauncherCommand::SaveSettings),
+                (
+                    projects,
+                    "launcher-open-btn",
+                    LauncherCommand::OpenExistingProject(PathBuf::new()),
+                ),
+            ] {
+                comp.render_launcher_frame(
+                    &mut ui,
+                    &click,
+                    mouse::Cursor::Available(trigger.center()),
+                );
+                comp.render_launcher_frame(&mut ui, &[], mouse::Cursor::Unavailable);
+                let target = comp
+                    .studio_surface
+                    .widget_bounds(&ui, Id::from(id))
+                    .unwrap();
+                assert!(
+                    target.x >= 0.
+                        && target.x + target.width <= width as f32
+                        && target.y >= 0.
+                        && target.y + target.height <= height as f32,
+                    "{id} outside {width}×{height}: {target:?}"
+                );
+                comp.render_launcher_frame(
+                    &mut ui,
+                    &click,
+                    mouse::Cursor::Available(target.center()),
+                );
+                assert_eq!(ui.pending_cmd.take(), Some(expected));
+                ui.update(LauncherMsg::CloseModals);
+            }
+        }
+    });
 }
 
 #[test]

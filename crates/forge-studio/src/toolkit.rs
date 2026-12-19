@@ -1,4 +1,5 @@
 //! The transient tool strip belongs to the selection. It never participates in product layout.
+use crate::icons::{icon, Icon};
 use crate::studio_app::{StudioOverlayMsg as Msg, StudioOverlayUi};
 use crate::theme::ResolvedThemeTokens;
 use agp::host::iced_surface::SurfaceElement;
@@ -143,42 +144,100 @@ impl StudioOverlayUi {
     }
     pub fn toolkit(&self, tokens: &ResolvedThemeTokens) -> SurfaceElement<'_, Msg> {
         let (title, primary) = self.tool_kind.labels();
-        let action = |label: &'static str, id: &'static str, msg: Msg| {
-            let t = tokens.clone();
-            container(
-                button(text(label).size(13))
-                    .padding([6, 9])
-                    .on_press(msg)
-                    .style(move |_, status| t.button_secondary_style(status)),
-            )
-            .id(Id::from(id))
+        let scene = matches!(self.tool_kind, ToolKind::Sprite | ToolKind::Object);
+        // Size the surface we actually place. Compact windows keep all actions visible.
+        let preferred = match (scene, self.read_only) {
+            (true, false) => 366.,
+            (true, true) => 320.,
+            (false, false) if self.tool_kind == ToolKind::Button => 235.,
+            (false, false) => 268.,
+            (false, true) => 212.,
         };
-        let mut tools = row![
-            text(title).size(12).color(tokens.muted_foreground),
-            action(
-                if self.read_only { "Inspect" } else { primary },
-                "inspector-toggle",
-                Msg::ToggleInspector
+        let width = (self.logical_size[0] - 16.).clamp(1., preferred);
+        let condensed = width < preferred;
+        let action = |glyph: Icon, label: &'static str, id: &'static str, msg: Msg| {
+            let t = tokens.clone();
+            let ink = match glyph {
+                Icon::Spark => t.ring,
+                Icon::Close => t.muted_foreground,
+                _ => t.foreground,
+            };
+            let mut content = row![icon(glyph, 18., ink)]
+                .align_y(Alignment::Center)
+                .spacing(6);
+            if !label.is_empty() && !condensed {
+                content = content.push(text(label).size(14).color(ink));
+            }
+            let item = container(
+                button(content)
+                    .padding([7, 8])
+                    .on_press(msg)
+                    .style(move |_, status| t.quiet_button(status)),
             )
-        ]
-        .align_y(Alignment::Center)
-        .spacing(6);
-        let mut width = 242.;
-        if self.tool_kind == ToolKind::Sprite {
-            tools = tools.push(action("Animate", "toolkit-animate", Msg::OpenAnimStudio));
-            width = 322.;
-        } else if self.tool_kind == ToolKind::Object {
-            tools = tools.push(action("Level", "toolkit-level", Msg::OpenGameplay3dStudio));
-            width = 310.;
+            .id(Id::from(id));
+            if condensed && !label.is_empty() {
+                SurfaceElement::from(iced::widget::tooltip(
+                    item,
+                    text(label).size(13),
+                    iced::widget::tooltip::Position::Top,
+                ))
+            } else {
+                item.into()
+            }
+        };
+        let mut tools = row![].align_y(Alignment::Center).spacing(3);
+        if !condensed || width >= 260. {
+            let color = tokens.border;
+            tools = tools
+                .push(
+                    container(text(title).size(13).color(tokens.muted_foreground)).padding([0, 6]),
+                )
+                .push(container(Space::new()).width(1).height(18).style(move |_| {
+                    container::Style {
+                        background: Some(color.into()),
+                        ..Default::default()
+                    }
+                }));
+        }
+        tools = tools.push(action(
+            if scene { Icon::Move } else { Icon::Pencil },
+            if self.read_only { "Inspect" } else { primary },
+            "inspector-toggle",
+            Msg::ToggleInspector,
+        ));
+        match self.tool_kind {
+            ToolKind::Sprite => {
+                tools = tools.push(action(
+                    Icon::Play,
+                    "Animate",
+                    "toolkit-animate",
+                    Msg::OpenAnimStudio,
+                ))
+            }
+            ToolKind::Object => {
+                tools = tools.push(action(
+                    Icon::Layers,
+                    "Level",
+                    "toolkit-level",
+                    Msg::OpenGameplay3dStudio,
+                ))
+            }
+            _ => {}
         }
         if !self.read_only {
-            tools = tools.push(action("AI", "toolkit-ai", Msg::ToggleAiBar));
+            tools = tools.push(action(Icon::Spark, "AI", "toolkit-ai", Msg::ToggleAiBar));
         }
-        tools = tools.push(action("×", "toolkit-close", Msg::DismissToolkit));
+        tools = tools.push(Space::new().width(Length::Fill)).push(action(
+            Icon::Close,
+            "",
+            "toolkit-close",
+            Msg::DismissToolkit,
+        ));
         let t = tokens.clone();
         let strip = container(tools)
             .id(Id::from("studio-toolkit"))
-            .padding([7, 9])
+            .width(width)
+            .padding([7, 8])
             .style(move |_| t.surface_popover());
         let (left, top) = place(self.logical_size, self.anchor, width);
         offset(strip.into(), left, top)

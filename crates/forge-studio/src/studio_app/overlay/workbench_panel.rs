@@ -10,16 +10,19 @@ impl StudioOverlayUi {
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
         let tab_btn = |tab: WorkbenchTab, label: &str, id_str: &'static str| {
             let active = self.workbench.tab == tab;
-            let title = if active {
-                format!("{label} *")
-            } else {
-                label.to_string()
-            };
+            let title = label.to_string();
             let tw = tokens.clone();
             container(
-                button(text(title).size(11))
+                button(text(title).size(12))
+                    .padding([5, 7])
                     .on_press(StudioOverlayMsg::SelectWorkbenchTab(tab))
-                    .style(move |_, status| tw.button_tab_style(active, status)),
+                    .style(move |_, status| {
+                        if active {
+                            tw.button_primary_style(status)
+                        } else {
+                            tw.quiet_button(status)
+                        }
+                    }),
             )
             .id(Id::from(id_str))
         };
@@ -28,30 +31,38 @@ impl StudioOverlayUi {
         } else {
             format!("Diag({})", self.workbench.diagnostics.len())
         };
-        let mut wb_col = column![row![
-            tab_btn(WorkbenchTab::Files, "Files", "workbench-tab-files"),
-            tab_btn(WorkbenchTab::Hierarchy, "Tree", "workbench-tab-hierarchy"),
-            tab_btn(
-                WorkbenchTab::Diagnostics,
-                &diag_title,
-                "workbench-tab-diagnostics"
-            ),
-            tab_btn(WorkbenchTab::Assets, "Assets", "workbench-tab-assets"),
-            tab_btn(WorkbenchTab::Memory, "Mem", "workbench-tab-memory"),
+        let mut wb_col = column![
+            row![
+                panel_heading(Icon::Code, "Workbench", tokens),
+                Space::new().width(Length::Fill),
+                dismiss(tokens, "workbench-close", StudioOverlayMsg::ToggleWorkbench)
+            ]
+            .align_y(Alignment::Center),
+            row![
+                tab_btn(WorkbenchTab::Files, "Files", "workbench-tab-files"),
+                tab_btn(WorkbenchTab::Hierarchy, "Tree", "workbench-tab-hierarchy"),
+                tab_btn(
+                    WorkbenchTab::Diagnostics,
+                    &diag_title,
+                    "workbench-tab-diagnostics"
+                ),
+                tab_btn(WorkbenchTab::Assets, "Assets", "workbench-tab-assets"),
+                tab_btn(WorkbenchTab::Memory, "Mem", "workbench-tab-memory"),
+            ]
+            .spacing(4),
         ]
-        .spacing(4),]
         .spacing(6);
 
         match self.workbench.tab {
             WorkbenchTab::Files => {
-                wb_col = wb_col.push(text("Project Sources").size(12));
+                wb_col = wb_col.push(text("Project sources").size(13).font(SEMIBOLD));
                 for (idx, file) in self.workbench.files.iter().take(8).enumerate() {
                     let is_sel = idx == self.workbench.selected_file_idx;
-                    let prefix = if is_sel { "> " } else { "  " };
+
                     let tf = tokens.clone();
                     wb_col = wb_col.push(
                         container(
-                            button(text(format!("{prefix}{}", file.rel_path)).size(11))
+                            button(text(&file.rel_path).size(12))
                                 .on_press(StudioOverlayMsg::SelectWorkbenchFile(idx))
                                 .style(move |_, status| tf.button_tab_style(is_sel, status)),
                         )
@@ -156,13 +167,13 @@ impl StudioOverlayUi {
                     .push(
                         row![
                             container(
-                                button(text("Save Source").size(11))
+                                button(text("Save source").size(13).font(SEMIBOLD))
                                     .on_press(StudioOverlayMsg::SourceEditorSave)
                                     .style(move |_, status| t_sv.button_primary_style(status)),
                             )
                             .id(Id::from("source-save-btn")),
                             container(
-                                button(text("Revert").size(11))
+                                button(text("Revert").size(13))
                                     .on_press(StudioOverlayMsg::SourceEditorRevert)
                                     .style(move |_, status| t_rv.button_secondary_style(status)),
                             )
@@ -196,7 +207,7 @@ impl StudioOverlayUi {
                     }
                 }
                 wb_col = wb_col
-                    .push(text("Cross-File Rename").size(12))
+                    .push(text("Cross-file rename").size(13).font(SEMIBOLD))
                     .push(
                         container(
                             text_input("Module (e.g. target)", &self.workbench.rename_module)
@@ -555,10 +566,12 @@ impl StudioOverlayUi {
         }
 
         let t_wb = tokens.clone();
-        container(scrollable(wb_col))
+        container(scrollable(wb_col).spacing(5))
             .id(Id::from("studio-workbench"))
-            .padding(10)
-            .width(Length::Fixed(280.0))
+            .padding(14)
+            .width(Length::Fixed(
+                (self.logical_size[0] * 0.40).clamp(328., 480.),
+            ))
             .style(move |_| t_wb.surface_panel())
             .into()
     }

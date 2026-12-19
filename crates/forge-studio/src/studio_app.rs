@@ -5,7 +5,7 @@ use crate::authoring::{
     build_changeset_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
 use crate::canvas2d::{
-    decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical,
+    decode_png_sprites, fit_product_viewport, hit_test_gizmo_2d, pick_shape_at_logical,
     screen_to_tile_cell, Canvas2dProgram, CanvasParticleDot, Gizmo2dDrag, GizmoAxis,
 };
 use crate::character_studio::{CharacterStudioState, PaperDollPreviewCanvas};
@@ -192,7 +192,7 @@ impl StudioRuntime {
         session.viewport.height = height as f32;
         if session.live.profile == ProjectProfileKind::Scene2D {
             if let Ok(obs) = session.live.observe() {
-                session.viewport = fit_2d_viewport(&obs.scene_shapes, width, height);
+                session.viewport = fit_product_viewport(&session, &obs.scene_shapes, width, height);
             }
         }
 
@@ -447,7 +447,8 @@ impl StudioRuntime {
     pub fn refit_2d_viewport(&mut self) {
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             if let Ok(obs) = self.session.live.observe() {
-                self.session.viewport = fit_2d_viewport(&obs.scene_shapes, self.width, self.height);
+                self.session.viewport =
+                    fit_product_viewport(&self.session, &obs.scene_shapes, self.width, self.height);
             }
         } else {
             self.session.viewport.width = self.width as f32;

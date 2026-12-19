@@ -2345,6 +2345,7 @@ impl ColdRig2d {
 pub(crate) struct TopdownBackend {
     bundle_dir: PathBuf,
     scene_node: String,
+    row_names: Vec<String>,
     host_rows: Vec<HostRow>,
     initial_host_rows: Vec<HostRow>,
     initial_hero_pos: [f32; 2],
@@ -2366,6 +2367,16 @@ impl TopdownBackend {
         let pairs = topdown_source_pairs(bundle_dir, manifest)?;
         let (desc, discovered) = compile_topdown_desc(&pairs)?;
         let host_rows = extract_host_rows(&desc, &discovered.scene_node)?;
+        // Host rows carry only the ordinal. Keep its original scene identity
+        // alongside the runtime data for cold rendering after reordering.
+        let row_names = desc
+            .components
+            .iter()
+            .find(|component| component.name == discovered.scene_node)
+            .into_iter()
+            .flat_map(|component| &component.scene)
+            .map(|row| row.name.clone())
+            .collect();
         let instances =
             checked_scene_instances(&desc, &discovered.scene_module, &discovered.scene_node)
                 .unwrap_or_default();
@@ -2481,6 +2492,7 @@ impl TopdownBackend {
         Ok(Self {
             bundle_dir: bundle_dir.to_path_buf(),
             scene_node: discovered.scene_node,
+            row_names,
             host_rows,
             initial_host_rows,
             initial_hero_pos,

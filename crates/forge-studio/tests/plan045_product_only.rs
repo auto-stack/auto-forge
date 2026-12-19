@@ -67,6 +67,62 @@ fn visible(c: &mut StudioCompositor, r: &StudioRuntime, id: &'static str) -> boo
 }
 
 #[test]
+fn app_timer_and_task_controls_fit_the_product_viewport() {
+    let (_tmp, mut rt, mut comp) = workspace("app-workbench-mit");
+    for (width, height) in [(1024, 700), (540, 520)] {
+        comp.resize(width, height, 1.0).unwrap();
+        frame(&mut comp, &mut rt, &format!("app-layout-{width}"));
+        let controls = product_pick::components(&mut comp.product_surface, &rt);
+        let clock = controls
+            .iter()
+            .find(|c| c.label == "#{timer.pomodoro.mmss}")
+            .unwrap();
+        assert!(clock.bounds.height > 72.0);
+        assert!((clock.bounds.center_x() - width as f32 / 2.0).abs() < 2.0);
+        let mut bounds = |id: &'static str| {
+            comp.product_surface
+                .widget_bounds(&rt.product_ui, Id::from(id))
+                .unwrap_or_else(|| panic!("missing {id}"))
+        };
+        let start = bounds("product-btn-@timer:start:pomodoro:1500");
+        let pause = bounds("product-btn-@timer:pause:pomodoro");
+        let reset = bounds("product-btn-@timer:reset:pomodoro:1500");
+        assert!(start.y >= clock.bounds.y + clock.bounds.height);
+        assert!(start.x + start.width < pause.x && pause.x + pause.width < reset.x);
+        assert!((start.width - reset.width).abs() < 1.0);
+        assert!((pause.center_x() - width as f32 / 2.0).abs() < 2.0);
+        assert!(reset.x + reset.width <= width as f32);
+        let input = bounds("product-input-new_task");
+        let add = bounds("product-btn-@list:add:todos:new_task:new_tag");
+        let sync = bounds("product-btn-SyncNow");
+        assert!(input.width > 220.0);
+        if width == 540 {
+            assert!(input.y + input.height < add.y);
+        } else {
+            assert!(input.x + input.width < add.x);
+        }
+        assert!(add.x + add.width < sync.x && sync.x + sync.width <= width as f32);
+        if width == 1024 {
+            let last = bounds("product-list-tag-2");
+            assert!(last.y + last.height <= height as f32);
+        }
+    }
+    comp.resize(1024, 700, 1.0).unwrap();
+    rt.app_data.set_str("active_page", "settings");
+    rt.sync_surfaces();
+    frame(&mut comp, &mut rt, "app-settings");
+    for option in ["All", "Focus", "Work", "Study", "Personal", "UI", "App"] {
+        let id = Id::from(format!("product-select-tag_filter-{option}"));
+        let bounds = comp
+            .product_surface
+            .widget_bounds(&rt.product_ui, id)
+            .unwrap();
+        assert!(bounds.x + bounds.width <= 1024. && bounds.y + bounds.height <= 700.);
+    }
+    rt.session.close();
+}
+
+#[test]
 fn app_toolkit_does_not_reflow_or_invoke_the_button() {
     let (_tmp, mut rt, mut comp) = workspace("app-workbench-mit");
     frame(&mut comp, &mut rt, "app-default");
@@ -116,6 +172,7 @@ fn app_toolkit_does_not_reflow_or_invoke_the_button() {
     );
     rt.handle_overlay_msg(Msg::ToggleInspector).unwrap();
     rt.handle_overlay_msg(Msg::ToggleAiBar).unwrap();
+    frame(&mut comp, &mut rt, "app-ai");
     assert!(visible(&mut comp, &rt, "studio-ai-bar"));
     rt.dismiss_active_modals();
     assert!(rt.session.selection.is_none() && !rt.overlay_drawn());
@@ -136,7 +193,8 @@ fn scene(id: &str, label: &str, expected: &'static str) {
             .screen_point_for_instance("beacon_pedestal")
             .unwrap();
         comp.route_window_left_click(&mut rt, pt, false).unwrap();
-        assert!(rt.overlay_ui.anchor.is_some());
+        let [x, y, w, h] = rt.overlay_ui.anchor.expect("3D object bounds");
+        assert!(w > 12. && h > 12. && x <= pt[0] && x + w >= pt[0] && y <= pt[1] && y + h >= pt[1]);
     } else {
         let hero = rt
             .product_ui
@@ -157,8 +215,23 @@ fn scene(id: &str, label: &str, expected: &'static str) {
     rt.sync_surfaces();
     frame(&mut comp, &mut rt, &format!("{label}-toolkit"));
     assert_ne!(initial, comp.capture_png_and_stats().unwrap().1);
+    // The object's projected extent, not its center, anchors the transient tools.
+    let [x, y, w, h] = rt.overlay_ui.anchor.unwrap();
+    let tools = comp
+        .studio_surface
+        .widget_bounds(&rt.overlay_ui, Id::from("studio-toolkit"))
+        .unwrap();
+    assert!(tools.y >= y + h || tools.y + tools.height <= y);
+    assert!((tools.center_x() - (x + w * 0.5)).abs() < 2.);
+    assert!(tools.x >= 0. && tools.x + tools.width <= comp.product_surface.logical_size().width);
     assert!(visible(&mut comp, &rt, expected));
     assert!(!visible(&mut comp, &rt, "studio-ai-bar"));
+    if label == "2d" {
+        rt.handle_overlay_msg(Msg::OpenAnimStudio).unwrap();
+        frame(&mut comp, &mut rt, "sprite-animation");
+        assert!(visible(&mut comp, &rt, "anim-close-btn"));
+        rt.handle_overlay_msg(Msg::CloseAnimStudio).unwrap();
+    }
     rt.handle_overlay_msg(Msg::SetMode(InteractionMode::Play))
         .unwrap();
     assert!(!rt.overlay_drawn());
@@ -203,4 +276,64 @@ fn plan047_idle_frames_and_input_drafts_do_not_refresh_the_whole_workspace() {
     assert_eq!(rt.overlay_ui.workbench.editor_buffer, draft);
     assert!(rt.workbench.editor_dirty);
     rt.session.close();
+}
+
+#[test]
+fn floating_commands_and_workbench_stay_inside_small_and_large_windows() {
+    let (_dir, mut rt, mut comp) = workspace("app-workbench-mit");
+    rt.handle_overlay_msg(Msg::ToggleWorkbench).unwrap();
+    rt.handle_overlay_msg(Msg::ToggleCommands).unwrap();
+    for (width, height) in [(540, 520), (1024, 700), (1280, 800)] {
+        comp.resize(width, height, 1.).unwrap();
+        frame(&mut comp, &mut rt, &format!("workbench-{width}"));
+        let mut bounds = |name: &'static str| {
+            comp.studio_surface
+                .widget_bounds(&rt.overlay_ui, Id::from(name))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let bar = bounds("studio-toolbar");
+        let panel = bounds("studio-workbench");
+        assert!(bar.x > 0. && bar.x + bar.width < width as f32);
+        assert!(panel.y >= bar.y + bar.height && panel.y + panel.height <= height as f32);
+        let mut last = bar.x;
+        for id in [
+            "return-home",
+            "mode-create",
+            "mode-edit",
+            "mode-play",
+            "action-undo",
+            "action-redo",
+            "workbench-toggle",
+            "command-ai",
+            "studio-studios-toggle",
+            "export-bundle-toggle",
+            "studio-settings-toggle",
+        ] {
+            let b = bounds(id);
+            assert!(
+                b.width >= 22. && b.x >= last && b.x + b.width <= bar.x + bar.width,
+                "{width} {id}: {b:?} after {last} in {bar:?}"
+            );
+            last = b.x + b.width;
+        }
+    }
+    rt.handle_overlay_msg(Msg::ToggleWorkbench).unwrap();
+    rt.handle_overlay_msg(Msg::ToggleExportModal).unwrap();
+    // Use an isolated example path for the screenshot. No build or file write is requested.
+    rt.handle_overlay_msg(Msg::ExportNameChanged("FocusFlow".into()))
+        .unwrap();
+    rt.handle_overlay_msg(Msg::ExportDirChanged("dist/FocusFlow".into()))
+        .unwrap();
+    frame(&mut comp, &mut rt, "export");
+    for id in [
+        "export-backend-ac",
+        "export-backend-a2r",
+        "export-build-btn",
+        "export-close-btn",
+    ] {
+        assert!(visible(&mut comp, &rt, id));
+    }
+    rt.handle_overlay_msg(Msg::CloseExportModal).unwrap();
+    assert!(!rt.overlay_drawn());
+    assert_eq!(rt.product_events_dispatched, 0);
 }
