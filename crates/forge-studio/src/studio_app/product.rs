@@ -5,6 +5,8 @@ use iced::widget::column;
 
 #[path = "../../../app_widgets.rs"]
 mod app_widgets;
+#[path = "../../../game_hud.rs"]
+mod game_hud;
 type AppBox = AutoUiBoxStyle;
 type AppData = AppDataStore;
 type AppMsg = ProductMsg;
@@ -636,28 +638,9 @@ impl SurfaceUi for ProductSurfaceUi {
                     .height(Length::Fill)
                     .into();
             }
-            let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
             let mut top_row = row![].spacing(10).align_y(Alignment::Start);
             if let Some(hud) = &self.play_hud_line {
-                let t_hud = tokens.clone();
-                top_row = top_row.push(
-                    container(
-                        container(text(hud).size(12).color(Color::from_rgb(0.95, 0.97, 1.0)))
-                            .padding([6, 12])
-                            .style(move |_| iced::widget::container::Style {
-                                background: Some(Background::Color(Color::from_rgba(
-                                    0.06, 0.08, 0.12, 0.88,
-                                ))),
-                                border: Border {
-                                    color: t_hud.primary,
-                                    width: 1.5,
-                                    radius: 6.0.into(),
-                                },
-                                ..Default::default()
-                            }),
-                    )
-                    .id(Id::from("play-3d-hud")),
-                );
+                top_row = top_row.push(container(game_hud::badge(hud)).id(Id::from("play-3d-hud")));
             }
             top_row = top_row.push(Space::new().width(Length::Fill));
             if let Some(dbg) = self.play_debug.as_ref().filter(|d| d.enabled) {

@@ -70,6 +70,23 @@ fn transform(
         .iter()
         .position(|f| f.label == "position" && f.editable)
         .unwrap();
+    if rt.overlay_ui.is_view3d {
+        let mut y = |label: &str| {
+            let i = rt
+                .authoring
+                .fields
+                .iter()
+                .position(|f| f.label == label)
+                .unwrap();
+            comp.studio_surface
+                .widget_bounds(&rt.overlay_ui, Id::from(format!("inspector-input-{i}")))
+                .unwrap()
+                .y
+        };
+        assert!(
+            y("position") < y("rotation") && y("rotation") < y("scale") && y("scale") < y("kind")
+        );
+    }
     assert_eq!(rt.authoring.fields[idx].draft, original);
 
     let apply = Id::from(format!("inspector-apply-{idx}"));

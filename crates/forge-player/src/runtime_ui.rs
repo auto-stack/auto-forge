@@ -7,6 +7,8 @@ mod input;
 
 #[path = "../../app_widgets.rs"]
 mod app_widgets;
+#[path = "../../game_hud.rs"]
+mod game_hud;
 type AppBox = PlayerBoxStyle;
 type AppData = ColdAppDataStore;
 type AppMsg = PlayerUiMsg;
@@ -1740,18 +1742,7 @@ fn gameplay_overlay<'a>(
 ) -> SurfaceElement<'a, PlayerUiMsg> {
     let mut root_col = column![].padding(12).spacing(12);
     if let Some(hud) = gameplay_hud {
-        let badge = container(text(hud).size(13).color(Color::from_rgb(0.95, 0.97, 1.0)))
-            .padding([7, 14])
-            .style(|_| iced::widget::container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.05, 0.07, 0.11, 0.88))),
-                border: Border {
-                    color: Color::from_rgb(0.36, 0.68, 0.98),
-                    width: 1.5,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            });
-        root_col = root_col.push(badge);
+        root_col = root_col.push(game_hud::badge(hud));
     }
     if let Some((banner_text, is_win)) = gameplay_banner {
         let banner = container(

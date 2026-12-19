@@ -184,8 +184,8 @@ impl StudioOverlayUi {
             let active = self.gameplay3d_studio.doc.atmosphere == preset;
             let tc = tokens.clone();
             container(
-                button(text(label).size(11))
-                    .padding([4, 10])
+                button(text(label).size(13))
+                    .padding([7, 11])
                     .on_press(StudioOverlayMsg::Gameplay3dSetAtmosphere(preset))
                     .style(move |_, status| tc.button_tab_style(active, status)),
             )
@@ -209,21 +209,21 @@ impl StudioOverlayUi {
                     if self.logical_size[0] < 508. {
                         "3D Level"
                     } else {
-                        "3D Gameplay & Atmosphere Studio"
+                        "3D Level & Atmosphere"
                     },
                     tokens
                 ),
                 container(text("")).width(Length::Fill),
                 container(
-                    button(text("Save & Apply").size(11))
-                        .padding([4, 10])
+                    button(text("Save & Apply").size(13))
+                        .padding([7, 11])
                         .on_press(StudioOverlayMsg::SaveGameplay3dStudio)
                         .style(move |_, status| gp_sv.button_primary_style(status)),
                 )
                 .id(Id::from("gp3d-save")),
                 container(
-                    button(text("Close").size(11))
-                        .padding([4, 9])
+                    button(text("Close").size(13))
+                        .padding([7, 10])
                         .on_press(StudioOverlayMsg::CloseGameplay3dStudio)
                         .style(move |_, status| gp_cls.button_secondary_style(status)),
                 )
@@ -232,7 +232,7 @@ impl StudioOverlayUi {
             .spacing(6)
             .align_y(Alignment::Center),
             row![
-                text("Atmosphere:").size(12).color(tokens.muted_foreground),
+                text("Lighting").size(14).color(tokens.muted_foreground),
                 atmo_btn(Atmosphere3dPreset::Day, "Day", "gp3d-atmo-day"),
                 atmo_btn(Atmosphere3dPreset::Dusk, "Dusk", "gp3d-atmo-dusk"),
                 atmo_btn(Atmosphere3dPreset::Night, "Night", "gp3d-atmo-night"),
@@ -246,32 +246,32 @@ impl StudioOverlayUi {
                 spd,
                 self.gameplay3d_studio.doc.max_hp
             ))
-            .size(12),],
+            .size(14),],
             row![
                 container(
-                    button(text("+ Crystal").size(11))
-                        .padding([4, 10])
+                    button(text("+ Crystal").size(13))
+                        .padding([7, 11])
                         .on_press(StudioOverlayMsg::Gameplay3dAddCrystal)
                         .style(move |_, status| t_add.button_secondary_style(status)),
                 )
                 .id(Id::from("gp3d-add-crystal")),
                 container(
-                    button(text("- Crystal").size(11))
-                        .padding([4, 10])
+                    button(text("- Crystal").size(13))
+                        .padding([7, 11])
                         .on_press(StudioOverlayMsg::Gameplay3dRemoveCrystal)
                         .style(move |_, status| t_rem.button_secondary_style(status)),
                 )
                 .id(Id::from("gp3d-remove-crystal")),
                 container(
-                    button(text("Cycle Max HP").size(11))
-                        .padding([4, 10])
+                    button(text("Cycle Max HP").size(13))
+                        .padding([7, 11])
                         .on_press(StudioOverlayMsg::Gameplay3dCycleMaxHp)
                         .style(move |_, status| t_hp.button_secondary_style(status)),
                 )
                 .id(Id::from("gp3d-cycle-hp")),
                 container(
-                    button(text("Hazard +Speed").size(11))
-                        .padding([4, 10])
+                    button(text("Hazard +Speed").size(13))
+                        .padding([7, 11])
                         .on_press(StudioOverlayMsg::Gameplay3dAdjustHazardSpeed(0.6))
                         .style(move |_, status| t_spd.button_secondary_style(status)),
                 )
@@ -280,10 +280,10 @@ impl StudioOverlayUi {
             .spacing(6)
             .wrap(),
             text(&self.gameplay3d_studio.status)
-                .size(11)
+                .size(13)
                 .color(tokens.muted_foreground),
         ]
-        .spacing(10);
+        .spacing(14);
 
         dialog(tokens, "gameplay3d-studio-modal", 520.0, 16, gp_col)
     }

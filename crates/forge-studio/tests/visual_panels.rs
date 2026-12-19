@@ -114,6 +114,11 @@ fn narrow_window_isolates_dialogs_and_restores_the_selected_component() {
     w.commands();
     w.click("export-bundle-toggle");
     w.check_modal("studio-export-modal", 472.);
+    // Show a reproducible example instead of the temporary workspace path.
+    w.rt.handle_overlay_msg(Msg::ExportNameChanged("Counter".into()))
+        .unwrap();
+    w.rt.handle_overlay_msg(Msg::ExportDirChanged("dist/Counter".into()))
+        .unwrap();
     if let Some(dir) = std::env::var_os("AUTOFORGE_SAVE_SCREENSHOTS_DIR") {
         w.comp
             .render_frame(&mut w.rt, &[], &[], mouse::Cursor::Unavailable);

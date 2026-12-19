@@ -156,6 +156,8 @@ impl StudioOverlayUi {
                 Icon::Pencil,
                 if self.needs_reset_confirm {
                     "Review reset"
+                } else if self.is_view3d && !self.read_only {
+                    "Transform"
                 } else {
                     "Properties"
                 },
@@ -191,14 +193,35 @@ impl StudioOverlayUi {
                 inspector_col = inspector_col.push(text(format!("{k} = {v}")).size(12));
             }
         } else {
-            for (idx, field) in self.authoring.fields.iter().enumerate() {
+            // Only sort display order. Apply and error messages must retain the
+            // original field index even if a model declares its geometry first.
+            let mut fields: Vec<_> = self.authoring.fields.iter().enumerate().collect();
+            if self.is_view3d {
+                fields.sort_by_key(|(_, field)| match field.label.as_str() {
+                    "position" => 0,
+                    "rotation" => 1,
+                    "scale" => 2,
+                    _ => 3,
+                });
+            }
+            for (idx, field) in fields {
                 if field.editable {
                     let ti = tokens.clone();
                     let tb = tokens.clone();
                     let label = match field.label.as_str() {
                         "label" => "Label",
                         "style" => "Style",
+                        "position" if self.is_view3d => "Position (X, Y, Z)",
                         "position" => "Position",
+                        "rotation" if self.is_view3d => "Rotation (radians)",
+                        "kind" => "Kind",
+                        "height" => "Height",
+                        "width" => "Width",
+                        "depth" => "Depth",
+                        "radius_top" => "Top radius",
+                        "radius_bottom" => "Bottom radius",
+                        "color" => "Color",
+                        "emissive" => "Emission",
                         "scale" => "Scale",
                         "size" => "Size",
                         other => other,
