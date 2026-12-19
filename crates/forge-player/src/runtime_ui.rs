@@ -628,7 +628,11 @@ impl SurfaceUi for PlayerIcedUi {
                 .as_ref()
                 .filter(|d| d.enabled)
                 .map(|d| d.hud_line.as_str());
-            let hud = gameplay_overlay(self.gameplay_hud.as_deref(), banner, debug);
+            let hud = gameplay_overlay(
+                self.gameplay_hud.as_deref().map(topdown_badge),
+                banner,
+                debug,
+            );
             if courtyard::has_tileset(&self.sprite_handles) {
                 return iced::widget::stack![canvas(true), canvas(false), hud].into();
             }
@@ -1735,14 +1739,29 @@ fn scene_debug(
     })
 }
 
+fn topdown_badge(hud: &str) -> SurfaceElement<'_, PlayerUiMsg> {
+    container(text(hud).size(13).color(Color::from_rgb(0.95, 0.97, 1.0)))
+        .padding([7, 14])
+        .style(|_| iced::widget::container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.05, 0.07, 0.11, 0.88))),
+            border: Border {
+                color: Color::from_rgb(0.36, 0.68, 0.98),
+                width: 1.5,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
 fn gameplay_overlay<'a>(
-    gameplay_hud: Option<&'a str>,
+    gameplay_hud: Option<SurfaceElement<'a, PlayerUiMsg>>,
     gameplay_banner: Option<(String, bool)>,
     debug_hud: Option<&'a str>,
 ) -> SurfaceElement<'a, PlayerUiMsg> {
     let mut root_col = column![].padding(12).spacing(12);
     if let Some(hud) = gameplay_hud {
-        root_col = root_col.push(game_hud::badge(hud));
+        root_col = root_col.push(hud);
     }
     if let Some((banner_text, is_win)) = gameplay_banner {
         let banner = container(
@@ -1800,7 +1819,7 @@ impl SurfaceUi for Scene3dHudOverlay {
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
         gameplay_overlay(
-            self.gameplay_hud.as_deref(),
+            self.gameplay_hud.as_deref().map(game_hud::badge),
             self.gameplay_banner.clone(),
             self.debug_hud.as_deref(),
         )
