@@ -240,28 +240,8 @@ pub enum StudioOverlayMsg {
     TogglePlayDebug,
 }
 
-/// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
-pub struct SourceEditorContent(pub text_editor::Content<iced_wgpu::Renderer>);
-
-impl Default for SourceEditorContent {
-    fn default() -> Self {
-        Self(text_editor::Content::new())
-    }
-}
-
-impl Clone for SourceEditorContent {
-    fn clone(&self) -> Self {
-        Self(text_editor::Content::with_text(&self.0.text()))
-    }
-}
-
-impl std::fmt::Debug for SourceEditorContent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("SourceEditorContent")
-            .field(&self.0.text().len())
-            .finish()
-    }
-}
+mod source_editor;
+pub use source_editor::SourceEditorContent;
 
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
 #[derive(Clone, Debug)]
@@ -664,11 +644,11 @@ impl SurfaceUi for StudioOverlayUi {
             }
             StudioOverlayMsg::SourceEditorChanged(val) => {
                 self.workbench.set_editor_buffer(val.clone());
-                self.source_editor.0 = text_editor::Content::with_text(&val);
+                self.source_editor = SourceEditorContent::with_text(&val);
             }
             StudioOverlayMsg::SourceEditorAction(action) => {
                 let is_edit = action.is_edit();
-                self.source_editor.0.perform(action);
+                self.source_editor.perform(action);
                 if is_edit {
                     self.workbench
                         .set_editor_buffer(self.source_editor.0.text());

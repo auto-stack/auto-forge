@@ -316,6 +316,47 @@ node Hero {
             .expect("source-editor-input must render next to gutter");
         assert!(gutter_bounds.width > 10.0 && editor_bounds.width > 80.0);
         assert!(gutter_bounds.x < editor_bounds.x);
+        // Check line starts against clicks in the actual text editor. A wrapped
+        // continuation must not acquire an extra line number after scrolling.
+        use agp::host::iced_surface::SurfaceUi;
+        use iced::widget::text_editor::{Action, Motion};
+        let surface = &mut comp.studio_surface;
+        let ui = &mut rt.overlay_ui;
+        let source = format!("{}\n{}last", "identifier ".repeat(14), "short\n".repeat(35));
+        ui.update(StudioOverlayMsg::SourceEditorChanged(source));
+        let line = |surface: &mut agp::host::iced_surface::IcedSurface,
+                    ui: &forge_studio::studio_app::StudioOverlayUi,
+                    n: usize| {
+            surface.widget_bounds(ui, Id::from(format!("source-line-{n}")))
+        };
+        let first = line(surface, ui, 1).unwrap();
+        let second = line(surface, ui, 2).unwrap();
+        assert!(second.y - first.y >= 2. * first.height);
+        ui.update(StudioOverlayMsg::SourceEditorAction(Action::Scroll {
+            lines: 1,
+        }));
+        assert!(line(surface, ui, 1).is_none());
+        let moved = line(surface, ui, 2).unwrap();
+        assert!((second.y - moved.y - first.height).abs() < 1.);
+        let pointer = iced_wgpu::core::Point::new(editor_bounds.x + 10., moved.center_y());
+        use iced_wgpu::core::{mouse, Event};
+        surface.frame(
+            ui,
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(pointer),
+        );
+        assert_eq!(ui.source_editor.0.cursor().position.line, 1);
+        ui.update(StudioOverlayMsg::SourceEditorAction(Action::Move(
+            Motion::DocumentEnd,
+        )));
+        assert!(line(surface, ui, 37).is_some());
+        assert!(line(surface, ui, 2).is_none());
+        ui.update(StudioOverlayMsg::SourceEditorChanged("new file".into()));
+        assert!(line(surface, ui, 1).is_some());
+        assert!(line(surface, ui, 2).is_none());
         rt.session.close();
     });
 }

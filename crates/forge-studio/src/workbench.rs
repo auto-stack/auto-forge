@@ -890,13 +890,11 @@ impl WorkbenchUiState {
         Ok(true)
     }
 
-    pub fn jump_to_diagnostic(&mut self, project: &ForgeProject, idx: usize) {
-        let Some(diag) = self.diagnostics.get(idx).cloned() else {
-            return;
-        };
+    pub fn jump_to_diagnostic(&mut self, project: &ForgeProject, idx: usize) -> Option<usize> {
+        let diag = self.diagnostics.get(idx)?.clone();
         if self.editor_dirty && self.editor_rel_path.as_deref() != Some(&diag.rel_path) {
             self.editor_status = "Save or revert the current draft before switching files.".into();
-            return;
+            return None;
         }
         self.tab = WorkbenchTab::Files;
         self.open = true;
@@ -913,6 +911,7 @@ impl WorkbenchUiState {
             "Jumped to {}:{}:{} ({})",
             diag.rel_path, diag.line, diag.col, diag.code
         );
+        self.editor_focus_line
     }
 
     pub fn add_memory(

@@ -1415,11 +1415,14 @@ impl StudioRuntime {
             .workbench
             .sync_visible_panels(&mut self.session, self.memory_store.as_ref())
         {
-            self.overlay_ui.workbench = self.workbench.clone();
-            if self.overlay_ui.source_editor.0.text() != self.workbench.editor_buffer {
-                self.overlay_ui.source_editor.0 =
-                    text_editor::Content::with_text(&self.workbench.editor_buffer);
+            let shown = &self.overlay_ui.workbench;
+            if shown.editor_rel_path != self.workbench.editor_rel_path
+                || shown.editor_buffer != self.workbench.editor_buffer
+            {
+                self.overlay_ui.source_editor =
+                    SourceEditorContent::with_text(&self.workbench.editor_buffer);
             }
+            self.overlay_ui.workbench = self.workbench.clone();
         } else {
             self.overlay_ui.workbench.open = false;
         }
@@ -1910,8 +1913,15 @@ impl StudioRuntime {
                 self.workbench.revert_editor(&self.session.project);
             }
             StudioOverlayMsg::JumpToDiagnostic(idx) => {
-                self.workbench
+                let line = self
+                    .workbench
                     .jump_to_diagnostic(&self.session.project, idx);
+                self.sync_surfaces();
+                if let Some(line) = line {
+                    self.overlay_ui.source_editor =
+                        SourceEditorContent::at_line(&self.workbench.editor_buffer, line);
+                }
+                return Ok(());
             }
             StudioOverlayMsg::AskAiFixDiagnostics => {
                 self.ask_ai_fix_diagnostics();
@@ -3920,7 +3930,7 @@ impl StudioRuntime {
                     }
                     self.workbench.set_editor_buffer(text.clone());
                     self.overlay_ui.workbench.set_editor_buffer(text.clone());
-                    self.overlay_ui.source_editor.0 = text_editor::Content::with_text(text);
+                    self.overlay_ui.source_editor = SourceEditorContent::with_text(text);
                     receiver = "studio_overlay".to_string();
                 } else if id == "memory-new-input" {
                     self.workbench.memory_new_draft = text.clone();

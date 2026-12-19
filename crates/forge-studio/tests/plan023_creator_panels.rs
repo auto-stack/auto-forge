@@ -185,6 +185,32 @@ fn v_source_editor_save_diag_jump_and_undo() {
             "jumping to diagnostic keeps unsaved buffer for quick correction"
         );
 
+        assert_eq!(
+            rt.overlay_ui.source_editor.0.cursor().position.line,
+            diag.line
+                .saturating_sub(1)
+                .min(rt.overlay_ui.source_editor.0.line_count() - 1)
+        );
+        // A second jump in a long, unsaved draft must scroll to the target.
+        rt.handle_overlay_msg(StudioOverlayMsg::SourceEditorChanged(format!(
+            "{}{broken_src}",
+            "// extra line\n".repeat(36)
+        )))
+        .unwrap();
+        rt.workbench.diagnostics[0].line = 34;
+        rt.handle_overlay_msg(StudioOverlayMsg::JumpToDiagnostic(0))
+            .unwrap();
+        assert_eq!(rt.overlay_ui.source_editor.0.cursor().position.line, 33);
+        assert!(rt.workbench.editor_dirty);
+        let mut comp = StudioCompositor::new(960, 640, 1.).unwrap();
+        assert!(comp
+            .studio_surface
+            .widget_bounds(
+                &rt.overlay_ui,
+                iced_wgpu::core::widget::Id::from("source-line-34")
+            )
+            .is_some());
+
         // Step 3: Fix syntax cleanly, Save -> disk + live product updated, diagnostics cleared.
         let fixed_src = original_src.replace("Count: ${.count}", "EditedCount: ${.count}");
         rt.handle_overlay_msg(StudioOverlayMsg::SourceEditorChanged(fixed_src.clone()))

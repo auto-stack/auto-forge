@@ -102,32 +102,6 @@ impl StudioOverlayUi {
                     .editor_focus_line
                     .map(|ln| format!(" @line {ln}"))
                     .unwrap_or_default();
-                let line_count = self.workbench.editor_buffer.lines().count().max(1);
-                let mut gutter_col = column![].spacing(0).width(Length::Fixed(34.0));
-                for ln in 1..=line_count.min(400) {
-                    let is_diag = self.workbench.diagnostics.iter().any(|d| {
-                        Some(d.rel_path.as_str()) == self.workbench.editor_rel_path.as_deref()
-                            && d.line == ln
-                    });
-                    let is_focus = self.workbench.editor_focus_line == Some(ln);
-                    let marker = if is_diag {
-                        "!"
-                    } else if is_focus {
-                        ">"
-                    } else {
-                        " "
-                    };
-                    let col_rgb = if is_diag {
-                        tokens.error
-                    } else if is_focus {
-                        tokens.warning
-                    } else {
-                        tokens.muted_foreground
-                    };
-                    gutter_col =
-                        gutter_col.push(text(format!("{marker}{ln:>3}")).size(11).color(col_rgb));
-                }
-                let t_ed = tokens.clone();
                 let t_cf = tokens.clone();
                 let t_sv = tokens.clone();
                 let t_rv = tokens.clone();
@@ -144,29 +118,9 @@ impl StudioOverlayUi {
                         .size(12),
                     )
                     .push(
-                        container(
-                            row![
-                                container(scrollable(gutter_col).height(Length::Fixed(180.0)))
-                                    .id(Id::from("source-line-gutter"))
-                                    .padding([4, 2]),
-                                container(
-                                    text_editor(&self.source_editor.0)
-                                        .id(Id::from("source-editor-focus"))
-                                        .highlight_with::<AtSyntaxHighlighter>(
-                                            (),
-                                            at_highlight_format
-                                        )
-                                        .on_action(StudioOverlayMsg::SourceEditorAction)
-                                        .style(move |_, status| t_ed.text_editor_style(status))
-                                        .height(Length::Fixed(180.0)),
-                                )
-                                .id(Id::from("source-editor-input"))
-                                .width(Length::Fill),
-                            ]
-                            .spacing(4),
-                        )
-                        .padding(2)
-                        .style(move |_| t_cf.surface_code_frame()),
+                        container(self.source_input(tokens))
+                            .padding(2)
+                            .style(move |_| t_cf.surface_code_frame()),
                     )
                     .push(
                         row![
