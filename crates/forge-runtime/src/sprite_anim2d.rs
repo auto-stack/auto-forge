@@ -400,15 +400,16 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
         let scale = (cw.min(ch) as f32 / 32.0).max(0.6);
 
         for i in 0..count {
-            let x_off = (i as u32 * cw) as i32;
-            let foot_x = x_off + (cw as f32 * req.anchor[0].clamp(0.2, 0.8)) as i32;
+            // Clip all drawing, including the blade and trail, at the cell edges.
+            let mut cell = RgbaImage::new(cw, ch);
+            let foot_x = (cw as f32 * req.anchor[0].clamp(0.2, 0.8)) as i32;
             let foot_y = (ch as f32 * anchor_y_rel) as i32;
             let t = i as f32 / (count.saturating_sub(1).max(1)) as f32;
 
             // Ground shadow oval stays fixed on anchor baseline.
             let sh_w = (12.0 * scale) as i32;
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 foot_x - sh_w / 2,
                 foot_y - 1,
                 sh_w,
@@ -459,7 +460,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
 
             // Legs / boots aligned cleanly onto foot_y when grounded.
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx - s(4.0) - stride / 2,
                 cy - s(5.0),
                 s(3.0),
@@ -467,7 +468,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
                 trim,
             );
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx + s(1.0) + stride / 2,
                 cy - s(5.0),
                 s(3.0),
@@ -477,7 +478,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
 
             // Torso armor/tunic with base character primary hue.
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx - body_w / 2,
                 cy - s(5.0) - body_h + s(2.0),
                 body_w,
@@ -486,7 +487,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
             );
             // Sash / scarf accent.
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx - body_w / 2,
                 cy - s(8.0),
                 body_w,
@@ -497,7 +498,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
             // Head + eyes / visor facing action direction (+X / camera).
             let head_y = cy - s(5.0) - body_h - head_h + s(3.0);
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx - head_w / 2,
                 head_y,
                 head_w,
@@ -506,7 +507,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
             );
             // Hair / helmet crown.
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx - head_w / 2 - 1,
                 head_y - s(1.0),
                 head_w + 2,
@@ -514,7 +515,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
                 trim,
             );
             fill_rect(
-                &mut sheet,
+                &mut cell,
                 cx + s(1.0),
                 head_y + s(3.0),
                 s(2.0),
@@ -535,8 +536,8 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
                         } else {
                             [110, 235, 255, 235]
                         };
-                        put_blend(&mut sheet, bx, by, col);
-                        put_blend(&mut sheet, bx, by + 1, col);
+                        put_blend(&mut cell, bx, by, col);
+                        put_blend(&mut cell, bx, by + 1, col);
                     }
                     // Arc trail peaking at peak_frame.
                     let trail_span = ((t * std::f32::consts::PI).sin() * 9.0) as i32 + 2;
@@ -545,13 +546,13 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
                         let r = 11.0 * scale;
                         let ax = cx + (a.cos() * r) as i32 + s(2.0);
                         let ay = (cy - s(11.0)) + (a.sin() * r) as i32;
-                        put_blend(&mut sheet, ax, ay, [255, 224, 110, 210]);
+                        put_blend(&mut cell, ax, ay, [255, 224, 110, 210]);
                     }
                 }
                 ActionIntent::Jump => {
                     let trail_y = cy + s(1.0);
                     fill_rect(
-                        &mut sheet,
+                        &mut cell,
                         cx - s(5.0),
                         trail_y,
                         s(10.0),
@@ -563,7 +564,7 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
                     let dust_alpha =
                         ((1.0 - (t - 0.5).abs() * 2.0) * 200.0).clamp(60.0, 210.0) as u8;
                     fill_rect(
-                        &mut sheet,
+                        &mut cell,
                         cx - s(8.0),
                         foot_y - s(3.0),
                         s(4.0),
@@ -577,22 +578,17 @@ impl KeyframeGenPort for DeterministicKeyframeSynthesizer {
                         let rad = (deg as f32).to_radians();
                         let ax = cx + (rad.cos() * radius) as i32;
                         let ay = (cy - s(13.0)) + (rad.sin() * radius) as i32;
-                        put_blend(&mut sheet, ax, ay, [215, 130, 255, 230]);
+                        put_blend(&mut cell, ax, ay, [215, 130, 255, 230]);
                     }
                 }
                 ActionIntent::Idle => {
-                    fill_rect(
-                        &mut sheet,
-                        cx + s(5.0),
-                        cy - s(10.0),
-                        s(2.0),
-                        s(6.0),
-                        accent,
-                    );
+                    fill_rect(&mut cell, cx + s(5.0), cy - s(10.0), s(2.0), s(6.0), accent);
                 }
             }
 
-            frames.push([i as u32 * cw, 0, cw, ch]);
+            let x = i as u32 * cw;
+            image::imageops::replace(&mut sheet, &cell, i64::from(x), 0);
+            frames.push([x, 0, cw, ch]);
         }
 
         let mut png_bytes = Vec::new();
@@ -667,6 +663,36 @@ mod tests {
         assert_eq!(sample.frame_index, 2);
         assert!(sample.flip_x, "West facing should mirror attack:east");
         assert_eq!(sample.rect, [64, 32, 32, 32]);
+    }
+
+    #[test]
+    fn slash_keeps_the_last_blade_pixel_without_bleeding_into_the_next_frame() {
+        let generated = DeterministicKeyframeSynthesizer
+            .generate_keyframes(&KeyframeGenRequest {
+                prompt: "Katana Slash 6 frames".into(),
+                state_name: "slash".into(),
+                frame_count: 6,
+                cell_width: 32,
+                cell_height: 32,
+                fps: 10.0,
+                anchor: [0.5, 0.85],
+                base_image_rgba: None,
+            })
+            .unwrap();
+        let png = image::load_from_memory(&generated.sheet_png_bytes)
+            .unwrap()
+            .to_rgba8();
+        // Frame 2 sweeps through local x=31, y=16. The next four
+        // columns belong to frame 3 and must remain transparent.
+        for sheet in [&generated.sheet_rgba, &png] {
+            let next = generated.clip.frames[3][0];
+            assert_ne!(sheet.get_pixel(next - 1, 16)[3], 0);
+            for x in next..next + 4 {
+                for y in 0..sheet.height() {
+                    assert_eq!(sheet.get_pixel(x, y)[3], 0, "stray pixel at ({x}, {y})");
+                }
+            }
+        }
     }
 
     #[test]
