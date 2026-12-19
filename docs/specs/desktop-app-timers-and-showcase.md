@@ -1,5 +1,7 @@
 # SD-APPFLOW-01 · 实用桌面 App 计时器、交互手感与 FocusFlow 实战规范
 
+> PLAN-047 更新。窗口重绘、工作台缓存、模块位置和计时持久化以[增量渲染与计时规范](incremental-render-and-modules.md)为准。
+
 > `PLAN-037` 规范沉淀 · 2026-12-16 · 确立 `forge.app_data.v1` 倒计时/搜索/标签动作契约、独立窗口元数据继承与 `focusflow.exe` 跨重启持久化标准。
 
 ## 1. 实时计时器、搜索过滤与便捷动作契约（`forge-runtime::app_data` / `language`）

@@ -104,6 +104,40 @@ impl AuthoringUiState {
         session: &ForgeAppSession,
         memory: Option<&ProjectMemoryStore>,
     ) {
+        self.sync_current_fields(session, memory);
+        let discovered = discover_project_slots(&session.project);
+        let prev_cards = std::mem::take(&mut self.slots);
+        self.slots = discovered
+            .into_iter()
+            .map(|slot| {
+                let bound = matches!(
+                    resolve_slot_binding(&session.project, &slot),
+                    SlotBindingState::Bound { .. }
+                );
+                let prev = prev_cards.iter().find(|c| {
+                    c.slot.owner_key.canonical() == slot.owner_key.canonical()
+                        && c.slot.action == slot.action
+                });
+                CreationSlotCard {
+                    slot,
+                    bound,
+                    question: prev.and_then(|c| c.question.clone()),
+                    pending_job_id: prev.and_then(|c| c.pending_job_id.clone()),
+                    draft_answer: prev.map(|c| c.draft_answer.clone()).unwrap_or_default(),
+                    status: prev
+                        .map(|c| c.status.clone())
+                        .unwrap_or_else(|| if bound { "Bound" } else { "Unbound" }.to_string()),
+                }
+            })
+            .collect();
+    }
+
+    /// Selection and preferences can change without a new project revision.
+    pub(crate) fn sync_current_fields(
+        &mut self,
+        session: &ForgeAppSession,
+        memory: Option<&ProjectMemoryStore>,
+    ) {
         let prev_drafts: Vec<(SourceKey, String)> = self
             .fields
             .iter()
@@ -132,32 +166,6 @@ impl AuthoringUiState {
                     .collect()
             })
             .unwrap_or_default();
-
-        let discovered = discover_project_slots(&session.project);
-        let prev_cards = std::mem::take(&mut self.slots);
-        self.slots = discovered
-            .into_iter()
-            .map(|slot| {
-                let bound = matches!(
-                    resolve_slot_binding(&session.project, &slot),
-                    SlotBindingState::Bound { .. }
-                );
-                let prev = prev_cards.iter().find(|c| {
-                    c.slot.owner_key.canonical() == slot.owner_key.canonical()
-                        && c.slot.action == slot.action
-                });
-                CreationSlotCard {
-                    slot,
-                    bound,
-                    question: prev.and_then(|c| c.question.clone()),
-                    pending_job_id: prev.and_then(|c| c.pending_job_id.clone()),
-                    draft_answer: prev.map(|c| c.draft_answer.clone()).unwrap_or_default(),
-                    status: prev
-                        .map(|c| c.status.clone())
-                        .unwrap_or_else(|| if bound { "Bound" } else { "Unbound" }.to_string()),
-                }
-            })
-            .collect();
 
         if let Some(mem) = memory {
             self.preferences = mem.list().iter().map(|p| p.text.clone()).collect();

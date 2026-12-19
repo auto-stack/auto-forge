@@ -3,10 +3,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
-pub const APP_DATA_SCHEMA: &str = "forge.app_data.v1";
+#[path = "../../app_timer.rs"]
+mod app_timer;
+pub use app_timer::{AppDataCheckpoint, AppTimerState, APP_DATA_SCHEMA};
+
 pub const DEFAULT_APP_DATA_REL: &str = "app_data.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,27 +19,6 @@ pub struct AppListItem {
     pub done: bool,
     #[serde(default)]
     pub tag: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AppTimerState {
-    pub duration_secs: f32,
-    pub remaining_secs: f32,
-    #[serde(default)]
-    pub running: bool,
-    #[serde(default)]
-    pub completed_count: u32,
-}
-
-impl Default for AppTimerState {
-    fn default() -> Self {
-        Self {
-            duration_secs: 1500.0,
-            remaining_secs: 1500.0,
-            running: false,
-            completed_count: 0,
-        }
-    }
 }
 
 pub const APP_TAG_CYCLE: &[&str] = &["Focus", "Work", "Study", "Personal", "UI", "App"];
@@ -98,25 +79,9 @@ impl Default for AppDataStore {
 }
 
 impl AppDataStore {
-    pub fn load_or_default(path: &Path) -> Self {
-        let Ok(bytes) = fs::read(path) else {
-            return Self::default();
-        };
-        serde_json::from_slice::<Self>(&bytes)
-            .ok()
-            .filter(|d| d.schema == APP_DATA_SCHEMA)
-            .unwrap_or_default()
-    }
-
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("create app_data dir: {e}"))?;
-            }
-        }
-        let json =
-            serde_json::to_string_pretty(self).map_err(|e| format!("serialize app_data: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
+        let (_, mut checkpoint) = AppDataCheckpoint::load(path);
+        checkpoint.save_changes(self)
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
@@ -290,63 +255,6 @@ impl AppDataStore {
         } else {
             false
         }
-    }
-
-    pub fn has_running_timers(&self) -> bool {
-        self.timers.values().any(|t| t.running)
-    }
-
-    pub fn tick_timers(&mut self, dt: f32) -> Vec<String> {
-        let step = if dt.is_finite() && dt > 0.0 {
-            dt.min(3600.0)
-        } else {
-            0.0
-        };
-        if step <= 0.0 {
-            return Vec::new();
-        }
-        let mut completed = Vec::new();
-        for (id, t) in &mut self.timers {
-            if !t.running {
-                continue;
-            }
-            t.remaining_secs = (t.remaining_secs - step).max(0.0);
-            if t.remaining_secs <= 0.001 {
-                t.running = false;
-                t.remaining_secs = t.duration_secs.max(1.0);
-                t.completed_count += 1;
-                completed.push(id.clone());
-            }
-        }
-        if !completed.is_empty() {
-            let cur = self
-                .kv
-                .get("sessions_done")
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .unwrap_or(0);
-            self.kv.insert(
-                "sessions_done".to_string(),
-                (cur + completed.len() as i64).to_string(),
-            );
-        }
-        completed
-    }
-
-    pub fn timer_mmss(&self, id: &str) -> String {
-        let secs = self
-            .timers
-            .get(id)
-            .map(|t| t.remaining_secs.ceil().max(0.0) as u32)
-            .unwrap_or(0);
-        format!("{:02}:{:02}", secs / 60, secs % 60)
-    }
-
-    pub fn timer_ratio(&self, id: &str) -> f32 {
-        let Some(t) = self.timers.get(id) else {
-            return 0.0;
-        };
-        let dur = t.duration_secs.max(1.0);
-        (1.0 - (t.remaining_secs / dur)).clamp(0.0, 1.0)
     }
 
     /// Evaluates simple widget conditional expressions such as `compact_mode == true`,
@@ -580,6 +488,7 @@ impl AppDataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn tmp_json_path(tag: &str) -> std::path::PathBuf {

@@ -2,7 +2,6 @@
 //! `Assets`, `Memory`) for `StudioOverlayUi`, strictly hidden in `Play` mode and
 //! excluding `.forge/` from source trees & exports.
 
-use agp::renderer::capture::sha256_hex;
 use forge_agent::SecretString;
 use forge_app::assets::{AssetImportRequest, AssetKind, AssetWorkbench};
 use forge_app::mode::InteractionMode;
@@ -10,13 +9,14 @@ use forge_app::{ForgeAppError, ForgeAppSession, ProjectMemoryStore};
 use forge_project::model::sha256_hex as sha256_bytes_hex;
 use forge_project::{
     plan_cross_file_rename, Changeset, FileEdit, FileEditKind, ForgeProject, ProjectError,
-    SourceEntryKind, SourceIndex, SourceKey,
+    ProjectRevision, SourceEntryKind, SourceIndex, SourceKey,
 };
 use forge_runtime::live::{AssetCompletionOutcome, AssetGenerationManager, LiveAcceptOutcome};
 use forge_runtime::{LanguagePort, ProjectProfileKind, VerifiedKind, VerifiedWidgetElement};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum WorkbenchTab {
@@ -80,9 +80,43 @@ pub struct WorkbenchAssetEntry {
     pub live_generation: Option<u64>,
 }
 
+/// The overlay is cloned during layout. Share revision metadata, never asset bytes.
+#[derive(Debug)]
+struct ProjectSnapshot {
+    root: PathBuf,
+    revision: ProjectRevision,
+    asset_count: usize,
+    generations: BTreeMap<String, u64>,
+}
+
+/// A Studio tool may save design data before the next project transaction.
+/// This display-only digest must never change the revision used for licensing.
+#[derive(Clone, Debug)]
+struct AssetWrite {
+    project_id: String,
+    seq: u64,
+    base_digest: Option<String>,
+    digest: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct WorkbenchCache {
+    snapshot: Option<Arc<ProjectSnapshot>>,
+    writes: Arc<BTreeMap<String, AssetWrite>>,
+    assets_dirty: bool,
+    hierarchy_profile: Option<ProjectProfileKind>,
+    #[cfg(test)]
+    file_builds: usize,
+    #[cfg(test)]
+    asset_builds: usize,
+    #[cfg(test)]
+    asset_hashes: usize,
+}
+
 /// Complete state of the collapsible left Workbench drawer.
 #[derive(Clone, Debug)]
 pub struct WorkbenchUiState {
+    cache: WorkbenchCache,
     pub open: bool,
     pub tab: WorkbenchTab,
     pub files: Vec<WorkbenchFileEntry>,
@@ -120,6 +154,7 @@ pub struct WorkbenchUiState {
 impl Default for WorkbenchUiState {
     fn default() -> Self {
         Self {
+            cache: WorkbenchCache::default(),
             open: false,
             tab: WorkbenchTab::Files,
             files: Vec::new(),
@@ -212,30 +247,119 @@ fn collect_widget_hierarchy(
 }
 
 impl WorkbenchUiState {
+    pub fn note_asset_write(&mut self, revision: &ProjectRevision, rel: &str, bytes: &[u8]) {
+        #[cfg(test)]
+        {
+            self.cache.asset_hashes += 1;
+        }
+        let digest = sha256_bytes_hex(bytes);
+        let writes = Arc::make_mut(&mut self.cache.writes);
+        if revision.assets.get(rel) == Some(&digest) {
+            writes.remove(rel);
+        } else {
+            writes.insert(
+                rel.to_owned(),
+                AssetWrite {
+                    project_id: revision.project_id.clone(),
+                    seq: revision.seq,
+                    base_digest: revision.assets.get(rel).cloned(),
+                    digest,
+                },
+            );
+        }
+        self.cache.assets_dirty = true;
+    }
+
     /// Synchronize visible project files (strictly excluding `.forge/`) and managed `assets/`.
     pub fn sync_from_project(&mut self, project: &ForgeProject) {
+        let rev = &project.revision;
+        let previous = self.cache.snapshot.as_deref();
+        let same_project = previous.filter(|p| {
+            p.root == project.roots.root
+                && p.revision.project_id == rev.project_id
+                && p.revision.schema_id == rev.schema_id
+        });
+        if previous.is_some() && same_project.is_none() {
+            self.cache.writes = Arc::default();
+            self.tracked_generations.clear();
+            self.last_imported_rel = None;
+        }
+        // Reopening after an external edit can change digests without advancing seq.
+        let same_files = same_project.is_some_and(|p| p.revision.files == rev.files);
+        let same_seq = same_project.is_some_and(|p| p.revision.seq == rev.seq);
+        let same_generations =
+            same_project.is_some_and(|p| p.generations == self.tracked_generations);
+        let same_assets = !self.cache.assets_dirty
+            && (same_seq || self.cache.writes.is_empty())
+            && same_project.is_some_and(|p| {
+                p.asset_count == project.asset_files.len() && p.revision.assets == rev.assets
+            });
+        if same_files && same_assets && same_seq && same_generations {
+            return;
+        }
+        if !same_files {
+            self.rebuild_files(project);
+        } else if !same_seq && !self.editor_dirty {
+            // Undo/redo may discard an editor draft even on an asset-only revision.
+            if let Some(source) = self
+                .editor_rel_path
+                .as_ref()
+                .and_then(|rel| project.source_files.get(rel))
+            {
+                self.editor_buffer.clone_from(source);
+            }
+        }
+        if !same_assets {
+            self.rebuild_assets(project);
+        } else if !same_generations {
+            for row in &mut self.assets {
+                row.live_generation = self.tracked_generations.get(&row.rel_path).copied();
+            }
+        }
+        if !same_files || !same_seq {
+            self.cache.hierarchy_profile = None;
+        }
+        self.cache.snapshot = Some(Arc::new(ProjectSnapshot {
+            root: project.roots.root.clone(),
+            revision: rev.clone(),
+            asset_count: project.asset_files.len(),
+            generations: self.tracked_generations.clone(),
+        }));
+    }
+
+    fn rebuild_files(&mut self, project: &ForgeProject) {
+        #[cfg(test)]
+        {
+            self.cache.file_builds += 1;
+        }
+        let mut symbols = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for entry in &project.source_index.entries {
+            if !entry.key.decl.trim().is_empty()
+                && !matches!(entry.kind, SourceEntryKind::Handler { .. })
+            {
+                symbols
+                    .entry(&entry.span.rel_path)
+                    .or_default()
+                    .insert(&entry.key.decl);
+            }
+        }
         let mut files = Vec::new();
         for (rel, content) in &project.source_files {
             if rel.starts_with(".forge/") || rel.contains("/.forge/") {
                 continue;
             }
-            let mut syms = BTreeSet::new();
-            for entry in &project.source_index.entries {
-                if entry.span.rel_path == *rel
-                    && !entry.key.decl.trim().is_empty()
-                    && !matches!(entry.kind, SourceEntryKind::Handler { .. })
-                {
-                    syms.insert(entry.key.decl.clone());
-                }
-            }
             let preview_snippet = content.lines().take(8).collect::<Vec<_>>().join("\n");
             files.push(WorkbenchFileEntry {
                 rel_path: rel.clone(),
-                symbols: syms.into_iter().collect(),
+                symbols: symbols
+                    .remove(rel.as_str())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
                 preview_snippet,
             });
         }
-        files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         if files.is_empty() {
             self.selected_file_idx = 0;
             if !self.editor_dirty {
@@ -261,13 +385,46 @@ impl WorkbenchUiState {
             }
         }
         self.files = files;
+    }
 
+    fn rebuild_assets(&mut self, project: &ForgeProject) {
+        #[cfg(test)]
+        {
+            self.cache.asset_builds += 1;
+        }
+        let rev = &project.revision;
+        let writes = Arc::make_mut(&mut self.cache.writes);
+        writes.retain(|rel, w| {
+            w.project_id == rev.project_id
+                && w.seq == rev.seq
+                && w.base_digest.as_ref() == rev.assets.get(rel)
+                && project.asset_files.contains_key(rel)
+        });
         let mut assets = Vec::new();
         for (rel, bytes) in &project.asset_files {
             if rel.starts_with(".forge/") || rel.contains("/.forge/") {
                 continue;
             }
-            let digest = sha256_hex(bytes);
+            let digest = if let Some(write) = writes.get(rel) {
+                &write.digest
+            } else if let Some(digest) = rev.assets.get(rel) {
+                digest
+            } else {
+                // An in-memory asset may predate the first revision containing it.
+                #[cfg(test)]
+                {
+                    self.cache.asset_hashes += 1;
+                }
+                &writes
+                    .entry(rel.clone())
+                    .or_insert_with(|| AssetWrite {
+                        project_id: rev.project_id.clone(),
+                        seq: rev.seq,
+                        base_digest: None,
+                        digest: sha256_bytes_hex(bytes),
+                    })
+                    .digest
+            };
             let sha256_prefix = digest.chars().take(12).collect();
             assets.push(WorkbenchAssetEntry {
                 rel_path: rel.clone(),
@@ -276,8 +433,30 @@ impl WorkbenchUiState {
                 live_generation: self.tracked_generations.get(rel).copied(),
             });
         }
-        assets.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         self.assets = assets;
+        self.cache.assets_dirty = false;
+    }
+
+    /// Hidden drawers defer all work until opened. Explicit commands may still
+    /// use `sync_from_project` or `sync_runtime_panels` unconditionally.
+    pub fn sync_visible_panels(
+        &mut self,
+        session: &mut ForgeAppSession,
+        memory: Option<&ProjectMemoryStore>,
+    ) -> bool {
+        if !self.open || session.dispatcher.mode == InteractionMode::Play {
+            self.cache.hierarchy_profile = None;
+            return false;
+        }
+        self.sync_from_project(&session.project);
+        if self.cache.hierarchy_profile == Some(session.live.profile) {
+            self.sync_hierarchy_selection(session);
+        } else {
+            self.sync_hierarchy(session);
+            self.cache.hierarchy_profile = Some(session.live.profile);
+        }
+        self.sync_memory(memory);
+        true
     }
 
     pub fn sync_runtime_panels(
@@ -426,6 +605,12 @@ impl WorkbenchUiState {
             }
         }
 
+        self.hierarchy_nodes = nodes;
+        self.sync_hierarchy_selection(session);
+    }
+
+    fn sync_hierarchy_selection(&mut self, session: &ForgeAppSession) {
+        let nodes = &self.hierarchy_nodes;
         self.selected_hierarchy_idx = session.selection.as_ref().and_then(|selection| {
             if let Some(key) = &selection.source_key {
                 if let Some(idx) = nodes
@@ -441,7 +626,6 @@ impl WorkbenchUiState {
             let name = selection.instance_path.last()?;
             nodes.iter().position(|node| node.instance_name == *name)
         });
-        self.hierarchy_nodes = nodes;
     }
 
     pub fn sync_memory(&mut self, memory: Option<&ProjectMemoryStore>) {
@@ -449,6 +633,19 @@ impl WorkbenchUiState {
             self.memory_entries.clear();
             return;
         };
+        if self.memory_entries.len() == store.list().len()
+            && self
+                .memory_entries
+                .iter()
+                .zip(store.list())
+                .all(|(row, p)| {
+                    row.id == p.id
+                        && row.text == p.text
+                        && row.confirmed_at_seq == p.confirmed_at_seq
+                })
+        {
+            return;
+        }
         let prev_drafts: BTreeMap<String, String> = self
             .memory_entries
             .iter()
@@ -470,6 +667,7 @@ impl WorkbenchUiState {
     }
 
     pub fn select_file(&mut self, project: &ForgeProject, idx: usize) {
+        self.sync_from_project(project);
         if self.editor_dirty {
             self.editor_status = "Save or revert the current draft before switching files.".into();
             return;
@@ -509,6 +707,14 @@ impl WorkbenchUiState {
     ) -> Result<bool, ForgeAppError> {
         if session.dispatcher.mode == InteractionMode::Play {
             return Err(ForgeAppError::DisallowedInPlayMode);
+        }
+        // A scripted edit can precede the first layout of the drawer.
+        if self.editor_dirty && self.editor_rel_path.is_none() && self.cache.snapshot.is_none() {
+            self.sync_from_project(&session.project);
+            self.editor_rel_path = self
+                .files
+                .get(self.selected_file_idx)
+                .map(|file| file.rel_path.clone());
         }
         let Some(rel_path) = self.editor_rel_path.clone() else {
             self.editor_error = Some("No source file selected.".to_string());
@@ -1087,4 +1293,132 @@ fn find_view3d_closing_brace(src: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = include_str!("../../../fixtures/plan001/counter/src/front/app.at");
+    const FILE: &str = "src/front/app.at";
+    const ASSET: &str = "assets/tile.bin";
+
+    fn project_dir(root: &Path) {
+        fs::create_dir_all(root.join("src/front")).unwrap();
+        fs::create_dir_all(root.join("assets")).unwrap();
+        fs::write(root.join(FILE), APP).unwrap();
+        fs::write(root.join(ASSET), b"icon").unwrap();
+    }
+
+    #[test]
+    fn plan047_hidden_workbench_defers_refresh_and_preserves_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        project_dir(dir.path());
+        let mut session = ForgeAppSession::open(dir.path()).unwrap();
+        let mut ui = WorkbenchUiState::default();
+        assert!(!ui.sync_visible_panels(&mut session, None));
+        assert_eq!((ui.cache.file_builds, ui.cache.asset_builds), (0, 0));
+        ui.open = true;
+        for _ in 0..16 {
+            assert!(ui.sync_visible_panels(&mut session, None));
+        }
+        assert_eq!((ui.cache.file_builds, ui.cache.asset_builds), (1, 1));
+        assert_eq!(ui.cache.asset_hashes, 0);
+        assert_eq!(ui.files[0].symbols, ["App"]);
+        assert!(!ui.hierarchy_nodes.is_empty());
+        ui.set_editor_buffer("unfinished draft".into());
+        ui.memory_new_draft = "memory draft".into();
+        ui.open = false;
+        let seq = session.project.revision.seq;
+        let next = format!("// externally edited\n{APP}");
+        fs::write(dir.path().join(FILE), &next).unwrap();
+        session.project.reload_from_disk().unwrap();
+        assert_eq!(session.project.revision.seq, seq);
+        assert!(!ui.sync_visible_panels(&mut session, None));
+        assert_eq!(ui.cache.file_builds, 1);
+        ui.open = true;
+        assert!(ui.sync_visible_panels(&mut session, None));
+        assert_eq!((ui.cache.file_builds, ui.cache.asset_builds), (2, 1));
+        assert!(ui.files[0]
+            .preview_snippet
+            .starts_with("// externally edited"));
+        assert_eq!(ui.editor_buffer, "unfinished draft");
+        assert_eq!(ui.memory_new_draft, "memory draft");
+        ui.revert_editor(&session.project);
+        assert_eq!(ui.editor_buffer, next);
+        session.set_mode(InteractionMode::Play);
+        assert!(!ui.sync_visible_panels(&mut session, None));
+        session.close();
+    }
+
+    #[test]
+    fn plan047_asset_cache_tracks_generations_and_direct_tool_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        project_dir(dir.path());
+        let mut project = ForgeProject::open(dir.path()).unwrap();
+        let mut ui = WorkbenchUiState::default();
+        ui.sync_from_project(&project);
+        let original = project.revision.clone();
+        assert_eq!(ui.assets[0].sha256_prefix, &original.assets[ASSET][..12]);
+        for generation in [1, 2] {
+            ui.tracked_generations.insert(ASSET.into(), generation);
+            ui.sync_from_project(&project);
+            assert_eq!(ui.assets[0].live_generation, Some(generation));
+        }
+        ui.tracked_generations.remove(ASSET);
+        ui.sync_from_project(&project);
+        assert_eq!(ui.assets[0].live_generation, None);
+        assert_eq!(ui.cache.asset_builds, 1);
+        assert_eq!(ui.cache.asset_hashes, 0);
+        assert_eq!(ui.cache.file_builds, 1);
+        let changed = b"hero";
+        ui.note_asset_write(&project.revision, ASSET, changed);
+        project.asset_files.insert(ASSET.into(), changed.to_vec());
+        ui.sync_from_project(&project);
+        assert_eq!(ui.assets[0].sha256_prefix, &sha256_bytes_hex(changed)[..12]);
+        assert_eq!(project.revision, original);
+        let builds = ui.cache.asset_builds;
+        for _ in 0..16 {
+            ui.sync_from_project(&project);
+        }
+        assert_eq!(ui.cache.asset_builds, builds);
+        assert_eq!(ui.cache.asset_hashes, 1);
+
+        fs::write(dir.path().join(ASSET), b"redo").unwrap();
+        project.reload_from_disk().unwrap();
+        assert_eq!(original.seq, project.revision.seq);
+        ui.sync_from_project(&project);
+        assert_eq!(
+            ui.assets[0].sha256_prefix,
+            &project.revision.assets[ASSET][..12]
+        );
+        assert!(ui.cache.writes.is_empty());
+        assert_eq!(ui.cache.asset_hashes, 1);
+    }
+
+    #[test]
+    fn plan047_project_switch_isolates_equal_ids_and_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a/game");
+        let b = dir.path().join("b/game");
+        project_dir(&a);
+        project_dir(&b);
+        let mut first = ForgeProject::open(&a).unwrap();
+        let second = ForgeProject::open(&b).unwrap();
+        assert_eq!(first.revision, second.revision);
+        let mut ui = WorkbenchUiState::default();
+        ui.sync_from_project(&first);
+        ui.note_asset_write(&first.revision, ASSET, b"mine");
+        first.asset_files.insert(ASSET.into(), b"mine".to_vec());
+        ui.tracked_generations.insert(ASSET.into(), 4);
+        ui.sync_from_project(&first);
+        ui.sync_from_project(&second);
+        assert_eq!(ui.cache.file_builds, 2);
+        assert_eq!(
+            ui.assets[0].sha256_prefix,
+            &second.revision.assets[ASSET][..12]
+        );
+        assert_eq!(ui.assets[0].live_generation, None);
+        assert!(ui.cache.writes.is_empty());
+    }
 }

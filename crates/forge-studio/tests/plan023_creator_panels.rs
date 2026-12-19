@@ -379,6 +379,7 @@ fn v_ai_scope_selector_and_memory_manager() {
         rt.set_provider_override(provider as Arc<dyn AgentPort>);
 
         // Switch AI bar to GeneratorRule and ask AI -> confirmation gate must block dispatch.
+        rt.workbench.sync_hierarchy(&mut rt.session);
         let button = rt
             .workbench
             .hierarchy_nodes

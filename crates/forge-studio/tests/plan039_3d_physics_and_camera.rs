@@ -254,6 +254,7 @@ fn v_studio_3d_play_movement_camera_follow_and_edit_restore() {
                 id: "mode-edit".into(),
             },
         );
+        rt.workbench.sync_hierarchy(&mut rt.session);
         if let Some(idx) = rt
             .workbench
             .hierarchy_nodes

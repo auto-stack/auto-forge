@@ -22,29 +22,8 @@ fn spawn_8mb<F: FnOnce() + Send + 'static>(f: F) {
         .unwrap();
 }
 
-fn target_debug_dir() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("target")
-        })
-        .join("debug")
-}
-
-fn ensure_player_exe() -> PathBuf {
-    let candidate = target_debug_dir().join("forge-player.exe");
-    assert!(
-        candidate.is_file(),
-        "Missing {}. Prepare with cargo build -p forge-player before integration tests.",
-        candidate.display()
-    );
-    candidate
-}
+mod common;
+use common::ensure_player_exe;
 
 fn assert_png_rich(label: &str, png_bytes: &[u8], min_distinct_rgb: usize) {
     let img = image::load_from_memory(png_bytes)

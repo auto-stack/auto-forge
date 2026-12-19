@@ -50,6 +50,6 @@
 | [044](044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | r1 | execution_done 4/4 |
 | [045](045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | r1 | execution_done 4/4 |
 | [046](046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | r1 | execution_done 4/4 |
-| [047](047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | r1 | drafting 0/4 |
+| [047](047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | r1 | execution_done 4/4 |
 
 一个Plan一仓一权威树；阶段fold不冒全包完成；不建junction/symlink。材料按Plan/repo唯一scope，在途受保护，merge摘要折Plan后清自有scope/fresh wt-guard clean清树；不得删除同号其他仓scope。新Spec只在真实交付时沉淀，当前不创建canonical实现声明。

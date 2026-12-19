@@ -1,6 +1,8 @@
 //! GPU compositor owning `GpuDevice`, `IcedSurface`s, `PortalQuadPipeline`, `FullScreenBlit`,
 //! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
+mod redraw;
+
 use crate::canvas2d::{apply_gizmo_2d_drag, world_to_canvas, Gizmo2dDrag};
 use crate::cli::StudioCliArgs;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
@@ -297,14 +299,12 @@ impl StudioShell {
 
     /// Release any open workspace session + GPU 3D viewport and return to Launcher.
     pub fn return_to_launcher(&mut self, compositor: &mut StudioCompositor) {
-        if let Some(rt) = self.runtime.take() {
-            rt.session.close();
-        }
+        let error = self.close_workspace().err();
         self.clear_pending_trial();
         compositor.clear_view3d();
         self.launcher_ui.show_projects = false;
         self.launcher_ui.show_settings = false;
-        self.launcher_ui.status_message.clear();
+        self.launcher_ui.status_message = error.unwrap_or_default();
         self.launcher_ui
             .sync_from_stores(&self.settings, self.recents.entries());
     }
@@ -729,9 +729,18 @@ impl StudioShell {
         }
     }
 
+    fn close_workspace(&mut self) -> Result<(), String> {
+        let Some(mut rt) = self.runtime.take() else {
+            return Ok(());
+        };
+        let saved = rt.flush_app_timers();
+        rt.session.close();
+        saved.map_err(|e| format!("Could not save app timers: {e}"))
+    }
+
     pub fn close(mut self) {
-        if let Some(rt) = self.runtime.take() {
-            rt.session.close();
+        if let Err(error) = self.close_workspace() {
+            eprintln!("{error}");
         }
     }
 }
@@ -1293,6 +1302,7 @@ impl StudioCompositor {
         events: &[Event],
         cursor: mouse::Cursor,
     ) {
+        self.product_surface.last_change = Default::default();
         let _ = self.studio_surface.frame(launcher_ui, events, cursor);
         let mut encoder =
             self.gpu
@@ -1350,19 +1360,23 @@ impl StudioCompositor {
         };
         let draw_3d_play_hud = has_view3d
             && runtime.session.dispatcher.mode == InteractionMode::Play
-            && (runtime.play_hud_summary.is_some()
+            && (runtime.product_ui.play_hud_line.is_some()
                 || runtime.product_ui.play_3d_banner.is_some()
                 || runtime.play_debug.enabled);
         if !has_view3d || draw_3d_play_hud {
             let _ = self
                 .product_surface
                 .frame(&mut runtime.product_ui, product_events, cursor);
+        } else {
+            self.product_surface.last_change = Default::default();
         }
         self.refresh_toolkit_anchor(runtime);
         if runtime.overlay_drawn() {
             let _ = self
                 .studio_surface
                 .frame(&mut runtime.overlay_ui, studio_events, cursor);
+        } else {
+            self.studio_surface.last_change = Default::default();
         }
 
         let mut encoder =
@@ -1833,16 +1847,14 @@ pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
         pending_studio_events: Vec::new(),
         pressed_keys: BTreeSet::new(),
         last_play_tick: None,
+        schedule: redraw::FrameSchedule::default(),
+        cursor_inside: false,
         left_painting_tiles: false,
     };
     let event_loop = EventLoop::new().map_err(|e| StudioError::EventLoop(e.to_string()))?;
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| StudioError::EventLoop(e.to_string()))?;
-    if let Some(shell) = app.shell.take() {
-        shell.close();
-    }
-    Ok(())
+    let result = event_loop.run_app(&mut app);
+    app.close_shell();
+    result.map_err(|e| StudioError::EventLoop(e.to_string()))
 }
 
 pub fn winit_key_to_iced(
@@ -1918,6 +1930,8 @@ struct WindowedStudioApp {
     pending_studio_events: Vec<Event>,
     pressed_keys: BTreeSet<String>,
     last_play_tick: Option<Instant>,
+    schedule: redraw::FrameSchedule,
+    cursor_inside: bool,
     left_painting_tiles: bool,
 }
 
@@ -2307,6 +2321,7 @@ impl WindowedStudioApp {
 
 impl ApplicationHandler for WindowedStudioApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.schedule.invalidate();
         if self.window.is_some() {
             return;
         }
@@ -2342,11 +2357,10 @@ impl ApplicationHandler for WindowedStudioApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        self.schedule.note_event(&event);
         match event {
             WindowEvent::CloseRequested => {
-                if let Some(shell) = self.shell.take() {
-                    shell.close();
-                }
+                self.close_shell();
                 event_loop.exit();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -2367,7 +2381,10 @@ impl ApplicationHandler for WindowedStudioApp {
                     }
                 }
             }
+            WindowEvent::CursorEntered { .. } => self.cursor_inside = true,
+            WindowEvent::CursorLeft { .. } => self.cursor_inside = false,
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_inside = true;
                 let next = [position.x as f32, position.y as f32];
                 let dx = next[0] - self.last_cursor[0];
                 let dy = next[1] - self.last_cursor[1];
@@ -2711,140 +2728,13 @@ impl ApplicationHandler for WindowedStudioApp {
                     self.send_to(self.keyboard_receiver(), event);
                 }
             }
-            WindowEvent::RedrawRequested => {
-                self.ime.committed = None;
-                let receiver = self.keyboard_receiver();
-                let (Some(comp), Some(shell), Some(target), Some(blit), Some(win)) = (
-                    self.compositor.as_mut(),
-                    self.shell.as_mut(),
-                    self.target.as_mut(),
-                    self.blit.as_ref(),
-                    self.window.as_ref(),
-                ) else {
-                    return;
-                };
-                let scale = win.scale_factor() as f32;
-                let logical_cursor = mouse::Cursor::Available(iced_wgpu::core::Point::new(
-                    self.cursor[0] / scale,
-                    self.cursor[1] / scale,
-                ));
-                let prod_events = std::mem::take(&mut self.pending_product_events);
-                let stud_events = std::mem::take(&mut self.pending_studio_events);
-                let before = shell.input_context();
-                // Batched events can include a focus transfer before this draw.
-                comp.product_surface.focus_allowed =
-                    prod_events.is_empty() || receiver == ActivePointerTarget::ProductSurface;
-                comp.studio_surface.focus_allowed =
-                    stud_events.is_empty() || receiver == ActivePointerTarget::StudioOverlay;
-                if let Some(rt) = shell.runtime.as_mut() {
-                    if rt.session.dispatcher.mode == InteractionMode::Play
-                        && matches!(
-                            rt.session.live.profile,
-                            ProjectProfileKind::Scene2D | ProjectProfileKind::View3d
-                        )
-                    {
-                        let now = Instant::now();
-                        let dt = self
-                            .last_play_tick
-                            .map(|prev| now.duration_since(prev).as_secs_f32())
-                            .unwrap_or(1.0 / 60.0)
-                            .clamp(0.001, 0.05);
-                        self.last_play_tick = Some(now);
-                        rt.step_play_frame(dt, &self.pressed_keys);
-                    } else if rt.anim_studio.modal_open && rt.anim_studio.playing {
-                        let now = Instant::now();
-                        let dt = self
-                            .last_play_tick
-                            .map(|prev| now.duration_since(prev).as_secs_f32())
-                            .unwrap_or(1.0 / 60.0)
-                            .clamp(0.001, 0.05);
-                        self.last_play_tick = Some(now);
-                        rt.anim_studio.step_preview(dt);
-                        rt.sync_surfaces();
-                    } else if rt.session.live.profile == ProjectProfileKind::UiWidget
-                        && rt.app_data.has_running_timers()
-                    {
-                        let now = Instant::now();
-                        let dt = self
-                            .last_play_tick
-                            .map(|prev| now.duration_since(prev).as_secs_f32())
-                            .unwrap_or(1.0 / 60.0)
-                            .clamp(0.001, 0.25);
-                        self.last_play_tick = Some(now);
-                        let _ = rt.tick_app_timers(dt);
-                    } else {
-                        self.last_play_tick = None;
-                    }
-                    if rt.overlay_drawn() {
-                        comp.render_frame(rt, &prod_events, &stud_events, logical_cursor);
-                    } else {
-                        comp.render_frame(rt, &prod_events, &[], logical_cursor);
-                    }
-                } else {
-                    comp.render_launcher_frame(
-                        &mut shell.launcher_ui,
-                        &stud_events,
-                        logical_cursor,
-                    );
-                }
-                shell.process_pending_commands(comp);
-                let changed_context = before != shell.input_context();
-                if before.0.is_none() && shell.runtime.is_some() {
-                    shell.update_logical_size(comp.width, comp.height, scale);
-                }
-                let caret = match receiver {
-                    ActivePointerTarget::ProductSurface => comp.product_surface.caret_rect(),
-                    ActivePointerTarget::StudioOverlay => comp.studio_surface.caret_rect(),
-                    ActivePointerTarget::ViewportPick => None,
-                };
-                if !changed_context {
-                    if self.ime.allowed != caret.is_some() {
-                        win.set_ime_allowed(caret.is_some());
-                        self.ime = WindowIme {
-                            allowed: caret.is_some(),
-                            ..Default::default()
-                        };
-                    }
-                    if let Some(caret) = caret {
-                        win.set_ime_cursor_area(
-                            winit::dpi::LogicalPosition::new(caret.x, caret.y),
-                            winit::dpi::LogicalSize::new(
-                                caret.width.max(1.0),
-                                caret.height.max(1.0),
-                            ),
-                        );
-                    }
-                }
-                let _ = target.present_frame(&comp.gpu, |view| {
-                    let mut encoder =
-                        comp.gpu
-                            .device()
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("forge-studio window blit"),
-                            });
-                    blit.blit(
-                        comp.gpu.device(),
-                        &mut encoder,
-                        view,
-                        comp.composite_target.view(),
-                    );
-                    comp.gpu.queue().submit([encoder.finish()]);
-                });
-                if changed_context {
-                    self.reset_input();
-                }
-            }
+            WindowEvent::RedrawRequested => self.draw_window(),
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(w) = &self.window {
-            w.request_redraw();
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + Duration::from_millis(16),
-        ));
+        self.wait_for_work(event_loop);
     }
 }
 

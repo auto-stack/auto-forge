@@ -4,6 +4,7 @@
 mod input;
 
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
+use crate::AppDataCheckpoint;
 use crate::{
     check_non_blank_png, is_player_cell_solid, parse_player_cell_key, seed_app_data_path,
     BundleUiPresentation, BundleWidgetNode, ColdAppDataStore, ColdCollectibleKind,
@@ -12,7 +13,7 @@ use crate::{
     SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
-use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
+use agp::host::iced_surface::{IcedSurface, SurfaceChange, SurfaceElement, SurfaceUi};
 use agp::render2d::tileset::TileSetV2;
 use agp::renderer::capture::capture_png;
 use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
@@ -115,7 +116,26 @@ pub struct PlayerIcedUi {
     pub(crate) gameplay_hud: Option<String>,
     pub(crate) camera_pan: Option<[f32; 2]>,
     pub(crate) app_data: ColdAppDataStore,
-    pub(crate) app_data_path: PathBuf,
+    app_checkpoint: AppDataCheckpoint,
+}
+
+impl PlayerIcedUi {
+    fn advance_timers(&mut self, last_tick: &mut Option<Instant>, now: Instant) {
+        if !self.app_data.has_running_timers() {
+            *last_tick = None;
+            return;
+        }
+        let Some(previous) = last_tick.replace(now) else {
+            return;
+        };
+        let dt = now.saturating_duration_since(previous).as_secs_f32();
+        let (_, due) = self.app_checkpoint.tick(&mut self.app_data, dt);
+        if due {
+            if let Err(err) = self.app_checkpoint.flush(&self.app_data) {
+                eprintln!("App timer checkpoint failed: {err}");
+            }
+        }
+    }
 }
 
 fn wrap_player_box<'a, M: 'a>(
@@ -830,37 +850,35 @@ impl SurfaceUi for PlayerIcedUi {
     }
 
     fn update(&mut self, message: Self::Message) {
-        match message {
-            PlayerUiMsg::TriggerHandler(msg) => {
-                if msg.starts_with('@') {
-                    if self.app_data.dispatch_action(&msg, &mut self.input_fields) {
-                        let _ = self.app_data.save(&self.app_data_path);
-                    }
-                } else {
-                    self.pending_dispatches.push(msg);
-                }
+        let changed = match message {
+            PlayerUiMsg::TriggerHandler(msg) if !msg.starts_with('@') => {
+                self.pending_dispatches.push(msg);
+                false
             }
             PlayerUiMsg::InputChanged(field, val) => {
                 self.input_fields.insert(field.clone(), val.clone());
                 self.app_data.set_str(&field, &val);
-                let _ = self.app_data.save(&self.app_data_path);
+                true
             }
-            PlayerUiMsg::AppAction(act) => {
-                if self.app_data.dispatch_action(&act, &mut self.input_fields) {
-                    let _ = self.app_data.save(&self.app_data_path);
-                }
+            PlayerUiMsg::TriggerHandler(act) | PlayerUiMsg::AppAction(act) => {
+                self.app_data.dispatch_action(&act, &mut self.input_fields)
             }
             PlayerUiMsg::ToggleBool(field, val) => {
                 self.app_data.set_bool(&field, val);
-                let _ = self.app_data.save(&self.app_data_path);
+                true
             }
             PlayerUiMsg::SliderChanged(field, val) => {
                 self.app_data.set_f32(&field, val);
-                let _ = self.app_data.save(&self.app_data_path);
+                true
             }
             PlayerUiMsg::SelectChanged(field, val) => {
                 self.app_data.set_str(&field, &val);
-                let _ = self.app_data.save(&self.app_data_path);
+                true
+            }
+        };
+        if changed {
+            if let Err(err) = self.app_checkpoint.save_changes(&self.app_data) {
+                eprintln!("App data save failed: {err}");
             }
         }
     }
@@ -1416,7 +1434,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         height,
     } = spec;
     let app_data_path = seed_app_data_path(&bundle_dir, data_file.as_deref());
-    let app_data = ColdAppDataStore::load_or_default(&app_data_path);
+    let (app_data, app_checkpoint) = AppDataCheckpoint::load(&app_data_path);
     let n = frames.max(1);
     let (sprite_handles, mut _audio) = load_bundle_media(&bundle_dir);
     let mut events_dispatched = Vec::new();
@@ -1592,28 +1610,15 @@ pub(crate) fn run_offscreen_smoke_frames(
                 gameplay_hud: None,
                 camera_pan: None,
                 app_data,
-                app_data_path: app_data_path.clone(),
+                app_checkpoint,
             };
-            if !app_actions.is_empty() {
-                for act in &app_actions {
-                    if let Some((k, v)) =
-                        act.strip_prefix("@kv:set:").and_then(|s| s.split_once('='))
-                    {
-                        ui.app_data.set_str(k.trim(), v.trim());
-                        events_dispatched.push(act.clone());
-                    } else if ui.app_data.dispatch_action(act, &mut ui.input_fields) {
-                        events_dispatched.push(act.clone());
-                    }
-                }
-                let _ = ui.app_data.save(&ui.app_data_path);
-            }
-            if tick_secs > 0.0 {
-                let finished = ui.app_data.tick_timers(tick_secs);
-                if !finished.is_empty() {
-                    events_dispatched.push("timer_done".into());
-                }
-                let _ = ui.app_data.save(&ui.app_data_path);
-            }
+            ui.app_data.apply_app_script(
+                &mut ui.app_checkpoint,
+                &mut ui.input_fields,
+                &app_actions,
+                tick_secs,
+                &mut events_dispatched,
+            )?;
             if send_messages.is_empty() && app_actions.is_empty() && tick_secs <= 0.0 {
                 for idx in 0..n {
                     if idx == 1 {
@@ -1671,7 +1676,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 gameplay_hud: topdown.gameplay_hud(),
                 camera_pan: initial_pan,
                 app_data,
-                app_data_path,
+                app_checkpoint,
             };
             let mut replay = ReplayKeys::default();
             for f in 0..n {
@@ -1769,10 +1774,18 @@ pub fn run_windowed(
         height,
         debug_overlay,
     );
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| PlayerError::Runtime(format!("window event loop error: {e}")))?;
-    Ok(())
+    let result = event_loop.run_app(&mut app);
+    // The live UI owns current user data, including changes after the last checkpoint.
+    if let Some(WindowGfx::Iced { ui, .. }) = app.gfx.as_mut() {
+        if !ui.is_topdown {
+            ui.advance_timers(&mut app.last_tick, Instant::now());
+            let ui = ui.as_mut();
+            ui.app_checkpoint
+                .flush(&ui.app_data)
+                .map_err(PlayerError::Runtime)?;
+        }
+    }
+    result.map_err(|e| PlayerError::Runtime(format!("window event loop error: {e}")))
 }
 
 #[derive(Default)]
@@ -1916,6 +1929,51 @@ enum WindowGfx {
     },
 }
 
+#[derive(Default)]
+struct WidgetRedraw {
+    deadline: Option<Instant>,
+}
+
+impl WidgetRedraw {
+    fn invalidate(&mut self) {
+        self.deadline = Some(Instant::now());
+    }
+
+    fn after_frame(
+        &mut self,
+        start: Instant,
+        change: &SurfaceChange,
+        dispatched: bool,
+        timer: bool,
+        focused: bool,
+    ) {
+        self.deadline = if dispatched {
+            // Native handlers update texts after the surface has drawn this frame.
+            Some(start)
+        } else if change.redraw_requested {
+            Some(start + Duration::from_millis(16))
+        } else if timer {
+            Some(start + Duration::from_millis(200))
+        } else if focused && change.caret.is_some() {
+            Some(start + Duration::from_millis(500))
+        } else {
+            None
+        };
+    }
+
+    fn wait(&mut self, now: Instant) -> (bool, ControlFlow) {
+        match self.deadline {
+            Some(at) if at <= now => {
+                // An occluded window may not draw immediately. Request each frame only once.
+                self.deadline = None;
+                (true, ControlFlow::Wait)
+            }
+            Some(at) => (false, ControlFlow::WaitUntil(at)),
+            None => (false, ControlFlow::Wait),
+        }
+    }
+}
+
 struct WindowedPlayerApp {
     product_name: String,
     backend: OutputBackend,
@@ -1934,10 +1992,10 @@ struct WindowedPlayerApp {
     cam_target: Vec3,
     cam_dirty: bool,
     sprite_handles: BTreeMap<String, ImageHandle>,
-    app_data: ColdAppDataStore,
     app_data_path: PathBuf,
     _audio: AudioEngine,
     widget_input: input::WidgetInput,
+    widget_redraw: WidgetRedraw,
     cursor_inside: bool,
     pending_events: Vec<Event>,
     pressed_keys: HashSet<String>,
@@ -1960,7 +2018,6 @@ impl WindowedPlayerApp {
     ) -> Self {
         let (sprite_handles, audio) = load_bundle_media(&bundle_dir);
         let app_data_path = seed_app_data_path(&bundle_dir, data_file.as_deref());
-        let app_data = ColdAppDataStore::load_or_default(&app_data_path);
         let default_eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
         let cam_dist = default_eye.length().max(1.0);
         let cam_pitch = (default_eye.y / cam_dist).asin();
@@ -1983,10 +2040,10 @@ impl WindowedPlayerApp {
             cam_target: Vec3::ZERO,
             cam_dirty: false,
             sprite_handles,
-            app_data,
             app_data_path,
             _audio: audio,
             widget_input: input::WidgetInput::default(),
+            widget_redraw: WidgetRedraw::default(),
             cursor_inside: false,
             pending_events: Vec::new(),
             pressed_keys: HashSet::new(),
@@ -2036,6 +2093,7 @@ impl ApplicationHandler for WindowedPlayerApp {
             return;
         };
 
+        let (app_data, app_checkpoint) = AppDataCheckpoint::load(&self.app_data_path);
         let gfx = match rt {
             ColdRuntime::Scene3d(scene) => {
                 let Ok(target) = WindowTarget::new(scene.runtime.gpu(), win.clone(), pw, ph) else {
@@ -2095,8 +2153,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                     gameplay_draw: None,
                     gameplay_hud: None,
                     camera_pan: None,
-                    app_data: self.app_data.clone(),
-                    app_data_path: self.app_data_path.clone(),
+                    app_data,
+                    app_checkpoint,
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -2145,8 +2203,8 @@ impl ApplicationHandler for WindowedPlayerApp {
                         .gameplay_camera_config()
                         .0
                         .then(|| topdown.scout_world().unwrap_or([0.0, 0.0])),
-                    app_data: self.app_data.clone(),
-                    app_data_path: self.app_data_path.clone(),
+                    app_data,
+                    app_checkpoint,
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -2163,11 +2221,16 @@ impl ApplicationHandler for WindowedPlayerApp {
         let _ = SCENE3D_DEFAULT_EYE;
         self.window = Some(win);
         self.gfx = Some(gfx);
+        self.widget_redraw.invalidate();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if matches!(self.runtime.as_ref(), Some(ColdRuntime::Widget(_))) {
             match &event {
+                WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ThemeChanged(_)
+                | WindowEvent::Occluded(false) => self.widget_redraw.invalidate(),
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor = [position.x as f32, position.y as f32];
                     self.cursor_inside = true;
@@ -2183,6 +2246,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                 .widget_input
                 .route(&event, scale, &mut self.pending_events)
             {
+                self.widget_redraw.invalidate();
                 return;
             }
         }
@@ -2520,28 +2584,30 @@ impl ApplicationHandler for WindowedPlayerApp {
                         },
                         ColdRuntime::Widget(widget),
                     ) => {
+                        let start = Instant::now();
+                        ui.advance_timers(&mut self.last_tick, start);
+                        surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
+                        // Start the clock at the action, never charge a pause to the next run.
                         if ui.app_data.has_running_timers() {
-                            let now = Instant::now();
-                            let dt = self
-                                .last_tick
-                                .map(|prev| {
-                                    now.duration_since(prev).as_secs_f32().clamp(0.001, 0.25)
-                                })
-                                .unwrap_or(1.0 / 60.0);
-                            self.last_tick = Some(now);
-                            let finished = ui.app_data.tick_timers(dt);
-                            if !finished.is_empty() {
-                                let _ = ui.app_data.save(&ui.app_data_path);
-                            }
+                            self.last_tick.get_or_insert_with(Instant::now);
                         } else {
                             self.last_tick = None;
                         }
-                        surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         self.widget_input.sync_ime(win, surface.caret_rect());
-                        for msg in ui.pending_dispatches.drain(..) {
-                            let _ = widget.dispatch(&msg);
+                        let dispatched = !ui.pending_dispatches.is_empty();
+                        if dispatched {
+                            for msg in ui.pending_dispatches.drain(..) {
+                                let _ = widget.dispatch(&msg);
+                            }
+                            ui.texts = widget.read_texts().unwrap_or_default();
                         }
-                        ui.texts = widget.read_texts().unwrap_or_default();
+                        self.widget_redraw.after_frame(
+                            start,
+                            &surface.last_change,
+                            dispatched,
+                            ui.app_data.has_running_timers(),
+                            win.has_focus(),
+                        );
                         let _ = target.present_frame(gpu, |view| {
                             let mut encoder = gpu.device().create_command_encoder(
                                 &wgpu::CommandEncoderDescriptor {
@@ -2616,12 +2682,87 @@ impl ApplicationHandler for WindowedPlayerApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if matches!(self.runtime.as_ref(), Some(ColdRuntime::Widget(_))) {
+            let (draw, flow) = self.widget_redraw.wait(Instant::now());
+            if draw {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            event_loop.set_control_flow(flow);
+            return;
+        }
         if let Some(w) = &self.window {
             w.request_redraw();
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(
             Instant::now() + Duration::from_millis(16),
         ));
+    }
+}
+
+#[cfg(test)]
+mod plan047_player {
+    use super::*;
+
+    #[test]
+    fn plan047_widget_sleeps_until_input_and_native_dispatch_redraws_once() {
+        let mut redraw = WidgetRedraw::default();
+        let idle = SurfaceChange::default();
+        redraw.after_frame(Instant::now(), &idle, false, false, true);
+        assert_eq!(redraw.wait(Instant::now()), (false, ControlFlow::Wait));
+        redraw.invalidate();
+        let now = Instant::now();
+        assert_eq!(redraw.wait(now), (true, ControlFlow::Wait));
+        assert_eq!(redraw.wait(now), (false, ControlFlow::Wait));
+        redraw.after_frame(now, &idle, true, false, true);
+        assert_eq!(redraw.wait(now), (true, ControlFlow::Wait));
+        redraw.after_frame(now, &idle, false, false, true);
+        assert_eq!(redraw.wait(now), (false, ControlFlow::Wait));
+    }
+
+    #[test]
+    fn plan047_widget_prioritizes_animation_timer_and_focused_caret() {
+        let mut redraw = WidgetRedraw::default();
+        let mut change = SurfaceChange {
+            caret: Some(iced_wgpu::core::Rectangle::default()),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        redraw.after_frame(start, &change, false, false, false);
+        assert_eq!(redraw.wait(start), (false, ControlFlow::Wait));
+        for (animation, timer, delay) in [(false, false, 500), (false, true, 200), (true, true, 16)]
+        {
+            change.redraw_requested = animation;
+            redraw.after_frame(start, &change, false, timer, true);
+            let deadline = start + Duration::from_millis(delay);
+            assert_eq!(
+                redraw.wait(start),
+                (false, ControlFlow::WaitUntil(deadline))
+            );
+            assert_eq!(redraw.wait(deadline), (true, ControlFlow::Wait));
+        }
+    }
+
+    #[test]
+    fn plan047_verify_and_smoke_share_actions_and_tick_secs() {
+        let path =
+            std::env::temp_dir().join(format!("forge-player-047-{}.json", std::process::id()));
+        let (mut data, mut checkpoint) = AppDataCheckpoint::load(&path);
+        let mut events = Vec::new();
+        data.apply_app_script(
+            &mut checkpoint,
+            &mut BTreeMap::new(),
+            &["@timer:start:pomodoro:7200".into()],
+            7200.0,
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(events, ["@timer:start:pomodoro:7200", "timer_done"]);
+        let saved = ColdAppDataStore::load_or_default(&path);
+        assert_eq!(saved.timers["pomodoro"].completed_count, 1);
+        assert!(!saved.has_running_timers());
+        fs::remove_file(path).unwrap();
     }
 }
 

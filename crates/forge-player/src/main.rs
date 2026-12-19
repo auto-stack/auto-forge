@@ -3059,26 +3059,10 @@ pub(crate) struct ColdAppListItem {
     pub tag: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ColdAppTimerState {
-    pub duration_secs: f32,
-    pub remaining_secs: f32,
-    #[serde(default)]
-    pub running: bool,
-    #[serde(default)]
-    pub completed_count: u32,
-}
-
-impl Default for ColdAppTimerState {
-    fn default() -> Self {
-        Self {
-            duration_secs: 1500.0,
-            remaining_secs: 1500.0,
-            running: false,
-            completed_count: 0,
-        }
-    }
-}
+#[path = "../../app_timer.rs"]
+mod app_timer;
+use app_timer::{AppDataCheckpoint, AppTimerState as ColdAppTimerState};
+use ColdAppDataStore as AppDataStore;
 
 const COLD_TAG_CYCLE: &[&str] = &["Focus", "Work", "Study", "Personal", "UI", "App"];
 
@@ -3153,25 +3137,40 @@ pub(crate) fn seed_app_data_path(bundle_dir: &Path, data_file: Option<&Path>) ->
 }
 
 impl ColdAppDataStore {
-    pub fn load_or_default(path: &Path) -> Self {
-        let Ok(bytes) = fs::read(path) else {
-            return Self::default();
-        };
-        serde_json::from_slice::<Self>(&bytes)
-            .ok()
-            .filter(|d| d.schema == "forge.app_data.v1")
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("create app_data dir: {e}"))?;
+    /// Keep --verify and offscreen smoke scripts on the same single-save path.
+    fn apply_app_script(
+        &mut self,
+        checkpoint: &mut AppDataCheckpoint,
+        drafts: &mut BTreeMap<String, String>,
+        actions: &[String],
+        tick_secs: f32,
+        dispatched: &mut Vec<String>,
+    ) -> Result<(), PlayerError> {
+        let mut changed = false;
+        for action in actions {
+            if let Some((k, v)) = action
+                .strip_prefix("@kv:set:")
+                .and_then(|s| s.split_once('='))
+            {
+                self.set_str(k.trim(), v.trim());
+            } else if !self.dispatch_action(action, drafts) {
+                continue;
             }
+            dispatched.push(action.clone());
+            changed = true;
         }
-        let json =
-            serde_json::to_string_pretty(self).map_err(|e| format!("serialize app_data: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
+        if tick_secs.is_finite() && tick_secs > 0.0 && self.has_running_timers() {
+            if !self.tick_timers(tick_secs).is_empty() {
+                dispatched.push("timer_done".into());
+            }
+            changed = true;
+        }
+        if changed {
+            checkpoint
+                .save_changes(self)
+                .map_err(PlayerError::Runtime)?;
+        }
+        Ok(())
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
@@ -3254,63 +3253,6 @@ impl ColdAppDataStore {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    pub fn has_running_timers(&self) -> bool {
-        self.timers.values().any(|t| t.running)
-    }
-
-    pub fn tick_timers(&mut self, dt: f32) -> Vec<String> {
-        let step = if dt.is_finite() && dt > 0.0 {
-            dt.min(3600.0)
-        } else {
-            0.0
-        };
-        if step <= 0.0 {
-            return Vec::new();
-        }
-        let mut completed = Vec::new();
-        for (id, t) in &mut self.timers {
-            if !t.running {
-                continue;
-            }
-            t.remaining_secs = (t.remaining_secs - step).max(0.0);
-            if t.remaining_secs <= 0.001 {
-                t.running = false;
-                t.remaining_secs = t.duration_secs.max(1.0);
-                t.completed_count += 1;
-                completed.push(id.clone());
-            }
-        }
-        if !completed.is_empty() {
-            let cur = self
-                .kv
-                .get("sessions_done")
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .unwrap_or(0);
-            self.kv.insert(
-                "sessions_done".to_string(),
-                (cur + completed.len() as i64).to_string(),
-            );
-        }
-        completed
-    }
-
-    pub fn timer_mmss(&self, id: &str) -> String {
-        let secs = self
-            .timers
-            .get(id)
-            .map(|t| t.remaining_secs.ceil().max(0.0) as u32)
-            .unwrap_or(0);
-        format!("{:02}:{:02}", secs / 60, secs % 60)
-    }
-
-    pub fn timer_ratio(&self, id: &str) -> f32 {
-        let Some(t) = self.timers.get(id) else {
-            return 0.0;
-        };
-        let dur = t.duration_secs.max(1.0);
-        (1.0 - (t.remaining_secs / dur)).clamp(0.0, 1.0)
     }
 
     pub fn summary_line(&self) -> String {
@@ -3600,6 +3542,7 @@ fn run_verify_bundle(
     send_messages: &[String],
     data_file: Option<&Path>,
     app_actions: &[String],
+    tick_secs: f32,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, _ui_presentation) = load_bundle_metadata(bundle_dir)?;
     let mut rt = open_cold_runtime(
@@ -3612,7 +3555,7 @@ fn run_verify_bundle(
     let (texts, events_dispatched, tick_world) = match &mut rt {
         ColdRuntime::Widget(widget) => {
             let mut dispatched = Vec::new();
-            if send_messages.is_empty() {
+            if send_messages.is_empty() && app_actions.is_empty() && tick_secs <= 0.0 {
                 if let Some(first) = widget.handlers().into_iter().next() {
                     widget.dispatch(&first)?;
                     dispatched.push(first);
@@ -3623,21 +3566,16 @@ fn run_verify_bundle(
                     dispatched.push(msg.clone());
                 }
             }
-            if !app_actions.is_empty() {
+            if !app_actions.is_empty() || tick_secs > 0.0 {
                 let df_path = seed_app_data_path(bundle_dir, data_file);
-                let mut store = ColdAppDataStore::load_or_default(&df_path);
-                let mut drafts = BTreeMap::new();
-                for act in app_actions {
-                    if let Some((k, v)) =
-                        act.strip_prefix("@kv:set:").and_then(|s| s.split_once('='))
-                    {
-                        store.set_str(k.trim(), v.trim());
-                        dispatched.push(act.clone());
-                    } else if store.dispatch_action(act, &mut drafts) {
-                        dispatched.push(act.clone());
-                    }
-                }
-                let _ = store.save(&df_path);
+                let (mut store, mut checkpoint) = AppDataCheckpoint::load(&df_path);
+                store.apply_app_script(
+                    &mut checkpoint,
+                    &mut BTreeMap::new(),
+                    app_actions,
+                    tick_secs,
+                    &mut dispatched,
+                )?;
             }
             let texts = widget.read_texts()?;
             (texts, dispatched, None)
@@ -3843,8 +3781,9 @@ fn main() -> ExitCode {
         let send_msgs = args.send_messages.clone();
         let app_acts = args.app_actions.clone();
         let data_f = args.data_file.clone();
+        let tick_secs = args.tick_secs;
         let res = run_spawned("player-verify", move || {
-            run_verify_bundle(&dir, &send_msgs, data_f.as_deref(), &app_acts)
+            run_verify_bundle(&dir, &send_msgs, data_f.as_deref(), &app_acts, tick_secs)
         });
         return match res {
             Ok(rep) => {

@@ -1,0 +1,612 @@
+//! Editor surface state, visible panel dispatch and input drafts.
+
+use super::*;
+use iced::widget::column;
+
+/// Commands emitted by clicking interactive Studio overlay controls.
+#[derive(Clone, Debug)]
+pub enum StudioOverlayMsg {
+    ToggleCommands,
+    ToggleAiBar,
+    DismissToolkit,
+    SetMode(InteractionMode),
+    CycleThemeFamily,
+    ToggleThemeMode,
+    SelectThemeFamily(String),
+    SelectThemeMode(String),
+    SetTheme { family: String, mode: String },
+    ToggleInspector,
+    ToggleSettingsModal,
+    CloseSettingsModal,
+    AcceptPreview,
+    ExportAc,
+    ExportA2r,
+    ConfirmReset,
+    CancelReset,
+    ReturnHome,
+    Undo,
+    Redo,
+    InspectorDraftChanged(usize, String),
+    ApplyInspectorField(usize),
+    AiPromptChanged(String),
+    SetAiScopeTier(ScopeTier),
+    AskAi,
+    CancelAi,
+    AcceptAiProposal,
+    RejectAiProposal,
+    ConfirmScope,
+    FallbackSingleScope,
+    CancelScope,
+    TriggerSlot(usize),
+    UseSlotRecommendation(usize),
+    DeferSlot(usize),
+    AcceptSlotProposal(usize),
+    ToggleWorkbench,
+    SelectWorkbenchTab(WorkbenchTab),
+    SelectWorkbenchFile(usize),
+    SourceEditorChanged(String),
+    SourceEditorAction(text_editor::Action),
+    SourceEditorSave,
+    SourceEditorRevert,
+    JumpToDiagnostic(usize),
+    AskAiFixDiagnostics,
+    SelectHierarchyNode(usize),
+    MemoryNewDraftChanged(String),
+    AddMemoryEntry,
+    MemoryEntryDraftChanged(usize, String),
+    SaveMemoryEntry(usize),
+    DeleteMemoryEntry(usize),
+    RenameModuleChanged(String),
+    RenameOldChanged(String),
+    RenameNewChanged(String),
+    PreviewCrossFileRename,
+    ApplyCrossFileRename,
+    AssetSourceChanged(String),
+    BrowseAssetFile,
+    AssetKindChanged(AssetKind),
+    AssetRelPathChanged(String),
+    AssetLicenseChanged(String),
+    ImportAsset,
+    UndoLastAsset,
+    AuditionAsset(usize),
+    InsertGlbAsset(usize),
+    ToggleExportModal,
+    CloseExportModal,
+    ExportNameChanged(String),
+    ExportDirChanged(String),
+    BrowseExportDir,
+    ExportBackendSelected(OutputBackend),
+    BuildExportBundle,
+    CancelExport,
+    OpenExportDir,
+    ToggleStudiosMenu,
+    CloseStudiosMenu,
+    OpenTileSetStudio,
+    CloseTileSetStudio,
+    ToggleTileMapPaint,
+    CloseTileMapPaint,
+    SetTileTool(TileTool),
+    SelectTileId(u32),
+    SelectTileTerrain(u8),
+    SelectTileLayer(usize),
+    SetTileGridSize(u32),
+    SetAutoTileMode(AutoTileMode),
+    SetMotionMode2d(MotionMode2d),
+    ToggleSelectedTileSolid,
+    TileMapUndo,
+    TileMapRedo,
+    SaveTileSet,
+    SaveTileMap,
+    OpenAnimStudio,
+    CloseAnimStudio,
+    AnimTogglePlay,
+    AnimPrevFrame,
+    AnimNextFrame,
+    AnimToggleOnion,
+    AnimSetSpeed(f32),
+    AnimSetSliceGrid(u32, u32),
+    AnimSelectClip(usize),
+    AnimSetAiFrames(usize),
+    AnimAiPromptChanged(String),
+    AnimGenerateAiKeyframes,
+    SaveAnimDoc,
+    OpenCharFoundry,
+    CloseCharFoundry,
+    OpenWardrobeStudio,
+    CloseWardrobeStudio,
+    CharRandomize,
+    CharStepSeed(i64),
+    CharCycleFace,
+    CharCycleHair,
+    CharSetSkin(u8),
+    CharSetHairColor(u8),
+    CharSetEyeColor(u8),
+    CharSetBodyBuild(u8),
+    CharAdjustHeight(f32),
+    CharCycleFacing,
+    CharStepFrame,
+    CharBatchNpcs,
+    CharSelectChar(String),
+    SaveCharStudio,
+    GearSelectSlot(GearSlot),
+    GearEquipIndex(usize),
+    GearUnequipSlot,
+    GearPromptChanged(String),
+    GearGenerate,
+    GearSetTint(usize),
+    GearAdjustStat(&'static str, i32),
+    GearCycleQuality,
+    SaveWardrobeStudio,
+    OpenRigStudio,
+    CloseRigStudio,
+    RigSelectBone(usize),
+    RigSetTool(RigTool),
+    RigToggleWeights,
+    RigRotateBone(f32),
+    RigResizeBone(f32),
+    RigPaintWeightCenter,
+    RigResetPose,
+    RigSetSolver(RigIkSolver),
+    RigSetChain(&'static str),
+    RigNudgeIk(f32, f32),
+    RigSolveIk,
+    RigRecordKeyframe,
+    RigTogglePlay,
+    RigStepClip,
+    RigBakeToAnim,
+    SaveRigStudio,
+    OpenFxStudio,
+    CloseFxStudio,
+    FxSetPreset(Fx2dPresetKind),
+    FxSetTimeOfDay(f32),
+    FxToggleAmbient,
+    FxToggleDayNightAuto,
+    FxAddTorch,
+    FxClearExtraLights,
+    FxStepPreview,
+    SaveFxStudio,
+    OpenInputMapStudio,
+    CloseInputMapStudio,
+    InputSelectAction(String),
+    InputRebindTextChanged(String),
+    InputApplyRebind,
+    AudioToggleMute,
+    AudioTestEvent(String),
+    SaveInputAudioStudio,
+    OpenGameplay3dStudio,
+    CloseGameplay3dStudio,
+    Gameplay3dAddCrystal,
+    Gameplay3dRemoveCrystal,
+    Gameplay3dSetAtmosphere(Atmosphere3dPreset),
+    Gameplay3dCycleMaxHp,
+    Gameplay3dAdjustHazardSpeed(f32),
+    SaveGameplay3dStudio,
+    TogglePlayDebug,
+}
+
+/// Cloneable wrapper holding Iced `text_editor::Content` synchronized with `workbench.editor_buffer`.
+pub struct SourceEditorContent(pub text_editor::Content<iced_wgpu::Renderer>);
+
+impl Default for SourceEditorContent {
+    fn default() -> Self {
+        Self(text_editor::Content::new())
+    }
+}
+
+impl Clone for SourceEditorContent {
+    fn clone(&self) -> Self {
+        Self(text_editor::Content::with_text(&self.0.text()))
+    }
+}
+
+impl std::fmt::Debug for SourceEditorContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceEditorContent")
+            .field(&self.0.text().len())
+            .finish()
+    }
+}
+
+/// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
+#[derive(Clone, Debug)]
+pub struct StudioOverlayUi {
+    pub command_open: bool,
+    pub ai_open: bool,
+    pub anchor: Option<[f32; 4]>,
+    pub logical_size: [f32; 2],
+    pub tool_kind: crate::toolkit::ToolKind,
+    pub read_only: bool,
+    pub mode: InteractionMode,
+    pub theme_family: String,
+    pub theme_mode: String,
+    pub selected_summary: String,
+    pub inspector_properties: Vec<(String, String)>,
+    pub authoring: AuthoringUiState,
+    pub workbench: WorkbenchUiState,
+    pub source_editor: SourceEditorContent,
+    pub export_modal: ExportModalState,
+    pub export_status: String,
+    pub inspector_open: bool,
+    pub settings_open: bool,
+    pub studios_menu_open: bool,
+    pub tilemap: TileMapEditorState,
+    pub anim_studio: SpriteAnimStudioState,
+    pub char_studio: CharacterStudioState,
+    pub rig_studio: RigStudioState,
+    pub fx_studio: FxInputStudioState,
+    pub gameplay3d_studio: Gameplay3dStudioState,
+    pub has_selection: bool,
+    pub has_pending_preview: bool,
+    pub is_view3d: bool,
+    pub needs_reset_confirm: bool,
+    pub return_home_requested: bool,
+    pub(super) drafts_changed: bool,
+    pub pending_msg: Option<StudioOverlayMsg>,
+    pub pending_msgs: Vec<StudioOverlayMsg>,
+}
+
+impl Default for StudioOverlayUi {
+    fn default() -> Self {
+        Self {
+            command_open: false,
+            ai_open: false,
+            anchor: None,
+            logical_size: [1280., 720.],
+            tool_kind: Default::default(),
+            read_only: false,
+            mode: InteractionMode::Create,
+            theme_family: "stella".to_string(),
+            theme_mode: "dark".to_string(),
+            selected_summary: "No selection".to_string(),
+            inspector_properties: Vec::new(),
+            authoring: AuthoringUiState::default(),
+            workbench: WorkbenchUiState::default(),
+            source_editor: SourceEditorContent::default(),
+            export_modal: ExportModalState::default(),
+            export_status: String::new(),
+            inspector_open: false,
+            settings_open: false,
+            studios_menu_open: false,
+            tilemap: TileMapEditorState::default(),
+            anim_studio: SpriteAnimStudioState::default(),
+            char_studio: CharacterStudioState::default(),
+            rig_studio: RigStudioState::default(),
+            fx_studio: FxInputStudioState::default(),
+            gameplay3d_studio: Gameplay3dStudioState::default(),
+            has_selection: false,
+            has_pending_preview: false,
+            is_view3d: false,
+            needs_reset_confirm: false,
+            return_home_requested: false,
+            drafts_changed: false,
+            pending_msg: None,
+            pending_msgs: Vec::new(),
+        }
+    }
+}
+
+impl StudioOverlayUi {
+    pub fn overlay_widget_ids() -> [&'static str; 8] {
+        [
+            "return-home",
+            "mode-create",
+            "mode-edit",
+            "mode-play",
+            "mode-pick",
+            "accept-preview",
+            "export-ac",
+            "export-a2r",
+        ]
+    }
+
+    pub fn sync_from_session(&mut self, session: &ForgeAppSession) {
+        self.mode = session.dispatcher.mode;
+        self.is_view3d = session.live.profile == ProjectProfileKind::View3d;
+        self.selected_summary = session
+            .selection
+            .as_ref()
+            .and_then(|s| s.instance_path.last().cloned())
+            .unwrap_or_else(|| "No selection".to_string());
+        self.inspector_properties = session
+            .inspector
+            .as_ref()
+            .map(|ins| {
+                ins.properties
+                    .iter()
+                    .map(|p| (p.label.clone(), p.value_text.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.needs_reset_confirm = session.pending_reset.is_some();
+        self.has_selection = session.selection.is_some();
+        self.has_pending_preview = session.candidate.is_some();
+    }
+
+    pub fn inspector_visible(&self) -> bool {
+        self.mode != InteractionMode::Play
+            && ((self.inspector_open && self.has_selection) || self.needs_reset_confirm)
+    }
+}
+
+mod character_panels;
+mod controls;
+mod game_panels;
+mod project_panels;
+mod scene_panels;
+mod workbench_panel;
+
+impl StudioOverlayUi {
+    fn tab_button(
+        tokens: &ResolvedThemeTokens,
+        label: String,
+        msg: StudioOverlayMsg,
+        active: bool,
+        id_name: &'static str,
+    ) -> SurfaceElement<'static, StudioOverlayMsg> {
+        let t = tokens.clone();
+        container(
+            button(text(label).size(11))
+                .padding([5, 8])
+                .on_press(msg)
+                .style(move |_, status| t.button_tab_style(active, status)),
+        )
+        .id(Id::from(id_name))
+        .into()
+    }
+
+    fn scope_button(
+        &self,
+        tokens: &ResolvedThemeTokens,
+        tier: ScopeTier,
+        label: &str,
+        id_name: &'static str,
+    ) -> SurfaceElement<'static, StudioOverlayMsg> {
+        let active = self.authoring.ai_scope_tier == tier;
+        let title = if active {
+            format!("{label} *")
+        } else {
+            label.to_string()
+        };
+        let t = tokens.clone();
+        container(
+            button(text(title).size(11))
+                .on_press(StudioOverlayMsg::SetAiScopeTier(tier))
+                .style(move |_, status| t.button_tab_style(active, status)),
+        )
+        .id(Id::from(id_name))
+        .into()
+    }
+}
+
+impl SurfaceUi for StudioOverlayUi {
+    type Message = StudioOverlayMsg;
+
+    fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
+        if !self.visible() {
+            return Space::new().width(Length::Fill).height(Length::Fill).into();
+        }
+        if self.compact_tools() {
+            let strip =
+                iced::widget::stack![self.selection_outline(&tokens), self.toolkit(&tokens)];
+            return themer(Some(tokens.iced_theme()), strip).into();
+        }
+        let workspace_left: SurfaceElement<'_, Self::Message> =
+            if let Some(modal) = &self.authoring.scope_modal {
+                let tm1 = tokens.clone();
+                let tm2 = tokens.clone();
+                let tm3 = tokens.clone();
+                let tm_pop = tokens.clone();
+                let mut details = modal
+                    .preview
+                    .affected_keys
+                    .iter()
+                    .map(SourceKey::canonical)
+                    .collect::<Vec<_>>();
+                details.extend(modal.preview.affected_files.iter().cloned());
+                container(
+                    container(
+                        column![
+                            text("Scope Confirmation Required").size(15),
+                            text(&modal.preview.description).size(12),
+                            scrollable(
+                                text(details.join("\n"))
+                                    .size(11)
+                                    .color(tokens.muted_foreground)
+                            )
+                            .height(Length::Fixed(88.0)),
+                            text(
+                                modal
+                                    .preview
+                                    .rule_summary
+                                    .as_deref()
+                                    .unwrap_or("Review impacted targets before running AI."),
+                            )
+                            .size(11),
+                            row![
+                                container(
+                                    button(text("Confirm Scope").size(12))
+                                        .on_press(StudioOverlayMsg::ConfirmScope)
+                                        .style(move |_, status| tm1.button_primary_style(status)),
+                                )
+                                .id(Id::from("scope-confirm-btn")),
+                                container(
+                                    button(text("Fallback Single").size(12))
+                                        .on_press_maybe(
+                                            modal
+                                                .single_fallback_key
+                                                .as_ref()
+                                                .map(|_| StudioOverlayMsg::FallbackSingleScope)
+                                        )
+                                        .style(move |_, status| tm2.button_secondary_style(status)),
+                                )
+                                .id(Id::from("scope-fallback-single-btn")),
+                                container(
+                                    button(text("Cancel").size(12))
+                                        .on_press(StudioOverlayMsg::CancelScope)
+                                        .style(move |_, status| tm3.button_secondary_style(status)),
+                                )
+                                .id(Id::from("scope-cancel-btn")),
+                            ]
+                            .spacing(6),
+                        ]
+                        .spacing(8),
+                    )
+                    .padding(14)
+                    .width(Length::Fixed(420.0))
+                    .style(move |_| tm_pop.surface_popover()),
+                )
+                .id(Id::from("studio-scope-modal"))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .into()
+            } else if self.export_modal.open {
+                self.export_panel(&tokens)
+            } else if self.settings_open {
+                self.settings_panel(&tokens)
+            } else if self.tilemap.tileset_modal_open {
+                self.tileset_panel(&tokens)
+            } else if self.anim_studio.modal_open {
+                self.animation_panel(&tokens)
+            } else if self.char_studio.foundry_open {
+                self.foundry_panel(&tokens)
+            } else if self.char_studio.wardrobe_open {
+                self.wardrobe_panel(&tokens)
+            } else if self.rig_studio.modal_open {
+                self.rig_panel(&tokens)
+            } else if self.fx_studio.fx_modal_open {
+                self.effects_panel(&tokens)
+            } else if self.gameplay3d_studio.modal_open {
+                self.gameplay_panel(&tokens)
+            } else if self.fx_studio.input_modal_open {
+                self.input_panel(&tokens)
+            } else if self.studios_menu_open {
+                self.studios_panel(&tokens)
+            } else if self.tilemap.active_paint {
+                self.paint_panel(&tokens)
+            } else {
+                container(text("")).width(Length::Fill).into()
+            };
+
+        let drawer = self.inspector_visible().then(|| self.inspector(&tokens));
+        let left_drawer = self.workbench.open.then(|| self.workbench_panel(&tokens));
+        let mid_row = match (left_drawer, drawer) {
+            (Some(wb), Some(insp)) => row![wb, workspace_left, insp]
+                .spacing(10)
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            (Some(wb), None) => row![wb, workspace_left]
+                .spacing(10)
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            (None, Some(insp)) => row![workspace_left, insp]
+                .spacing(10)
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            (None, None) => row![workspace_left]
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        };
+
+        let mut root = column![].width(Length::Fill).height(Length::Fill);
+        if self.command_open || self.has_pending_preview {
+            root = root.push(self.commands(&tokens));
+        }
+        root = root.push(mid_row);
+        if self.ai_visible() {
+            root = root.push(self.ai_bar(&tokens));
+        }
+        let content: SurfaceElement<'_, Self::Message> = if self.has_selection && !self.panel_open()
+        {
+            iced::widget::stack![self.selection_outline(&tokens), root].into()
+        } else {
+            root.into()
+        };
+        themer(Some(tokens.iced_theme()), content).into()
+    }
+
+    fn update(&mut self, message: Self::Message) {
+        match message {
+            StudioOverlayMsg::InspectorDraftChanged(idx, val) => {
+                if let Some(f) = self.authoring.fields.get_mut(idx) {
+                    f.draft = val;
+                }
+            }
+            StudioOverlayMsg::AiPromptChanged(val) => {
+                self.authoring.ai_prompt = val;
+            }
+            StudioOverlayMsg::SourceEditorChanged(val) => {
+                self.workbench.set_editor_buffer(val.clone());
+                self.source_editor.0 = text_editor::Content::with_text(&val);
+            }
+            StudioOverlayMsg::SourceEditorAction(action) => {
+                let is_edit = action.is_edit();
+                self.source_editor.0.perform(action);
+                if is_edit {
+                    self.workbench
+                        .set_editor_buffer(self.source_editor.0.text());
+                }
+            }
+            StudioOverlayMsg::MemoryNewDraftChanged(val) => {
+                self.workbench.memory_new_draft = val;
+            }
+            StudioOverlayMsg::MemoryEntryDraftChanged(idx, val) => {
+                if let Some(m) = self.workbench.memory_entries.get_mut(idx) {
+                    m.draft = val;
+                }
+            }
+            StudioOverlayMsg::RenameModuleChanged(val) => {
+                self.workbench.rename_module = val;
+            }
+            StudioOverlayMsg::RenameOldChanged(val) => {
+                self.workbench.rename_old = val;
+            }
+            StudioOverlayMsg::RenameNewChanged(val) => {
+                self.workbench.rename_new = val;
+            }
+            StudioOverlayMsg::AssetSourceChanged(val) => {
+                self.workbench.asset_source_path = val;
+            }
+            StudioOverlayMsg::AssetRelPathChanged(val) => {
+                self.workbench.asset_rel_path = val;
+            }
+            StudioOverlayMsg::AssetLicenseChanged(val) => {
+                self.workbench.asset_license = val;
+            }
+            StudioOverlayMsg::ExportNameChanged(val) => {
+                self.export_modal.product_name = val;
+            }
+            StudioOverlayMsg::ExportDirChanged(val) => {
+                self.export_modal.output_dir = val;
+            }
+            StudioOverlayMsg::AnimAiPromptChanged(val) => {
+                self.anim_studio.ai_prompt = val;
+            }
+            StudioOverlayMsg::GearPromptChanged(val) => {
+                self.char_studio.gear_prompt = val;
+            }
+            other => {
+                self.pending_msg = Some(other.clone());
+                self.pending_msgs.push(other);
+                return;
+            }
+        }
+        self.drafts_changed = true;
+    }
+
+    fn background(&self) -> Color {
+        Color::TRANSPARENT
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}

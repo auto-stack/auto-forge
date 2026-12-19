@@ -34,40 +34,8 @@ fn spawn_8mb<F: FnOnce() + Send + 'static>(f: F) {
         .unwrap();
 }
 
-fn target_debug_dir() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("target")
-        })
-        .join("debug")
-}
-
-fn ensure_player_exe() -> PathBuf {
-    let candidate = target_debug_dir().join("forge-player.exe");
-    if candidate.is_file() {
-        return candidate;
-    }
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let status = Command::new("cargo")
-        .current_dir(&workspace_root)
-        .args(["build", "-p", "forge-player"])
-        .status()
-        .expect("run cargo build -p forge-player");
-    assert!(status.success(), "cargo build -p forge-player failed");
-    assert!(candidate.is_file(), "forge-player.exe missing");
-    candidate
-}
+mod common;
+use common::ensure_player_exe;
 
 fn assert_png_rich(label: &str, png_bytes: &[u8], min_distinct_rgb: usize) {
     let img = image::load_from_memory(png_bytes)
@@ -359,7 +327,7 @@ widget App {
                 }
             }
             text "Tab: #{kv.active_page} · Filter: #{kv.filter} · Tag: #{kv.tag_filter}" {
-                style: "text-muted"
+                style: "text-muted-foreground"
             }
         }
     }

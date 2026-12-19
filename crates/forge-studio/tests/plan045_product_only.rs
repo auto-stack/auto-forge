@@ -112,19 +112,21 @@ fn scene(id: &str, label: &str, expected: &'static str) {
         comp.route_window_left_click(&mut rt, pt, false).unwrap();
         assert!(rt.overlay_ui.anchor.is_some());
     } else {
-        rt.workbench.sync_hierarchy(&mut rt.session);
-        let idx = rt
-            .workbench
-            .hierarchy_nodes
+        let hero = rt
+            .product_ui
+            .scene_shapes
             .iter()
-            .position(|n| {
-                n.source_key
-                    .as_ref()
-                    .is_some_and(|k| !k.instance_path.is_empty())
-            })
-            .unwrap_or(0);
-        assert!(rt.workbench.hierarchy_nodes.get(idx).is_some());
-        rt.select_hierarchy_node(idx);
+            .find(|s| s.instance_name == "hero")
+            .unwrap();
+        let center = forge_studio::canvas2d::world_to_canvas(
+            hero.x,
+            hero.y,
+            &rt.session.viewport,
+            comp.product_surface.logical_size(),
+        );
+        let pt = [center.x, center.y];
+        comp.route_window_left_click(&mut rt, pt, false).unwrap();
+        assert_eq!(rt.selected_instance_name(), Some("hero"));
     }
     rt.sync_surfaces();
     frame(&mut comp, &mut rt, &format!("{label}-toolkit"));
@@ -145,4 +147,34 @@ fn sprite_tools_are_contextual() {
 #[test]
 fn level_tools_are_contextual() {
     scene("game-3d-adventure-mit", "3d", "toolkit-level")
+}
+
+#[test]
+fn plan047_idle_frames_and_input_drafts_do_not_refresh_the_whole_workspace() {
+    use agp::host::iced_surface::SurfaceUi;
+    let (_tmp, mut rt, _comp) = workspace("app-workbench-mit");
+    assert!(rt.workbench.files.is_empty() && rt.workbench.assets.is_empty());
+    assert!(!rt.product_ui.view_tree.is_empty());
+    let widgets = rt.product_ui.view_tree.as_ptr();
+    let frame = rt.session.live.frame_seq;
+    for _ in 0..60 {
+        rt.apply_surface_messages().unwrap();
+    }
+    assert_eq!(rt.session.live.frame_seq, frame);
+    rt.sync_surfaces();
+    assert_eq!(rt.product_ui.view_tree.as_ptr(), widgets);
+    assert!(rt.workbench.files.is_empty() && rt.workbench.assets.is_empty());
+    rt.handle_overlay_msg(Msg::ToggleWorkbench).unwrap();
+    assert!(!rt.workbench.files.is_empty());
+    let draft = "// pending changes";
+    rt.overlay_ui.update(Msg::SourceEditorChanged(draft.into()));
+    rt.apply_surface_messages().unwrap();
+    assert_eq!(rt.workbench.editor_buffer, draft);
+    assert!(rt.workbench.editor_dirty);
+    rt.handle_overlay_msg(Msg::ToggleWorkbench).unwrap();
+    rt.sync_surfaces();
+    rt.handle_overlay_msg(Msg::ToggleWorkbench).unwrap();
+    assert_eq!(rt.overlay_ui.workbench.editor_buffer, draft);
+    assert!(rt.workbench.editor_dirty);
+    rt.session.close();
 }

@@ -1,5 +1,7 @@
 # Desktop Studio Shell (`SD-STUDIO-01`)
 
+> PLAN-047 更新。窗口重绘、工作台缓存、模块位置和计时持久化以[增量渲染与计时规范](incremental-render-and-modules.md)为准。
+
 Status: implemented & verified in [PLAN-010](../plans/archive/010-desktop-studio-executable-and-gpu-composition.md).
 
 ## 1. Binary & Workspace Layout
