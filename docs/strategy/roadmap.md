@@ -120,4 +120,16 @@
 > | **PLAN-041** · Production 3D Starter & One-Sentence 3D AI Pipeline | `PLAN-035`、`PLAN-040` | **已完成并合入 `main`**（`plan041_3d_ai_pipeline` `2/2` 与 `plan015`/`plan035`/`plan040` 回归全绿，生产级 `game-3d-adventure-mit` 模板、升级 `VIEW3D_SYSTEM_PROMPT`、Launcher 中文一句话 3D Trial 与后台自修、AI Bar 增量热重载 `view-3d` 与关卡配置及 `SD-AI3D-01` 规范沉淀，见 [041](../plans/archive/041-production-3d-starter-and-one-sentence-3d-ai-pipeline.md)） |
 > | **PLAN-042** · Cold 3D Player Export & SkyBeacon Showcase | `PLAN-025`、`PLAN-038`、`PLAN-041` | **已完成并合入 `main`**（`plan042_skybeacon_3d_showcase` `1/1` 与 App/2D/3D 三栖回归全绿，`BundleGameplay3d` 同源打包、`forge-player.exe` 零禁用依赖冷启动 3D 玩法与脚本验证、端到端打造 `skybeacon.exe` 于中文+空格路径收集通关并逐张截图核验、`SD-SKYBEACON-01` 规范沉淀，见 [042](../plans/archive/042-cold-3d-player-export-and-skybeacon-showcase.md)） |
 >
-> **第六波（Wave 6 · 远期候选）**：Web / WASM 导出与浏览器运行、Linux / macOS / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；继续保持具名 `NOT_RUN`。
+## 第六波 · 发布保护与产品内编辑（043–047）
+
+2026-12-19 用户确认。按 043 → 044 → 045 → 046 → 047 依次实施。打开项目默认只呈现产品，显式选中后才显示目标相关工具，普通业务操作不被编辑器截获。历史波次的结果沿用各自当时的范围。
+
+| 计划 | 交付 | 状态 |
+|---|---|---|
+| [PLAN-043](../plans/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | drafting 0/4 |
+| [PLAN-044](../plans/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | drafting 0/4 |
+| [PLAN-045](../plans/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | drafting 0/4 |
+| [PLAN-046](../plans/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | drafting 0/4 |
+| [PLAN-047](../plans/047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | drafting 0/4 |
+
+> **远期候选（未排期）**：Web / WASM 导出与浏览器运行、Linux / macOS / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；继续保持具名 `NOT_RUN`。
