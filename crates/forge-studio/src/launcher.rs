@@ -145,8 +145,7 @@ impl LauncherSurfaceUi {
         let raw = self.prompt_draft.trim();
         let cleaned = strip_leading_prompt_fillers(raw);
         let candidate =
-            requested_title(cleaned)
-                .unwrap_or_else(|| if cleaned.is_empty() { raw } else { cleaned });
+            requested_title(cleaned).unwrap_or(if cleaned.is_empty() { raw } else { cleaned });
         let clipped: String = candidate.chars().take(24).collect();
         let trimmed = clipped.trim();
         if trimmed.is_empty() {

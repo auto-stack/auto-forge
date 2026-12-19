@@ -79,6 +79,10 @@ impl Default for AppDataStore {
 }
 
 impl AppDataStore {
+    pub fn load_or_default(path: &Path) -> Self {
+        AppDataCheckpoint::load(path).0
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let (_, mut checkpoint) = AppDataCheckpoint::load(path);
         checkpoint.save_changes(self)

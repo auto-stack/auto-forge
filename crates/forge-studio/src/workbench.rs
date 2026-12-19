@@ -1346,8 +1346,10 @@ mod tests {
         project_dir(dir.path());
         let file = dir.path().join(FILE);
         let mut session = ForgeAppSession::open(dir.path()).unwrap();
-        let mut ui = WorkbenchUiState::default();
-        ui.open = true;
+        let mut ui = WorkbenchUiState {
+            open: true,
+            ..Default::default()
+        };
         ui.sync_visible_panels(&mut session, None);
         let mut clean = ui.clone();
         let draft = APP.replace("Counter:", "Draft:");

@@ -2762,7 +2762,7 @@ mod plan047_player {
         )
         .unwrap();
         assert_eq!(events, ["@timer:start:pomodoro:7200", "timer_done"]);
-        let saved = ColdAppDataStore::load_or_default(&path);
+        let saved = crate::AppDataCheckpoint::load(&path).0;
         assert_eq!(saved.timers["pomodoro"].completed_count, 1);
         assert!(!saved.has_running_timers());
         fs::remove_file(path).unwrap();

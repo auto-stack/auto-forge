@@ -32,10 +32,6 @@ impl Default for AppTimerState {
 }
 
 impl AppDataStore {
-    pub fn load_or_default(path: &Path) -> Self {
-        AppDataCheckpoint::load(path).0
-    }
-
     pub fn has_running_timers(&self) -> bool {
         self.timers.values().any(|t| t.running)
     }
@@ -288,12 +284,12 @@ mod tests {
         assert!(checkpoint.tick(&mut data, 4.0).1);
         checkpoint.flush(&data).unwrap();
         assert_eq!(
-            AppDataStore::load_or_default(&path).timer_mmss("pomodoro"),
+            AppDataCheckpoint::load(&path).0.timer_mmss("pomodoro"),
             "24:55"
         );
         assert!(!checkpoint.tick(&mut data, 0.25).1);
         checkpoint.flush(&data).unwrap();
-        let on_exit = AppDataStore::load_or_default(&path);
+        let on_exit = AppDataCheckpoint::load(&path).0;
         assert_eq!(on_exit.timers["pomodoro"].remaining_secs, 1494.75);
         assert!(on_exit.has_running_timers());
         fs::remove_file(path).unwrap();
@@ -313,7 +309,7 @@ mod tests {
         assert!(!checkpoint.tick(&mut data, 0.25).1);
         action(&mut data, &mut checkpoint, "@timer:pause:pomodoro");
         assert_eq!(checkpoint.tick(&mut data, 10.0), (vec![], false));
-        let paused = AppDataStore::load_or_default(&path);
+        let paused = AppDataCheckpoint::load(&path).0;
         assert!(!paused.has_running_timers());
         assert_eq!(paused.timers["pomodoro"].remaining_secs, 1.25);
         action(&mut data, &mut checkpoint, "@timer:start:pomodoro");
@@ -322,7 +318,7 @@ mod tests {
             (vec!["pomodoro".into()], true)
         );
         checkpoint.flush(&data).unwrap();
-        let done = AppDataStore::load_or_default(&path);
+        let done = AppDataCheckpoint::load(&path).0;
         assert_eq!(done.timers["pomodoro"].completed_count, 1);
         assert_eq!(done.kv["sessions_done"], "1");
         assert!(!done.has_running_timers());
@@ -375,7 +371,7 @@ mod tests {
         newer.set_str("search", "saved in another window");
         external.save_changes(&newer).unwrap();
         assert!(checkpoint.flush(&data).is_err());
-        assert_eq!(AppDataStore::load_or_default(&path), newer);
+        assert_eq!(AppDataCheckpoint::load(&path).0, newer);
         fs::write(&path, b"invalid").unwrap();
         let (fallback, mut invalid) = AppDataCheckpoint::load(&path);
         assert!(invalid.save_changes(&fallback).is_err());

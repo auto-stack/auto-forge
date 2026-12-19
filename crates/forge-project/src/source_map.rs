@@ -408,7 +408,7 @@ impl SourceIndex {
             src,
             &map,
             &node.view.tree,
-            &mut vec!["view".into()],
+            &["view".into()],
         );
 
         for inst in &node.view.scene_components {
@@ -427,11 +427,11 @@ impl SourceIndex {
         src: &str,
         map: &DesugarOffsetMap,
         items: &[ComponentViewItem],
-        prefix: &mut Vec<String>,
+        prefix: &[String],
     ) {
         let generated = prefix.iter().any(|segment| segment.starts_with("for["));
         for (item, segment) in items.iter().zip(view_member_segments(items)) {
-            let mut member = prefix.clone();
+            let mut member = prefix.to_vec();
             member.push(segment);
             match item {
                 ComponentViewItem::Text(t) => {
@@ -472,15 +472,7 @@ impl SourceIndex {
                     });
 
                     self.collect_view_items(
-                        package,
-                        module,
-                        decl,
-                        rel_path,
-                        rev,
-                        src,
-                        map,
-                        &el.items,
-                        &mut member,
+                        package, module, decl, rel_path, rev, src, map, &el.items, &member,
                     );
                 }
                 ComponentViewItem::Entry(entry) => {
@@ -527,7 +519,7 @@ impl SourceIndex {
                         src,
                         map,
                         &c.then_items,
-                        &mut member,
+                        &member,
                     );
                     member.pop();
                     member.push("else".into());
@@ -540,20 +532,12 @@ impl SourceIndex {
                         src,
                         map,
                         &c.else_items,
-                        &mut member,
+                        &member,
                     );
                 }
                 ComponentViewItem::For(f) => {
                     self.collect_view_items(
-                        package,
-                        module,
-                        decl,
-                        rel_path,
-                        rev,
-                        src,
-                        map,
-                        &f.items,
-                        &mut member,
+                        package, module, decl, rel_path, rev, src, map, &f.items, &member,
                     );
                 }
             }

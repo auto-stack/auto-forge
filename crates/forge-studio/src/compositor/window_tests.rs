@@ -78,8 +78,7 @@ impl ApplicationHandler for Probe {
         let comp = self.app.compositor.as_mut().unwrap();
         let inc = crate::product_pick::components(&mut comp.product_surface, rt)
             .into_iter()
-            .filter(|n| n.tag == "button")
-            .next_back()
+            .rfind(|n| n.tag == "button")
             .unwrap()
             .bounds
             .center();

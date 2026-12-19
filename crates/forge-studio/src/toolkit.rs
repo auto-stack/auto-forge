@@ -31,7 +31,7 @@ impl ToolKind {
         match profile {
             ProjectProfileKind::Scene2D => Self::Sprite,
             ProjectProfileKind::View3d => Self::Object,
-            ProjectProfileKind::UiWidget => match tag.or_else(|| match entry {
+            ProjectProfileKind::UiWidget => match tag.or(match entry {
                 Some(SourceEntryKind::ViewElement { tag, .. }) => Some(tag.as_str()),
                 Some(SourceEntryKind::ViewText { .. }) => Some("text"),
                 _ => None,

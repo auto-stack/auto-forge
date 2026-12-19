@@ -280,10 +280,7 @@ impl LiveEditSession {
         if self.closed {
             return Err(LiveError::SessionClosed);
         }
-        let texts = self
-            .session
-            .read_texts()
-            .map_err(|e| LiveError::Runtime(RuntimeError::Execution(e)))?;
+        let texts = crate::preview::observe_texts(&self.program, &mut self.session)?;
         let raw_states = self
             .session
             .read_states()

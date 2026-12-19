@@ -19,6 +19,18 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 use thiserror::Error;
 
+/// AV also reports states-only mode for valid button-only applications.
+/// A real lowering failure has a reason and must still reach the caller.
+pub(crate) fn observe_texts(
+    program: &ComponentEventSessionProgram,
+    session: &mut ComponentEventSession,
+) -> Result<Vec<String>, RuntimeError> {
+    if !program.texts_available && program.texts_unavailable_reason.is_none() {
+        return Ok(Vec::new());
+    }
+    session.read_texts().map_err(RuntimeError::Execution)
+}
+
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,12 +418,15 @@ impl PreviewSession {
         }
         match &mut self.backend {
             RuntimeBackend::Ui {
-                session, elements, ..
+                session,
+                elements,
+                program,
+                ..
             } => {
                 let s = session
                     .as_mut()
                     .ok_or(RuntimeError::SessionClosed(self.session_id))?;
-                let texts = s.read_texts().map_err(RuntimeError::Execution)?;
+                let texts = observe_texts(program, s)?;
                 let raw_states = s.read_states().map_err(RuntimeError::Execution)?;
                 let mut states = BTreeMap::new();
                 for (k, v) in raw_states {

@@ -62,7 +62,7 @@ impl Operation for Layout {
         };
         let saved = (self.clip, self.shift);
         self.clip = Some(clip);
-        self.shift = self.shift + delta;
+        self.shift += delta;
         children(self);
         (self.clip, self.shift) = saved;
     }
