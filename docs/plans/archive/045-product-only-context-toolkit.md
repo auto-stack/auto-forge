@@ -128,7 +128,8 @@ SD-TOOLKIT-01 → docs/specs/product-only-context-toolkit.md（新增，AC-01 �
 
 - stage: merge · prepared · r1 的四项任务及四项验收已复核。主线基线 `6a0d035dc7898936be5374356ef518cfbad2ffe2`，受审版本 `6613291e5f1255f9c4637f061412a7d832d6787b`，其后只新增终审、回归与状态记录。
 - landed · 主线变基前后提交不变，快进至 `c199153ee7f93d0cea8f56f3bd2fdda842790ccf`。canonical_verified · 对照受审版本校验代码与 14 份说明，包含 SD-TOOLKIT-01，无差异。
-- archived · completed 4/4 · [交付报告](../../reports/043-047-delivery.md) · [路线图](../../strategy/roadmap.md) · 清理待核销。
+- archived · completed 4/4 · [交付报告](../../reports/043-047-delivery.md) · [路线图](../../strategy/roadmap.md) · 归档提交 `e42bde53d068daa5d8eadfc8364f90547ee0a4bd`。
+- cleanup · hold: FORGE-043-047-SCRATCH · 已删除合并分支，保留主工作树。自动审批策略拦截暂存清理，材料原位保留，归属与解除条件见交付报告。
 
 ## 10. 待澄清事项
 
