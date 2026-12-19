@@ -9,6 +9,7 @@ use forge_project::{
 };
 use forge_runtime::{extract_project_theme_directive, LanguagePort, VerifiedKind};
 use forge_studio::launcher::LauncherMsg;
+use forge_studio::studio_app::StudioOverlayMsg;
 use forge_studio::theme::{iced_to_srgb8, AutoUiBoxStyle, ResolvedThemeTokens};
 use forge_studio::{
     load_settings, StudioCliArgs, StudioCompositor, StudioScriptAction, StudioShell,
@@ -84,7 +85,7 @@ fn assert_png_non_blank(label: &str, png: &[u8]) {
         .to_rgba8();
     assert!(img.width() > 0 && img.height() > 0, "{label}: empty dims");
     let first = img.get_pixel(0, 0).0;
-    let variance = img.pixels().take(40_000).filter(|p| p.0 != first).count();
+    let variance = img.pixels().step_by(17).filter(|p| p.0 != first).count();
     assert!(
         variance > 25,
         "{label}: PNG appears blank ({variance} diffs)"
@@ -215,13 +216,19 @@ fn v_studio_theme_tokens_switch_and_persist() {
             "switching Stella Dark -> Auto Light must change rendered Launcher framebuffer"
         );
 
-        // Open workspace and toggle theme directly from Studio toolbar (`studio-theme-family` / `studio-theme-mode`).
+        // Explicitly open the settings panel to change Studio appearance.
         shell.open_project_workspace(&app_dir, &mut comp).unwrap();
         if let Some(rt) = shell.runtime.as_mut() {
+            assert!(!rt.overlay_drawn());
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+                .unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleSettingsModal)
+                .unwrap();
+            comp.render_frame(rt, &[], &[], mouse::Cursor::Unavailable);
             comp.execute_workspace_script_step(
                 0,
                 &StudioScriptAction::ClickOverlayButton {
-                    id: "studio-theme-family".into(),
+                    id: "studio-theme-family-solarized".into(),
                 },
                 rt,
             )
@@ -229,7 +236,7 @@ fn v_studio_theme_tokens_switch_and_persist() {
             comp.execute_workspace_script_step(
                 1,
                 &StudioScriptAction::ClickOverlayButton {
-                    id: "studio-theme-mode".into(),
+                    id: "studio-theme-mode-dark".into(),
                 },
                 rt,
             )

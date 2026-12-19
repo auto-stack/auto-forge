@@ -395,6 +395,8 @@ fn v_async_background_self_repair_recovers_first_attempt_compile_error() {
 
             let rt = shell.runtime.as_mut().unwrap();
             rt.set_provider_override(studio_provider);
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+                .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(
                 "Add verification task and rename title".into(),
             ))

@@ -1,5 +1,6 @@
 use forge_app::InteractionMode;
 use forge_outputs::OutputBackend;
+use forge_studio::studio_app::StudioOverlayMsg;
 use forge_studio::{StudioCompositor, StudioRuntime, StudioScriptAction, WindowClickOutcome};
 use iced_wgpu::core::mouse;
 use iced_wgpu::core::widget::Id;
@@ -106,6 +107,9 @@ fn v_window_occluder_blocks_viewport_click() {
 
     let mut comp = StudioCompositor::new(1280, 720, 1.0).unwrap();
     let mut rt = StudioRuntime::open(&proj_dir, 1280, 720).unwrap();
+    assert!(!rt.overlay_drawn());
+    rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+        .unwrap();
     comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
 
     let toolbar_bounds = comp
@@ -121,7 +125,27 @@ fn v_window_occluder_blocks_viewport_click() {
     assert!(rt.session.selection.is_none());
     assert_eq!(rt.product_events_dispatched, 0);
 
-    rt.handle_overlay_msg(forge_studio::studio_app::StudioOverlayMsg::ToggleInspector)
+    comp.execute_workspace_script_step(0, &StudioScriptAction::HostEscape, &mut rt)
+        .unwrap();
+    rt.handle_overlay_msg(StudioOverlayMsg::ToggleInspector)
+        .unwrap();
+    assert!(!rt.overlay_ui.inspector_visible());
+    let target = comp
+        .view3d
+        .as_ref()
+        .unwrap()
+        .screen_point_for_instance("beacon_north")
+        .unwrap();
+    let hit = comp.route_window_left_click(&mut rt, target, true).unwrap();
+    assert_eq!(
+        hit,
+        WindowClickOutcome::Picked3d {
+            instance: Some("beacon_north".into())
+        }
+    );
+    let selection = rt.session.selection.clone();
+    assert!(!rt.overlay_ui.inspector_visible());
+    rt.handle_overlay_msg(StudioOverlayMsg::ToggleInspector)
         .unwrap();
     comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
 
@@ -137,7 +161,7 @@ fn v_window_occluder_blocks_viewport_click() {
         .route_window_left_click(&mut rt, insp_pt, true)
         .unwrap();
     assert_eq!(outcome2, WindowClickOutcome::StudioOverlay);
-    assert!(rt.session.selection.is_none());
+    assert_eq!(rt.session.selection, selection);
 
     rt.session.close();
 }
@@ -242,15 +266,20 @@ fn v_window_edit_mode_picks_2d_and_3d() {
         );
         assert_eq!(rt.selected_instance_name(), Some("beacon_north"));
 
-        // Clicking empty sky near top-center below toolbar clears selection & 3D highlight.
+        // Clicking empty sky clears the selection, 3D highlight and toolkit.
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        assert!(comp
+            .studio_surface
+            .widget_bounds(&rt.overlay_ui, Id::from("studio-toolkit"))
+            .is_some());
         let sky_pt = [480.0, 95.0];
-        if !comp.point_hits_overlay(&rt, sky_pt) {
-            let sky = comp
-                .route_window_left_click(&mut rt, sky_pt, false)
-                .unwrap();
-            assert_eq!(sky, WindowClickOutcome::Picked3d { instance: None });
-            assert!(rt.session.selection.is_none());
-        }
+        assert!(!comp.point_hits_overlay(&rt, sky_pt));
+        let sky = comp
+            .route_window_left_click(&mut rt, sky_pt, false)
+            .unwrap();
+        assert_eq!(sky, WindowClickOutcome::Picked3d { instance: None });
+        assert!(rt.session.selection.is_none());
+        assert!(!rt.overlay_drawn());
         comp.view3d.take();
         rt.session.close();
     }
@@ -295,13 +324,18 @@ fn v_window_edit_mode_picks_2d_and_3d() {
         );
 
         let empty_pt = [vp.width * 0.05 + 16.0, vp.height * 0.5];
-        if !comp.point_hits_overlay(&rt, empty_pt) {
-            let out_clear = comp
-                .route_window_left_click(&mut rt, empty_pt, false)
-                .unwrap();
-            assert_eq!(out_clear, WindowClickOutcome::Picked2d { instance: None });
-            assert!(rt.session.selection.is_none());
-        }
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        assert!(comp
+            .studio_surface
+            .widget_bounds(&rt.overlay_ui, Id::from("studio-toolkit"))
+            .is_some());
+        assert!(!comp.point_hits_overlay(&rt, empty_pt));
+        let out_clear = comp
+            .route_window_left_click(&mut rt, empty_pt, false)
+            .unwrap();
+        assert_eq!(out_clear, WindowClickOutcome::Picked2d { instance: None });
+        assert!(rt.session.selection.is_none());
+        assert!(!rt.overlay_drawn());
         rt.session.close();
     }
 }

@@ -260,12 +260,6 @@ fn format_component_field_value(val: &ComponentFieldValue) -> String {
     }
 }
 
-fn tree_has_buttons(nodes: &[VerifiedWidgetElement]) -> bool {
-    nodes
-        .iter()
-        .any(|n| (n.tag == "button" && n.onclick_msg.is_some()) || tree_has_buttons(&n.children))
-}
-
 fn wrap_autoui_box<'a, M: 'a>(
     inner: Element<'a, M, iced::Theme, iced_wgpu::Renderer>,
     box_style: &AutoUiBoxStyle,
@@ -996,16 +990,7 @@ impl SurfaceUi for ProductSurfaceUi {
 
         let prod_tokens =
             ResolvedThemeTokens::product_default(Some(&self.theme_family), Some(&self.theme_mode));
-        let banner_bg = if self.accent_name.is_empty() || self.accent_name == "blue" {
-            prod_tokens.primary
-        } else {
-            Color::from_rgb(self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2])
-        };
-        let banner_fg = contrast_fg_on(banner_bg);
-        let mut live_card_col = column![text("Live Product View")
-            .size(13)
-            .color(prod_tokens.muted_foreground)]
-        .spacing(8);
+        let mut live_card_col = column![].spacing(8);
         if self.view_tree.is_empty() {
             live_card_col = live_card_col.push(
                 text(if self.texts.is_empty() {
@@ -1028,108 +1013,11 @@ impl SurfaceUi for ProductSurfaceUi {
                     &prod_tokens,
                 ));
             }
-            if !self.texts.is_empty() {
-                let state_line = self.app_data.interpolate_template(&self.texts.join(" | "));
-                live_card_col = live_card_col.push(
-                    text(format!("State: {state_line}"))
-                        .size(12)
-                        .color(prod_tokens.muted_foreground),
-                );
-            }
         }
-
-        let pt_banner = prod_tokens.clone();
-        let pt_card = prod_tokens.clone();
-        let mut body = column![
-            container(
-                row![
-                    text(format!("{}  ({})", self.project_title, self.revision_label))
-                        .size(22)
-                        .color(banner_fg),
-                    text(format!(
-                        "Theme: {} ({})",
-                        prod_tokens.family.as_str(),
-                        prod_tokens.mode.as_str()
-                    ))
-                    .size(13)
-                    .color(banner_fg),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-            )
-            .padding(18)
-            .width(Length::Fill)
-            .style(move |_| iced::widget::container::Style {
-                background: Some(Background::Color(banner_bg)),
-                text_color: Some(banner_fg),
-                border: Border {
-                    color: pt_banner.border,
-                    width: 1.5,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            }),
-            container(live_card_col)
-                .id(Id::from("product-canvas"))
-                .padding(14)
-                .width(Length::Fill)
-                .style(move |_| pt_card.surface_card()),
-        ]
-        .spacing(12);
-
-        if let Some(selected) = &self.selected_node {
-            let pt_sel = prod_tokens.clone();
-            body = body.push(
-                container(text(format!("Edit Highlight: {selected}")).size(14))
-                    .padding(10)
-                    .width(Length::Fill)
-                    .style(move |_| pt_sel.surface_muted_banner(pt_sel.warning)),
-            );
-        }
-
-        if !tree_has_buttons(&self.view_tree) {
-            let evt_name = self
-                .primary_event
-                .clone()
-                .unwrap_or_else(|| "Interact".to_string());
-            let pt_btn = prod_tokens.clone();
-            body = body.push(
-                container(
-                    button(text(format!(
-                        "{} (actions: {})",
-                        evt_name, self.interaction_count
-                    )))
-                    .on_press(ProductMsg::Interact(evt_name.clone()))
-                    .style(move |_, status| pt_btn.button_primary_style(status)),
-                )
-                .id(Id::from("product-primary-action")),
-            );
-        }
-
-        let pt_root = prod_tokens.clone();
-        let left_pad = if self.hud_visible && self.workbench_open {
-            304.0
-        } else {
-            24.0
-        };
-        let right_pad = if self.hud_visible && self.inspector_visible {
-            336.0
-        } else {
-            24.0
-        };
-        let content: SurfaceElement<'_, Self::Message> = container(body)
-            .padding(iced::Padding {
-                top: 56.0,
-                right: right_pad,
-                bottom: 56.0,
-                left: left_pad,
-            })
+        let content: SurfaceElement<'_, Self::Message> = container(live_card_col)
+            .id(Id::from("product-canvas"))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |_| iced::widget::container::Style {
-                text_color: Some(pt_root.foreground),
-                ..Default::default()
-            })
             .into();
         themer(Some(prod_tokens.iced_theme()), content).into()
     }
@@ -1199,6 +1087,9 @@ pub(crate) fn dark_editor_style(
 /// Commands emitted by clicking interactive Studio overlay controls.
 #[derive(Clone, Debug)]
 pub enum StudioOverlayMsg {
+    ToggleCommands,
+    ToggleAiBar,
+    DismissToolkit,
     SetMode(InteractionMode),
     CycleThemeFamily,
     ToggleThemeMode,
@@ -1400,6 +1291,12 @@ impl std::fmt::Debug for SourceEditorContent {
 /// Transparent Studio creation HUD composited above the product surface in Create/Edit modes.
 #[derive(Clone, Debug)]
 pub struct StudioOverlayUi {
+    pub command_open: bool,
+    pub ai_open: bool,
+    pub anchor: Option<[f32; 4]>,
+    pub logical_size: [f32; 2],
+    pub tool_kind: crate::toolkit::ToolKind,
+    pub read_only: bool,
     pub mode: InteractionMode,
     pub theme_family: String,
     pub theme_mode: String,
@@ -1431,6 +1328,12 @@ pub struct StudioOverlayUi {
 impl Default for StudioOverlayUi {
     fn default() -> Self {
         Self {
+            command_open: false,
+            ai_open: false,
+            anchor: None,
+            logical_size: [1280., 720.],
+            tool_kind: Default::default(),
+            read_only: false,
             mode: InteractionMode::Create,
             theme_family: "stella".to_string(),
             theme_mode: "dark".to_string(),
@@ -1499,11 +1402,8 @@ impl StudioOverlayUi {
     }
 
     pub fn inspector_visible(&self) -> bool {
-        self.inspector_open
-            || self.mode == InteractionMode::Edit
-            || self.has_selection
-            || self.needs_reset_confirm
-            || self.authoring.scope_modal.is_some()
+        self.mode != InteractionMode::Play
+            && ((self.inspector_open && self.has_selection) || self.needs_reset_confirm)
     }
 }
 
@@ -1512,6 +1412,14 @@ impl SurfaceUi for StudioOverlayUi {
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
         let tokens = ResolvedThemeTokens::resolve(&self.theme_family, &self.theme_mode);
+        if !self.visible() {
+            return Space::new().width(Length::Fill).height(Length::Fill).into();
+        }
+        if self.compact_tools() {
+            let strip =
+                iced::widget::stack![self.selection_outline(&tokens), self.toolkit(&tokens)];
+            return themer(Some(tokens.iced_theme()), strip).into();
+        }
         let tb_btn = |label: String, msg: StudioOverlayMsg, active: bool, id_name: &'static str| {
             let t = tokens.clone();
             container(
@@ -1571,10 +1479,10 @@ impl SurfaceUi for StudioOverlayUi {
                 "workbench-toggle",
             ))
             .push(tb_btn(
-                "Inspector".into(),
-                StudioOverlayMsg::ToggleInspector,
-                self.inspector_visible(),
-                "inspector-toggle",
+                "Ask AI".into(),
+                StudioOverlayMsg::ToggleAiBar,
+                self.ai_visible(),
+                "command-ai",
             ))
             .push(tb_btn(
                 "Studios".into(),
@@ -1613,14 +1521,39 @@ impl SurfaceUi for StudioOverlayUi {
                 move |_| t.surface_toolbar()
             });
 
-        let mut inspector_col = column![
-            text(format!("Mode: {}", StudioModeLabel::as_str(self.mode))).size(14),
-            text(format!("Selected: {}", self.selected_summary))
-                .size(12)
-                .color(tokens.muted_foreground),
+        let mut inspector_col = column![row![
+            text(if self.needs_reset_confirm {
+                "Review reset"
+            } else {
+                "Properties"
+            })
+            .size(15),
+            Space::new().width(Length::Fill),
+            tb_btn(
+                "Close".into(),
+                if self.needs_reset_confirm {
+                    StudioOverlayMsg::CancelReset
+                } else {
+                    StudioOverlayMsg::ToggleInspector
+                },
+                false,
+                "inspector-close"
+            )
         ]
+        .align_y(Alignment::Center),]
         .spacing(6);
 
+        if self.has_selection {
+            inspector_col = inspector_col.push(
+                text(&self.selected_summary)
+                    .size(12)
+                    .color(tokens.muted_foreground),
+            );
+            if self.read_only {
+                inspector_col =
+                    inspector_col.push(text("Read-only · computed or unbound value").size(12));
+            }
+        }
         if self.authoring.fields.is_empty() {
             for (k, v) in self.inspector_properties.iter().take(4) {
                 inspector_col = inspector_col.push(text(format!("{k} = {v}")).size(12));
@@ -3964,6 +3897,12 @@ impl SurfaceUi for StudioOverlayUi {
                 .id(Id::from("ai-cancel-btn")),
             );
         }
+        ai_row = ai_row.push(tb_btn(
+            "Close".into(),
+            StudioOverlayMsg::ToggleAiBar,
+            false,
+            "ai-close",
+        ));
         let mut ai_col = column![ai_row].spacing(6);
 
         if let Some(prop) = &self.authoring.pending_proposal {
@@ -4632,11 +4571,21 @@ impl SurfaceUi for StudioOverlayUi {
                 .height(Length::Fill),
         };
 
-        let root: SurfaceElement<'_, Self::Message> = column![top_bar, mid_row, ai_bar,]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-        themer(Some(tokens.iced_theme()), root).into()
+        let mut root = column![].width(Length::Fill).height(Length::Fill);
+        if self.command_open || self.has_pending_preview {
+            root = root.push(top_bar);
+        }
+        root = root.push(mid_row);
+        if self.ai_visible() {
+            root = root.push(ai_bar);
+        }
+        let content: SurfaceElement<'_, Self::Message> = if self.has_selection && !self.panel_open()
+        {
+            iced::widget::stack![self.selection_outline(&tokens), root].into()
+        } else {
+            root.into()
+        };
+        themer(Some(tokens.iced_theme()), content).into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -5066,6 +5015,14 @@ impl StudioRuntime {
     }
 
     pub fn dismiss_active_modals(&mut self) {
+        self.clear_selection();
+        self.overlay_ui.command_open = false;
+        self.overlay_ui.ai_open = false;
+        self.workbench.open = false;
+        self.tilemap.active_paint = false;
+        if self.session.dispatcher.mode == InteractionMode::Edit {
+            self.session.set_mode(InteractionMode::Create);
+        }
         self.session.reject_preview();
         self.session.pending_reset = None;
         self.authoring.scope_modal = None;
@@ -5825,7 +5782,7 @@ impl StudioRuntime {
 
     /// True whenever Studio creation controls should be composited over the product.
     pub fn overlay_drawn(&self) -> bool {
-        self.session.dispatcher.mode != InteractionMode::Play
+        self.session.dispatcher.mode != InteractionMode::Play && self.overlay_ui.visible()
     }
 
     pub fn sync_surfaces(&mut self) {
@@ -5937,6 +5894,26 @@ impl StudioRuntime {
         self.overlay_ui.fx_studio = self.fx_studio.clone();
         self.overlay_ui.gameplay3d_studio = self.gameplay3d_studio.clone();
         self.overlay_ui.sync_from_session(&self.session);
+        self.overlay_ui.read_only = self
+            .session
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.is_readonly);
+        let selected = self
+            .session
+            .selection
+            .as_ref()
+            .and_then(|s| s.source_key.as_ref())
+            .and_then(|k| self.session.project.source_index.get(k));
+        self.overlay_ui.tool_kind = crate::toolkit::ToolKind::resolve(
+            self.session.live.profile,
+            self.component_hit.as_ref().map(|hit| hit.tag.as_str()),
+            selected.map(|s| &s.kind),
+        );
+        if !self.overlay_ui.has_selection {
+            self.overlay_ui.anchor = None;
+            self.overlay_ui.inspector_open = false;
+        }
         self.authoring
             .sync_from_session(&self.session, self.memory_store.as_ref());
         self.overlay_ui.authoring = self.authoring.clone();
@@ -6097,8 +6074,28 @@ impl StudioRuntime {
 
     pub fn handle_overlay_msg(&mut self, msg: StudioOverlayMsg) -> Result<(), ForgeAppError> {
         self.pull_overlay_drafts();
+        if !matches!(&msg, StudioOverlayMsg::ToggleCommands) {
+            self.overlay_ui.command_open = false;
+        }
         match msg {
+            StudioOverlayMsg::ToggleCommands => {
+                if self.session.dispatcher.mode != InteractionMode::Play {
+                    self.overlay_ui.command_open = !self.overlay_ui.command_open;
+                }
+            }
+            StudioOverlayMsg::ToggleAiBar => {
+                if self.session.dispatcher.mode != InteractionMode::Play {
+                    self.overlay_ui.ai_open = !self.overlay_ui.ai_open;
+                    self.overlay_ui.inspector_open = false;
+                }
+            }
+            StudioOverlayMsg::DismissToolkit => self.dismiss_active_modals(),
             StudioOverlayMsg::SetMode(mode) => {
+                if mode != InteractionMode::Edit {
+                    self.clear_selection();
+                    self.overlay_ui.ai_open = false;
+                    self.workbench.open = false;
+                }
                 self.session.set_mode(mode);
                 if mode == InteractionMode::Play {
                     self.play_2d_world = None;
@@ -6188,7 +6185,9 @@ impl StudioRuntime {
                 self.settings.theme_mode = ThemeMode::from_name(&mode).as_str().to_string();
             }
             StudioOverlayMsg::ToggleInspector => {
-                self.overlay_ui.inspector_open = !self.overlay_ui.inspector_open;
+                self.overlay_ui.inspector_open =
+                    self.session.selection.is_some() && !self.overlay_ui.inspector_open;
+                self.overlay_ui.ai_open = false;
             }
             StudioOverlayMsg::ToggleSettingsModal => {
                 self.overlay_ui.settings_open = !self.overlay_ui.settings_open;
@@ -6298,6 +6297,7 @@ impl StudioRuntime {
                 self.authoring.ai_scope_tier = tier;
             }
             StudioOverlayMsg::AskAi => {
+                self.overlay_ui.ai_open = true;
                 self.ask_ai_from_bar();
             }
             StudioOverlayMsg::CancelAi => {
@@ -7324,6 +7324,7 @@ impl StudioRuntime {
             self.authoring.ai_status = "AI authoring is disabled in Play mode.".into();
             return;
         }
+        self.overlay_ui.ai_open = true;
         if self.provider_override.is_none() && !self.settings.prefer_remote_provider {
             self.authoring.ai_status = crate::settings::REMOTE_AI_OFF.into();
             return;
@@ -8180,7 +8181,7 @@ impl StudioRuntime {
         match action {
             StudioScriptAction::ClickOverlayButton { id } => {
                 kind_name = format!("click_overlay_button:{id}");
-                if !self.overlay_drawn() {
+                if self.session.dispatcher.mode == InteractionMode::Play {
                     error = Some("overlay is hidden in Play mode".to_string());
                 } else if let Some(bounds) =
                     overlay_surface.widget_bounds(&self.overlay_ui, Id::from(id.clone()))
@@ -8351,20 +8352,7 @@ impl StudioRuntime {
                 if self.session.dispatcher.mode == InteractionMode::Play {
                     error = Some("edits are disabled in Play mode".to_string());
                 } else {
-                    let target_key = self
-                        .session
-                        .selection
-                        .as_ref()
-                        .and_then(|s| s.source_key.clone())
-                        .or_else(|| {
-                            self.session
-                                .project
-                                .source_index
-                                .entries
-                                .iter()
-                                .find(|e| matches!(e.kind, SourceEntryKind::ModelField { .. }))
-                                .map(|e| e.key.clone())
-                        });
+                    let target_key = self.editable_ai_target();
                     if let Some(target) = target_key {
                         let kind = if value.parse::<i64>().is_ok() || value.parse::<f64>().is_ok() {
                             EditKind::SetLiteralNumber(value.clone())
@@ -8410,7 +8398,9 @@ impl StudioRuntime {
                 } else {
                     format!("send_key:{key}")
                 };
-                if key.eq_ignore_ascii_case("F5") && !*ctrl {
+                if self.handle_toolkit_shortcut(key, *ctrl)? {
+                    receiver = "host_command".to_string();
+                } else if key.eq_ignore_ascii_case("F5") && !*ctrl {
                     let next_mode = if self.session.dispatcher.mode == InteractionMode::Play {
                         InteractionMode::Create
                     } else {
@@ -8468,7 +8458,7 @@ impl StudioRuntime {
                 rule_summary,
             } => {
                 kind_name = format!("request_scoped_ai:{scope_kind}");
-                if !self.overlay_drawn() {
+                if self.session.dispatcher.mode == InteractionMode::Play {
                     error = Some("overlay is hidden in Play mode".to_string());
                 } else {
                     self.request_scoped_ai(
@@ -8483,7 +8473,7 @@ impl StudioRuntime {
             }
             StudioScriptAction::TypeInput { id, text } => {
                 kind_name = format!("type_input:{id}");
-                if !self.overlay_drawn() {
+                if self.session.dispatcher.mode == InteractionMode::Play {
                     error = Some("overlay is hidden in Play mode".to_string());
                 } else if let Some(bounds) =
                     overlay_surface.widget_bounds(&self.overlay_ui, Id::from(id.clone()))
@@ -8776,6 +8766,14 @@ fn select_all_and_backspace_events_studio() -> Vec<Event> {
 }
 
 fn button_id_to_msg(id: &str) -> Option<StudioOverlayMsg> {
+    match id {
+        "toolkit-close" => return Some(StudioOverlayMsg::DismissToolkit),
+        "inspector-close" => return Some(StudioOverlayMsg::ToggleInspector),
+        "command-ai" | "toolkit-ai" => return Some(StudioOverlayMsg::ToggleAiBar),
+        "toolkit-level" => return Some(StudioOverlayMsg::OpenGameplay3dStudio),
+        "toolkit-animate" => return Some(StudioOverlayMsg::OpenAnimStudio),
+        _ => {}
+    }
     if let Some(idx) = id
         .strip_prefix("inspector-apply-")
         .and_then(|s| s.parse::<usize>().ok())

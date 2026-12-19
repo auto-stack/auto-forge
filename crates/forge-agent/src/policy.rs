@@ -1,7 +1,7 @@
-use crate::protocol::{AgentError, ContextSnapshot, Proposal, TargetScope};
+use crate::protocol::{AgentError, ContextSnapshot, Proposal, ProposalFilePatch, TargetScope};
 use forge_project::{
     check_path_within_root, AssetEdit, Changeset, FileEdit, FileEditKind, ProjectRevision,
-    SourceEntry, SourceIndex, SourceKey,
+    SourceEntry, SourceEntryKind, SourceIndex, SourceKey,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,11 +15,99 @@ pub(crate) fn target_entry<'a>(
 ) -> Result<&'a SourceEntry, AgentError> {
     let mut found = index.entries.iter().filter(|entry| &entry.key == key);
     match (found.next(), found.next()) {
+        (Some(entry), None) if entry.readonly_reason.is_some() => Err(AgentError::ScopeViolation(
+            format!("Target `{key}` is read-only."),
+        )),
         (Some(entry), None) => Ok(entry),
         _ => Err(AgentError::ScopeViolation(format!(
             "Target `{key}` is missing or ambiguous. Select a concrete object."
         ))),
     }
+}
+
+/// Match each selected span against the candidate's parsed node at that
+/// position. A rename or a longer UTF-8 label changes subsequent offsets.
+/// Every byte between selected nodes must still be identical, even when
+/// several siblings have the same spelling.
+fn check_selected_edits(
+    index: &SourceIndex,
+    current: &BTreeMap<String, String>,
+    revision: &ProjectRevision,
+    keys: &[SourceKey],
+    patch: &ProposalFilePatch,
+) -> Result<(), AgentError> {
+    let denied = || {
+        AgentError::ScopeViolation(format!(
+            "Only selected source spans may change in `{}`.",
+            patch.rel_path
+        ))
+    };
+    let mut selected: Vec<_> = keys
+        .iter()
+        .filter_map(|key| index.get(key))
+        .filter(|entry| entry.span.rel_path == patch.rel_path)
+        .collect();
+    if selected.is_empty() {
+        return Err(denied());
+    }
+    // A whole component selection in a single-component module authorizes
+    // coordinated changes to messages, handlers and the view. Package indices
+    // expose just the declaration head, not the entire component body.
+    if selected
+        .iter()
+        .any(|e| matches!(e.kind, SourceEntryKind::ComponentDecl { .. }))
+        && index
+            .entries
+            .iter()
+            .filter(|e| {
+                e.span.rel_path == patch.rel_path
+                    && matches!(e.kind, SourceEntryKind::ComponentDecl { .. })
+            })
+            .count()
+            == 1
+    {
+        return Ok(());
+    }
+    let source = current.get(&patch.rel_path).ok_or_else(denied)?;
+    let mut files = current.clone();
+    files.insert(patch.rel_path.clone(), patch.new_content.clone());
+    let candidate =
+        SourceIndex::build(&revision.project_id, revision.seq, &files).map_err(|_| denied())?;
+    selected.sort_by_key(|e| (e.span.start, std::cmp::Reverse(e.span.end)));
+    let (mut before, mut after) = (0, 0);
+    for entry in selected {
+        let span = &entry.span;
+        if span.end <= before {
+            // A duplicate selection or a child covered by its selected parent.
+            continue;
+        }
+        let gap = source.get(before..span.start).ok_or_else(denied)?;
+        if !patch
+            .new_content
+            .get(after..)
+            .is_some_and(|rest| rest.starts_with(gap))
+        {
+            return Err(denied());
+        }
+        let start = after + gap.len();
+        let replacement = candidate
+            .entries
+            .iter()
+            .find(|new| {
+                new.span.rel_path == patch.rel_path
+                    && new.span.start == start
+                    && std::mem::discriminant(&new.kind) == std::mem::discriminant(&entry.kind)
+            })
+            .ok_or_else(denied)?;
+        before = span.end;
+        after = replacement.span.end;
+    }
+    if source.get(before..).ok_or_else(denied)?
+        != patch.new_content.get(after..).ok_or_else(denied)?
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 fn check_asset_scope(scope: &TargetScope, path: &str) -> Result<(), AgentError> {
@@ -89,6 +177,17 @@ pub fn validate_proposal(
         return Err(AgentError::ScopeViolation(
             "Proposal identity or scope does not match its request.".into(),
         ));
+    }
+    if ctx
+        .selection
+        .as_ref()
+        .is_some_and(|s| s.is_readonly || s.readonly_reason.is_some())
+        && !matches!(
+            ctx.scope,
+            TargetScope::ProjectWide { .. } | TargetScope::EmptyBaseline { .. }
+        )
+    {
+        return Err(AgentError::ScopeViolation("Selection is read-only.".into()));
     }
 
     for tool in &proposal.requested_tools {
@@ -205,7 +304,7 @@ pub fn validate_proposal(
                     .as_ref()
                     .and_then(|map| map.get(&patch.rel_path))
                     .cloned()
-                    .unwrap_or_else(|| "MIT".to_owned()),
+                    .unwrap_or_else(|| "NOASSERTION".to_owned()),
             });
             continue;
         }
@@ -213,41 +312,16 @@ pub fn validate_proposal(
         // Enforce scope boundaries per tier.
         match &ctx.scope {
             TargetScope::SingleInstance { key } => {
-                let entry = target_entry(current_index, key)?;
-                if patch.rel_path != entry.span.rel_path {
-                    return Err(AgentError::ScopeViolation(format!(
-                        "single-instance edit to `{key}` cannot modify unrelated file `{}`",
-                        patch.rel_path
-                    )));
-                }
-                if !key.member_path.is_empty() || !key.instance_path.is_empty() {
-                    let src = current_files
-                        .get(&patch.rel_path)
-                        .ok_or_else(|| AgentError::ScopeViolation("Missing target file.".into()))?;
-                    let inside = src
-                        .get(..entry.span.start)
-                        .and_then(|prefix| patch.new_content.strip_prefix(prefix))
-                        .zip(src.get(entry.span.end..))
-                        .is_some_and(|(rest, suffix)| rest.ends_with(suffix));
-                    if !inside {
-                        return Err(AgentError::ScopeViolation(format!(
-                            "Only the selected source span for `{key}` may change."
-                        )));
-                    }
-                }
+                check_selected_edits(
+                    current_index,
+                    current_files,
+                    current_rev,
+                    std::slice::from_ref(key),
+                    patch,
+                )?;
             }
             TargetScope::ExplicitCollection { keys, .. } => {
-                let allowed = keys.iter().any(|k| {
-                    current_index
-                        .get(k)
-                        .is_some_and(|e| e.span.rel_path == patch.rel_path)
-                });
-                if !allowed {
-                    return Err(AgentError::ScopeViolation(format!(
-                        "explicit-collection edit cannot modify out-of-scope file `{}`",
-                        patch.rel_path
-                    )));
-                }
+                check_selected_edits(current_index, current_files, current_rev, keys, patch)?;
             }
             TargetScope::GeneratorRule { rule_key, .. } => {
                 let rule_file_match = current_index
@@ -255,7 +329,15 @@ pub fn validate_proposal(
                     .is_some_and(|e| e.span.rel_path == patch.rel_path);
                 let existing_source = ctx.authorized_files.contains_key(&patch.rel_path)
                     && current_files.contains_key(&patch.rel_path);
-                if !rule_file_match && !existing_source {
+                if rule_file_match {
+                    check_selected_edits(
+                        current_index,
+                        current_files,
+                        current_rev,
+                        std::slice::from_ref(rule_key),
+                        patch,
+                    )?;
+                } else if !existing_source {
                     return Err(AgentError::ScopeViolation(format!(
                         "generator-rule edit to `{}` cannot touch non-source or unlisted file `{}`",
                         rule_key.canonical(),

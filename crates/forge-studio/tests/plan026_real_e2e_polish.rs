@@ -692,10 +692,20 @@ fn v_studio_shortcuts_ctrl_s_undo_and_layout_bounds_non_overlapping() {
             let mut comp = StudioCompositor::new(1280, 760, 1.0).unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::ToggleWorkbench)
                 .unwrap();
+            let button = rt
+                .workbench
+                .hierarchy_nodes
+                .iter()
+                .position(|row| row.kind_tag == "UI/button")
+                .unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::SelectHierarchyNode(button))
+                .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::ToggleInspector)
                 .unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+                .unwrap();
 
-            // Render frame to populate Iced widget layout bounds.
+            // The properties and AI panels are mutually exclusive.
             comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
 
             let toolbar = comp
@@ -710,15 +720,14 @@ fn v_studio_shortcuts_ctrl_s_undo_and_layout_bounds_non_overlapping() {
                 .studio_surface
                 .widget_bounds(&rt.overlay_ui, Id::from("studio-inspector"))
                 .expect("studio-inspector bounds");
-            let ai_bar = comp
+            assert!(comp
                 .studio_surface
                 .widget_bounds(&rt.overlay_ui, Id::from("studio-ai-bar"))
-                .expect("studio-ai-bar bounds");
+                .is_none());
 
             assert!(toolbar.width > 400.0 && toolbar.height > 20.0);
             assert!(wb.width > 180.0 && wb.height > 100.0);
             assert!(insp.width > 180.0 && insp.height > 40.0);
-            assert!(ai_bar.width > 400.0 && ai_bar.height > 24.0);
 
             assert!(
                 toolbar.y + toolbar.height <= wb.y + 1.0,
@@ -732,18 +741,34 @@ fn v_studio_shortcuts_ctrl_s_undo_and_layout_bounds_non_overlapping() {
                 wb,
                 insp
             );
+            assert!(toolbar.y + toolbar.height <= insp.y + 1.0);
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+                .unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+                .unwrap();
+            comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+            let ai_bar = comp
+                .studio_surface
+                .widget_bounds(&rt.overlay_ui, Id::from("studio-ai-bar"))
+                .expect("explicit AI bar");
+            let wb = comp
+                .studio_surface
+                .widget_bounds(&rt.overlay_ui, Id::from("studio-workbench"))
+                .expect("workbench alongside AI");
+            assert!(ai_bar.width > 400.0 && ai_bar.height > 24.0);
+            assert!(comp
+                .studio_surface
+                .widget_bounds(&rt.overlay_ui, Id::from("studio-inspector"))
+                .is_none());
             assert!(
                 wb.y + wb.height <= ai_bar.y + 1.0,
                 "workbench overlapped ai_bar: {:?} vs {:?}",
                 wb,
                 ai_bar
             );
-            assert!(
-                insp.y + insp.height <= ai_bar.y + 1.0,
-                "inspector overlapped ai_bar: {:?} vs {:?}",
-                insp,
-                ai_bar
-            );
+            assert!(toolbar.y + toolbar.height <= wb.y + 1.0);
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+                .unwrap();
 
             // Ctrl+S saves dirty editor buffer; Ctrl+Z undoes cleanly.
             let edited = orig.replace("Val=${.count}", "Saved=${.count}");
@@ -879,6 +904,8 @@ fn v_ai_provider_error_recovery_preserves_prompt_and_project() {
             rt.set_provider_override(fail_provider as Arc<dyn AgentPort>);
 
             let prompt_text = "Change label Before to After".to_string();
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+                .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(prompt_text.clone()))
                 .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();

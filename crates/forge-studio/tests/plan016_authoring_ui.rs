@@ -283,6 +283,10 @@ fn v_ui_ai_bar_preview_accept() {
         );
 
         // Submit AI prompt -> shows proposal & diffs -> Reject must leave project untouched.
+        assert!(!rt.overlay_drawn());
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
+        assert!(rt.overlay_drawn());
         for (idx, act) in [
             StudioScriptAction::TypeInput {
                 id: "ai-prompt-input".into(),
@@ -447,6 +451,8 @@ fn v_ui_scope_confirm_modal() {
         assert_eq!(keys.len(), 2);
 
         // 1. ExplicitCollection triggers modal and blocks provider call until confirmed.
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
         rt.execute_script_step(
             0,
             &StudioScriptAction::RequestScopedAi {
@@ -562,7 +568,10 @@ fn v_ui_play_mode_keyboard_isolation() {
         let mut rt = StudioRuntime::open(tmp.path(), 1024, 640).unwrap();
         let mut comp = StudioCompositor::new(1024, 640, 1.0).unwrap();
 
-        // Enter Play mode: overlays must hide strictly.
+        // Enter Play with a real authoring overlay open.
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+            .unwrap();
+        assert!(rt.overlay_drawn());
         comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
         let t_play = rt
             .execute_script_step(
@@ -623,7 +632,7 @@ fn v_ui_play_mode_keyboard_isolation() {
             vec!["ArrowUp", "w", "Space", "Ctrl+z"]
         );
 
-        // Pressing Escape exits Play mode back to Create and restores authoring overlay.
+        // Pressing Escape exits Play mode back to a clean product.
         let t_esc = rt
             .execute_script_step(
                 10,
@@ -639,8 +648,8 @@ fn v_ui_play_mode_keyboard_isolation() {
             StudioModeLabel::as_str(rt.session.dispatcher.mode),
             "Create"
         );
-        assert!(t_esc.overlay_drawn);
-        assert!(rt.overlay_drawn());
+        assert!(!t_esc.overlay_drawn);
+        assert!(!rt.overlay_drawn());
 
         rt.session.close();
     });

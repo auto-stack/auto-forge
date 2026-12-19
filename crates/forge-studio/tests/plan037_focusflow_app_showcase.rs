@@ -398,6 +398,8 @@ widget App {
             },
         ))]));
         rt.set_provider_override(ff_provider);
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(
             "升级 FocusFlow 标题、番茄专注统计卡片以及按标签与关键词筛选能力".into(),
         ))
@@ -416,6 +418,8 @@ widget App {
             .unwrap();
         assert_eq!(rt.app_data.list_items("todos").len(), 3);
 
+        run_step(&mut comp, rt, StudioScriptAction::HostEscape);
+        assert!(!rt.overlay_drawn());
         comp.render_frame(rt, &[], &[], mouse::Cursor::Unavailable);
         let (png_edit, _, _) = comp.capture_png_and_stats().unwrap();
         assert_png_rich("01_studio_focusflow_workbench", &png_edit, 28);

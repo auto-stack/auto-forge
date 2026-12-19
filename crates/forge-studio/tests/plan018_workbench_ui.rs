@@ -472,9 +472,19 @@ fn v_ui_workbench_play_hides_drawer() {
         assert_eq!(t_click.receiver, "product");
         assert!(!t_click.overlay_drawn);
 
-        // Escape exits Play -> drawer is visible again.
+        // Escape returns to the clean product. Reopen the drawer explicitly.
         comp.execute_workspace_script_step(3, &StudioScriptAction::HostEscape, &mut rt)
             .unwrap();
+        assert!(!rt.overlay_drawn());
+        assert!(comp.overlay_occluder_rects(&rt).is_empty());
+        comp.execute_workspace_script_step(
+            4,
+            &StudioScriptAction::ClickOverlayButton {
+                id: "workbench-toggle".into(),
+            },
+            &mut rt,
+        )
+        .unwrap();
         assert!(rt.overlay_drawn());
         comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
         assert!(comp

@@ -321,6 +321,8 @@ fn v_launcher_3d_chinese_prompt_repair_trial_and_ai_bar_hot_reload() {
             )]));
 
             rt.set_provider_override(studio_provider);
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+                .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(
                 "把天空改成星夜模式并新增第4颗圣光水晶和石柱".into(),
             ))
@@ -344,6 +346,9 @@ fn v_launcher_3d_chinese_prompt_repair_trial_and_ai_bar_hot_reload() {
                 .unwrap()
                 .contains("north_arch_pillar"));
 
+            comp.execute_workspace_script_step(0, &StudioScriptAction::HostEscape, rt)
+                .unwrap();
+            assert!(!rt.overlay_drawn());
             comp.render_frame(rt, &[], &[], mouse::Cursor::Unavailable);
             let (png_after_ai, _, _) = comp.capture_png_and_stats().unwrap();
             assert_png_rich("03_studio_3d_after_ai_bar_edit", &png_after_ai, 35);

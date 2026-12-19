@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-045
-status: drafting
+status: executing
 feature_name: 纯产品默认界面与按需 Toolkit
 author: [Codex]
 created_at: 2026-12-19
@@ -71,6 +71,10 @@ SD-TOOLKIT-01 → docs/specs/product-only-context-toolkit.md（新增，AC-01 �
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-045 r1 · outcome: pass · next: work。用户已授权。产品验收待实施。
+
+2026-12-19 · stage: work · 以 c0bb7ba 真实点选为入口。
+
+2026-12-19 · stage: work · T-01 至 T-04 实现和测试代码已写入，等待机器上并行的 auto-ui 和 lang-1385 验证结束。保持 executing，按用户要求先后提交实现，验证结果另记。
 
 ## 10. 待澄清事项
 

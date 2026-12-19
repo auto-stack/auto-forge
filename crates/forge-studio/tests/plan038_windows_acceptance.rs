@@ -287,7 +287,16 @@ fn v_windows_cjk_space_paths_shortcuts_multires_and_dual_showcase() {
         let mut app_rt = StudioRuntime::open(&app_dir, 1024, 700).unwrap();
         assert_eq!(app_rt.session.live.profile, ProjectProfileKind::UiWidget);
 
-        // Multi-res check 1: 1024x700 -> top bar buttons must all have valid non-clipping bounds
+        // At 1024x700 commands are absent by default and fit when invoked.
+        assert!(!app_rt.overlay_drawn());
+        run_step(
+            &mut comp,
+            &mut app_rt,
+            StudioScriptAction::SendKey {
+                key: "F10".into(),
+                ctrl: false,
+            },
+        );
         comp.render_frame(&mut app_rt, &[], &[], mouse::Cursor::Unavailable);
         for wid in [
             "return-home",
@@ -295,7 +304,7 @@ fn v_windows_cjk_space_paths_shortcuts_multires_and_dual_showcase() {
             "mode-edit",
             "mode-play",
             "workbench-toggle",
-            "inspector-toggle",
+            "command-ai",
             "studio-studios-toggle",
             "export-bundle-toggle",
             "studio-settings-toggle",
@@ -310,6 +319,28 @@ fn v_windows_cjk_space_paths_shortcuts_multires_and_dual_showcase() {
                 bounds
             );
         }
+        run_step(&mut comp, &mut app_rt, StudioScriptAction::HostEscape);
+        comp.render_frame(&mut app_rt, &[], &[], mouse::Cursor::Unavailable);
+        let target = forge_studio::product_pick::components(&mut comp.product_surface, &app_rt)
+            .into_iter()
+            .find(|hit| hit.tag == "button")
+            .expect("visible FocusFlow button");
+        comp.route_window_left_click(
+            &mut app_rt,
+            [target.bounds.center_x(), target.bounds.center_y()],
+            true,
+        )
+        .unwrap();
+        comp.render_frame(&mut app_rt, &[], &[], mouse::Cursor::Unavailable);
+        let props = comp
+            .studio_surface
+            .widget_bounds(&app_rt.overlay_ui, Id::from("inspector-toggle"))
+            .expect("properties on the component toolkit");
+        assert!(props.x >= 0.0 && props.x + props.width <= 1024.5);
+        assert!(props.y >= 0.0 && props.y + props.height <= 700.5);
+        run_step(&mut comp, &mut app_rt, StudioScriptAction::HostEscape);
+        assert!(!app_rt.overlay_drawn());
+        comp.render_frame(&mut app_rt, &[], &[], mouse::Cursor::Unavailable);
         let (png_1024, _, _) = comp.capture_png_and_stats().unwrap();
         assert_png_rich("01_multires_1024x700_focusflow", &png_1024, 24);
         save_screenshot_if_requested("01_multires_1024x700_focusflow.png", &png_1024);

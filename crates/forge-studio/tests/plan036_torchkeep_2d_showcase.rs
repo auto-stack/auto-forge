@@ -406,6 +406,8 @@ fn v_torchkeep_e2e_prompt_studio_export_and_cold_victory() {
             },
         ))]));
         rt.set_provider_override(gp_provider);
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(
             "在金币与宝箱之间增加一瓶治疗药水，共4件遗物后开启传送门".into(),
         ))
@@ -430,7 +432,9 @@ fn v_torchkeep_e2e_prompt_studio_export_and_cold_victory() {
         let reloaded = load_gameplay2d_doc(&proj_dir).unwrap();
         assert_eq!(reloaded.collectibles.len(), 4);
 
-        // Render crisp Edit mode showcase frame (modals already closed)
+        // Return to an unobstructed view after the explicit AI edit.
+        run_step(&mut comp, rt, StudioScriptAction::HostEscape);
+        assert!(!rt.overlay_drawn());
         comp.render_frame(rt, &[], &[], mouse::Cursor::Unavailable);
         let (png_edit, _, _) = comp.capture_png_and_stats().unwrap();
         assert_png_rich("01_studio_torchkeep_edit", &png_edit, 30);

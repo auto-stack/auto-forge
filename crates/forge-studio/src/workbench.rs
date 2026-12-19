@@ -144,7 +144,7 @@ impl Default for WorkbenchUiState {
             asset_source_path: String::new(),
             asset_kind: AssetKind::Png,
             asset_rel_path: "assets/new_asset.png".to_string(),
-            asset_license: "CC0-1.0".to_string(),
+            asset_license: "NOASSERTION".to_string(),
             last_imported_rel: None,
             asset_status: String::new(),
             asset_error: None,

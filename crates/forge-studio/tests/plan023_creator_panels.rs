@@ -386,6 +386,8 @@ fn v_ai_scope_selector_and_memory_manager() {
             .position(|node| node.kind_tag == "UI/button")
             .expect("button in the source hierarchy");
         rt.select_hierarchy_node(button);
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::SetAiScopeTier(ScopeTier::GeneratorRule))
             .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(

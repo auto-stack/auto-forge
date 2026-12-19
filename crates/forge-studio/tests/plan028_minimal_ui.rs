@@ -1,5 +1,6 @@
 use agp::host::iced_surface::SurfaceUi;
 use forge_studio::launcher::LauncherMsg;
+use forge_studio::studio_app::StudioOverlayMsg;
 use forge_studio::{
     load_settings, LauncherSettings, StudioCliArgs, StudioCompositor, StudioRuntime,
     StudioScriptAction, StudioShell,
@@ -48,7 +49,8 @@ fn assert_png_non_blank(label: &str, png: &[u8]) {
         .to_rgba8();
     assert!(img.width() > 0 && img.height() > 0, "{label}: empty dims");
     let first = img.get_pixel(0, 0).0;
-    let variance = img.pixels().take(40_000).filter(|p| p.0 != first).count();
+    // Product content may start below the first 30 rows without a toolbar.
+    let variance = img.pixels().step_by(17).filter(|p| p.0 != first).count();
     assert!(
         variance > 25,
         "{label}: PNG appears blank ({variance} diffs)"
@@ -219,12 +221,15 @@ fn v_studio_minimal_default_and_menu_windows() {
         let mut rt = StudioRuntime::open_with_options(&proj, 1280, 720, settings, None).unwrap();
         comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
 
-        // Default Studio: Workbench & Inspector closed; Settings & Export modals closed.
+        // The default product owns the full frame and consumes no overlay hit area.
+        assert!(!rt.overlay_drawn());
+        assert!(comp.overlay_occluder_rects(&rt).is_empty());
         assert!(!rt.workbench.open);
         assert!(!rt.overlay_ui.inspector_visible());
         assert!(!rt.product_ui.workbench_open);
         assert!(!rt.product_ui.inspector_visible);
-        for visible_id in [
+        for hidden_id in [
+            "studio-toolkit",
             "studio-toolbar",
             "studio-ai-bar",
             "return-home",
@@ -235,15 +240,6 @@ fn v_studio_minimal_default_and_menu_windows() {
             "inspector-toggle",
             "export-bundle-toggle",
             "studio-settings-toggle",
-        ] {
-            assert!(
-                comp.studio_surface
-                    .widget_bounds(&rt.overlay_ui, Id::from(visible_id))
-                    .is_some(),
-                "expected `{visible_id}` visible in default Studio"
-            );
-        }
-        for hidden_id in [
             "studio-workbench",
             "studio-inspector",
             "studio-settings-modal",
@@ -260,6 +256,43 @@ fn v_studio_minimal_default_and_menu_windows() {
                 "did NOT expect `{hidden_id}` visible in default Studio"
             );
         }
+
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleInspector)
+            .unwrap();
+        assert!(!rt.overlay_ui.inspector_visible());
+        assert!(!rt.overlay_drawn());
+
+        comp.execute_workspace_script_step(
+            0,
+            &StudioScriptAction::SendKey {
+                key: "F10".into(),
+                ctrl: false,
+            },
+            &mut rt,
+        )
+        .unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        for visible_id in [
+            "studio-toolbar",
+            "return-home",
+            "mode-create",
+            "mode-edit",
+            "mode-play",
+            "workbench-toggle",
+            "export-bundle-toggle",
+            "studio-settings-toggle",
+        ] {
+            assert!(
+                comp.studio_surface
+                    .widget_bounds(&rt.overlay_ui, Id::from(visible_id))
+                    .is_some(),
+                "expected `{visible_id}` after invoking commands"
+            );
+        }
+        assert!(comp
+            .studio_surface
+            .widget_bounds(&rt.overlay_ui, Id::from("studio-ai-bar"))
+            .is_none());
 
         // Open Settings modal from top menu and switch AutoUI theme.
         comp.execute_workspace_script_step(
@@ -298,8 +331,23 @@ fn v_studio_minimal_default_and_menu_windows() {
         comp.execute_workspace_script_step(2, &StudioScriptAction::HostEscape, &mut rt)
             .unwrap();
         assert!(!rt.overlay_ui.settings_open);
+        assert!(!rt.overlay_drawn());
 
-        // Open Export modal from menu: quick targets Export AC / A2R now live inside it.
+        // Ctrl+K must expose the same export entry as F10.
+        comp.execute_workspace_script_step(
+            3,
+            &StudioScriptAction::SendKey {
+                key: "k".into(),
+                ctrl: true,
+            },
+            &mut rt,
+        )
+        .unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        assert!(comp
+            .studio_surface
+            .widget_bounds(&rt.overlay_ui, Id::from("export-bundle-toggle"))
+            .is_some());
         comp.execute_workspace_script_step(
             3,
             &StudioScriptAction::ClickOverlayButton {
@@ -320,20 +368,15 @@ fn v_studio_minimal_default_and_menu_windows() {
         comp.execute_workspace_script_step(4, &StudioScriptAction::HostEscape, &mut rt)
             .unwrap();
         assert!(!rt.export_modal.open);
+        assert!(!rt.overlay_drawn());
 
-        // Open Tools & Inspector explicitly via menu buttons.
+        // Open and close the global workbench independently of any selection.
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+            .unwrap();
         comp.execute_workspace_script_step(
             5,
             &StudioScriptAction::ClickOverlayButton {
                 id: "workbench-toggle".into(),
-            },
-            &mut rt,
-        )
-        .unwrap();
-        comp.execute_workspace_script_step(
-            6,
-            &StudioScriptAction::ClickOverlayButton {
-                id: "inspector-toggle".into(),
             },
             &mut rt,
         )
@@ -343,10 +386,76 @@ fn v_studio_minimal_default_and_menu_windows() {
             .studio_surface
             .widget_bounds(&rt.overlay_ui, Id::from("studio-workbench"))
             .is_some());
+        assert!(!rt.overlay_ui.inspector_visible());
+        comp.execute_workspace_script_step(6, &StudioScriptAction::HostEscape, &mut rt)
+            .unwrap();
+        assert!(!rt.overlay_drawn());
+
+        // Only the component toolkit exposes properties. A selection alone
+        // should not open either of the full authoring panels.
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        let button = forge_studio::product_pick::components(&mut comp.product_surface, &rt)
+            .into_iter()
+            .find(|hit| hit.tag == "button")
+            .unwrap();
+        comp.route_window_left_click(
+            &mut rt,
+            [button.bounds.center_x(), button.bounds.center_y()],
+            true,
+        )
+        .unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        assert_eq!(rt.product_events_dispatched, 0);
+        assert!(!rt.overlay_ui.inspector_visible());
+        for id in ["studio-toolkit", "inspector-toggle"] {
+            assert!(
+                comp.studio_surface
+                    .widget_bounds(&rt.overlay_ui, Id::from(id))
+                    .is_some(),
+                "missing {id}"
+            );
+        }
+        for id in [
+            "studio-toolbar",
+            "studio-inspector",
+            "studio-workbench",
+            "studio-ai-bar",
+        ] {
+            assert!(
+                comp.studio_surface
+                    .widget_bounds(&rt.overlay_ui, Id::from(id))
+                    .is_none(),
+                "unexpected {id}"
+            );
+        }
+        comp.execute_workspace_script_step(
+            7,
+            &StudioScriptAction::ClickOverlayButton {
+                id: "inspector-toggle".into(),
+            },
+            &mut rt,
+        )
+        .unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
         assert!(comp
             .studio_surface
             .widget_bounds(&rt.overlay_ui, Id::from("studio-inspector"))
             .is_some());
+        comp.execute_workspace_script_step(8, &StudioScriptAction::HostEscape, &mut rt)
+            .unwrap();
+        assert!(rt.session.selection.is_none());
+        assert!(!rt.overlay_drawn());
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        assert!(comp
+            .studio_surface
+            .widget_bounds(&rt.overlay_ui, Id::from("studio-ai-bar"))
+            .is_some());
+        comp.execute_workspace_script_step(9, &StudioScriptAction::HostEscape, &mut rt)
+            .unwrap();
+        assert!(!rt.overlay_drawn());
+        assert!(comp.overlay_occluder_rects(&rt).is_empty());
 
         rt.session.close();
     });
@@ -392,12 +501,15 @@ fn v_real_minimal_ui_screenshots() {
         shell.process_pending_commands(&mut comp);
 
         let rt = shell.runtime.as_mut().expect("opened in Studio");
+        assert!(!rt.overlay_drawn());
         comp.render_frame(rt, &[], &[], mouse::Cursor::Unavailable);
         let (p4, _, _) = comp.capture_png_and_stats().unwrap();
         assert_png_non_blank("04-studio-minimal-default", &p4);
         save_screenshot_if_requested("04-studio-minimal-default.png", &p4);
 
         // 5. Studio Settings modal via menu
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+            .unwrap();
         comp.execute_workspace_script_step(
             0,
             &StudioScriptAction::ClickOverlayButton {

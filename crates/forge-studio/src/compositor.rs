@@ -1,7 +1,7 @@
 //! GPU compositor owning `GpuDevice`, `IcedSurface`s, `PortalQuadPipeline`, `FullScreenBlit`,
 //! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
-use crate::canvas2d::{apply_gizmo_2d_drag, Gizmo2dDrag};
+use crate::canvas2d::{apply_gizmo_2d_drag, world_to_canvas, Gizmo2dDrag};
 use crate::cli::StudioCliArgs;
 use crate::file_dialog::{default_file_dialog, FileDialogPort};
 use crate::jobs::{BackgroundJobKind, BackgroundJobManager, JobEvent};
@@ -104,6 +104,13 @@ fn apply_view3d_pick_outcome(
             source_key,
             ..
         } => {
+            let readonly_reason = match source_key
+                .as_ref()
+                .and_then(|key| runtime.session.project.source_index.get(key))
+            {
+                Some(entry) => entry.readonly_reason.clone(),
+                None => Some("No stable source binding for this instance".into()),
+            };
             let sel = Selection {
                 project_id: runtime.session.project.revision.project_id.clone(),
                 revision_seq: runtime.session.project.revision.seq,
@@ -111,8 +118,8 @@ fn apply_view3d_pick_outcome(
                 frame_seq: runtime.session.live.frame_seq,
                 source_key: source_key.clone(),
                 instance_path: vec![instance_name.clone()],
-                is_readonly: false,
-                readonly_reason: None,
+                is_readonly: readonly_reason.is_some(),
+                readonly_reason,
             };
             runtime.session.inspector = Some(runtime.session.build_inspector(&sel));
             runtime.session.selection = Some(sel);
@@ -122,9 +129,7 @@ fn apply_view3d_pick_outcome(
             Ok((Some(instance_name), "studio_overlay".to_string(), None))
         }
         View3dGpuPickOutcome::SkyOrEmpty | View3dGpuPickOutcome::OutOfBounds => {
-            runtime.session.selection = None;
-            runtime.session.inspector = None;
-            runtime.last_selected_key = None;
+            runtime.clear_selection();
             v3d.set_highlighted_instance(None)?;
             runtime.sync_surfaces();
             Ok((None, "viewport3d".to_string(), None))
@@ -861,6 +866,7 @@ impl StudioCompositor {
         }
         let ids = [
             "studio-toolkit",
+            "studio-commands",
             "studio-toolbar",
             "studio-workbench",
             "studio-inspector",
@@ -903,7 +909,8 @@ impl StudioCompositor {
         logical_pt: [f32; 2],
         alt_held: bool,
     ) -> Result<WindowClickOutcome, StudioError> {
-        if !runtime.overlay_drawn() {
+        // A clean Create surface still owns edit gestures. Only Play bypasses them.
+        if runtime.session.dispatcher.mode == InteractionMode::Play {
             return Ok(WindowClickOutcome::ProductSurface);
         }
         let occluders = self.overlay_occluder_rects(runtime);
@@ -923,20 +930,21 @@ impl StudioCompositor {
             return Ok(WindowClickOutcome::Picked2d { instance: None });
         }
 
+        let size = self.product_surface.logical_size();
+        runtime.overlay_ui.logical_size = [size.width, size.height];
         let is_pick_gesture = runtime.session.dispatcher.mode == InteractionMode::Edit || alt_held;
+        // Changing targets must not trigger Escape's reject-preview or exit-Edit actions.
+        runtime.release_toolkit();
         if runtime.session.live.profile == ProjectProfileKind::UiWidget {
             let target = crate::product_pick::at(&mut self.product_surface, runtime, logical_pt);
             if is_pick_gesture || target.as_ref().is_some_and(|hit| hit.passive()) {
-                return Ok(WindowClickOutcome::PickedUi {
-                    selected: runtime.pick_component(target),
+                let selected = runtime.pick_component(target);
+                runtime.overlay_ui.anchor = runtime.component_hit.as_ref().map(|hit| {
+                    let b = hit.bounds;
+                    [b.x, b.y, b.width, b.height]
                 });
+                return Ok(WindowClickOutcome::PickedUi { selected });
             }
-            if runtime.session.selection.is_some() {
-                runtime.pick_component(None);
-            }
-            return Ok(WindowClickOutcome::ProductSurface);
-        }
-        if !is_pick_gesture {
             return Ok(WindowClickOutcome::ProductSurface);
         }
 
@@ -950,15 +958,112 @@ impl StudioCompositor {
                 &occluders,
             )?;
             let (instance, _rec, _err) = apply_view3d_pick_outcome(runtime, v3d, outcome)?;
+            self.refresh_toolkit_anchor(runtime);
             return Ok(WindowClickOutcome::Picked3d { instance });
         }
 
         if runtime.session.live.profile == ProjectProfileKind::Scene2D {
             let instance = runtime.pick_2d_canvas_at(logical_pt);
+            self.refresh_toolkit_anchor(runtime);
             return Ok(WindowClickOutcome::Picked2d { instance });
         }
 
         Ok(WindowClickOutcome::ProductSurface)
+    }
+
+    /// A stationary secondary click picks a component, or opens commands on empty space.
+    /// Orbit drags are consumed by the native window before this path.
+    pub fn route_window_right_click(
+        &mut self,
+        runtime: &mut StudioRuntime,
+        logical_pt: [f32; 2],
+    ) -> Result<WindowClickOutcome, StudioError> {
+        if runtime.session.dispatcher.mode == InteractionMode::Play {
+            return Ok(WindowClickOutcome::ProductSurface);
+        }
+        if runtime.tilemap.active_paint || self.point_hits_overlay(runtime, logical_pt) {
+            return Ok(WindowClickOutcome::StudioOverlay);
+        }
+        let picked = self.route_window_left_click(runtime, logical_pt, true)?;
+        match picked {
+            WindowClickOutcome::PickedUi { selected: None }
+            | WindowClickOutcome::Picked2d { instance: None }
+            | WindowClickOutcome::Picked3d { instance: None } => {
+                runtime.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)?;
+                Ok(WindowClickOutcome::StudioOverlay)
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// Use the frame's clipped widget bounds or its current scene projection.
+    fn refresh_toolkit_anchor(&mut self, rt: &mut StudioRuntime) {
+        let size = self.product_surface.logical_size();
+        rt.overlay_ui.logical_size = [size.width, size.height];
+        let previous = rt.overlay_ui.anchor.take();
+        if rt.session.dispatcher.mode == InteractionMode::Play || rt.session.selection.is_none() {
+            return;
+        }
+        let anchor = match rt.session.live.profile {
+            ProjectProfileKind::UiWidget => {
+                let member = rt
+                    .component_hit
+                    .as_ref()
+                    .map(|hit| hit.member.as_slice())
+                    .or_else(|| {
+                        rt.last_selected_key
+                            .as_ref()
+                            .map(|key| key.member_path.as_slice())
+                    });
+                let hit = member.and_then(|member| {
+                    crate::product_pick::components(&mut self.product_surface, rt)
+                        .into_iter()
+                        .find(|hit| hit.member == member)
+                });
+                hit.map(|hit| {
+                    let rect = hit.bounds;
+                    rt.component_hit = Some(hit);
+                    rect
+                })
+            }
+            ProjectProfileKind::Scene2D => rt.selected_instance_name().and_then(|name| {
+                let ui = &rt.product_ui;
+                let shape = ui
+                    .scene_shapes
+                    .iter()
+                    .find(|s| s.visible && s.instance_name == name)?;
+                let [x, y] = ui
+                    .gizmo_preview_pos
+                    .as_ref()
+                    .filter(|(id, _)| id == name)
+                    .map_or([shape.x, shape.y], |(_, pos)| *pos);
+                let center = world_to_canvas(x, y, &ui.viewport, size);
+                let width = (shape.width * ui.viewport.zoom).max(6.0);
+                let height = (shape.height * ui.viewport.zoom).max(6.0);
+                Some(iced_wgpu::core::Rectangle {
+                    x: center.x - width * 0.5,
+                    y: center.y - height * 0.5,
+                    width,
+                    height,
+                })
+            }),
+            ProjectProfileKind::View3d => rt.selected_instance_name().and_then(|name| {
+                let [x, y] = self.view3d.as_ref()?.screen_point_for_instance(name)?;
+                Some(iced_wgpu::core::Rectangle {
+                    x,
+                    y,
+                    width: 1.0,
+                    height: 1.0,
+                })
+            }),
+        };
+        let viewport = iced_wgpu::core::Rectangle::new(Point::ORIGIN, size);
+        rt.overlay_ui.anchor = anchor
+            .and_then(|rect| rect.intersection(&viewport))
+            .map(|b| [b.x, b.y, b.width, b.height]);
+        if previous.is_some() && rt.overlay_ui.anchor.is_none() && !rt.modal_open() {
+            rt.release_toolkit();
+        }
     }
 
     /// Programmatic single-axis 3D Gizmo drag helper committing `EditKind::SetTuple3`.
@@ -1105,6 +1210,7 @@ impl StudioCompositor {
                             &occluders,
                         )?;
                         let (_, r, e) = apply_view3d_pick_outcome(runtime, v3d, outcome)?;
+                        self.refresh_toolkit_anchor(runtime);
                         receiver = r;
                         error = e;
                     }
@@ -1133,6 +1239,7 @@ impl StudioCompositor {
                 self.resize(w, h, 1.0)?;
                 runtime.width = w;
                 runtime.height = h;
+                runtime.overlay_ui.logical_size = [w as f32, h as f32];
                 runtime.refit_2d_viewport();
                 runtime.sync_surfaces();
                 Ok(ActionTrace {
@@ -1251,6 +1358,7 @@ impl StudioCompositor {
                 .product_surface
                 .frame(&mut runtime.product_ui, product_events, cursor);
         }
+        self.refresh_toolkit_anchor(runtime);
         if runtime.overlay_drawn() {
             let _ = self
                 .studio_surface
@@ -1822,6 +1930,7 @@ impl StudioShell {
         if let Some(rt) = self.runtime.as_mut() {
             rt.width = self.width;
             rt.height = self.height;
+            rt.overlay_ui.logical_size = [w, h];
             rt.session.viewport.width = w;
             rt.session.viewport.height = h;
             rt.session.viewport.scale_factor = scale;
@@ -1846,6 +1955,36 @@ impl StudioShell {
 }
 
 impl StudioRuntime {
+    fn release_toolkit(&mut self) {
+        if self.overlay_ui.command_open
+            || self.overlay_ui.ai_open
+            || self.session.selection.is_some()
+            || self.workbench.open
+        {
+            self.clear_selection();
+            self.overlay_ui.command_open = false;
+            self.overlay_ui.ai_open = false;
+            self.workbench.open = false;
+            self.sync_surfaces();
+        }
+    }
+
+    /// The native window and smoke scripts use the same shortcut gate.
+    pub(crate) fn handle_toolkit_shortcut(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+    ) -> Result<bool, ForgeAppError> {
+        if self.session.dispatcher.mode == InteractionMode::Play || self.modal_open() {
+            return Ok(false);
+        }
+        if (!ctrl && key.eq_ignore_ascii_case("F10")) || (ctrl && key.eq_ignore_ascii_case("k")) {
+            self.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// All input classes use the same modal boundary, independent of widget bounds.
     pub fn modal_open(&self) -> bool {
         self.active_modal_id().is_some()
@@ -2074,6 +2213,20 @@ impl WindowedStudioApp {
             if let Some(rt) = shell.runtime.as_mut() {
                 let playing = rt.session.dispatcher.mode == InteractionMode::Play;
                 let modal = rt.modal_open();
+                if !playing && !modal && !editing && pressed && !event.repeat {
+                    let shortcut = match key {
+                        Key::Named(NamedKey::F10) => "F10",
+                        Key::Character(ch) => ch.as_str(),
+                        _ => "",
+                    };
+                    if rt
+                        .handle_toolkit_shortcut(shortcut, self.modifiers.control())
+                        .unwrap_or(false)
+                    {
+                        self.reset_input();
+                        return;
+                    }
+                }
                 let toggle = !modal && matches!(key, Key::Named(NamedKey::F5));
                 if escape || toggle {
                     if pressed && !event.repeat {
@@ -2310,6 +2463,14 @@ impl ApplicationHandler for WindowedStudioApp {
             WindowEvent::Focused(false) => {
                 self.modifiers = keyboard::Modifiers::default();
                 self.reset_input();
+                if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
+                    if !rt.modal_open()
+                        && rt.session.dispatcher.mode != InteractionMode::Play
+                        && rt.overlay_drawn()
+                    {
+                        rt.release_toolkit();
+                    }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => match button {
                 MouseButton::Left => match state {
@@ -2486,7 +2647,7 @@ impl ApplicationHandler for WindowedStudioApp {
                                         self.compositor.as_mut(),
                                         self.shell.as_mut().and_then(|s| s.runtime.as_mut()),
                                     ) {
-                                        let _ = comp.route_window_left_click(rt, start, true);
+                                        let _ = comp.route_window_right_click(rt, start);
                                     }
                                 }
                             }
@@ -2749,6 +2910,108 @@ pub fn format_launcher_error_guidance(err: &str) -> String {
         format!(
             "Create prototype failed ({err}). Check your prompt or Settings; your prompt is preserved for Retry."
         )
+    }
+}
+
+#[cfg(test)]
+mod plan045_toolkit_input {
+    use super::*;
+
+    fn with_workspace(source: &str, check: impl FnOnce(&mut StudioCompositor, &mut StudioRuntime)) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/main.at"), source).unwrap();
+        let mut rt = StudioRuntime::open(dir.path(), 960, 640).unwrap();
+        let mut comp = StudioCompositor::new(1200, 800, 1.25).unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        assert_eq!(rt.overlay_ui.logical_size, [960., 640.]);
+        assert!(!rt.overlay_drawn());
+        check(&mut comp, &mut rt);
+        rt.session.close();
+    }
+
+    #[test]
+    fn secondary_click_and_command_shortcuts_ignore_play_and_modal_input() {
+        let counter = include_str!("../../../fixtures/plan001/counter/src/front/app.at");
+        with_workspace(counter, |comp, rt| {
+            let button = crate::product_pick::components(&mut comp.product_surface, rt)
+                .into_iter()
+                .find(|hit| hit.tag == "button")
+                .unwrap();
+            let pt = [button.bounds.center_x(), button.bounds.center_y()];
+            assert!(matches!(
+                comp.route_window_right_click(rt, pt).unwrap(),
+                WindowClickOutcome::PickedUi { selected: Some(_) }
+            ));
+            assert!(!rt.overlay_ui.command_open);
+            assert_eq!(rt.component_hit.as_ref().unwrap().member, button.member);
+            assert_eq!(rt.product_events_dispatched, 0);
+            assert!(rt.overlay_ui.anchor.is_some());
+
+            let blank = [870., 530.];
+            assert_eq!(
+                comp.route_window_right_click(rt, blank).unwrap(),
+                WindowClickOutcome::StudioOverlay
+            );
+            assert!(rt.overlay_ui.command_open);
+            assert!(rt.session.selection.is_none());
+            rt.dismiss_active_modals();
+            assert!(!rt.overlay_drawn());
+            for (key, ctrl) in [("F10", false), ("k", true)] {
+                let action = StudioScriptAction::SendKey {
+                    key: key.into(),
+                    ctrl,
+                };
+                comp.execute_workspace_script_step(0, &action, rt).unwrap();
+                assert!(rt.overlay_ui.command_open);
+                comp.execute_workspace_script_step(1, &StudioScriptAction::HostEscape, rt)
+                    .unwrap();
+                assert!(!rt.overlay_drawn());
+            }
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleSettingsModal)
+                .unwrap();
+            assert!(!rt.handle_toolkit_shortcut("F10", false).unwrap());
+            assert!(!rt.overlay_ui.command_open);
+            rt.dismiss_active_modals();
+            rt.handle_overlay_msg(StudioOverlayMsg::SetMode(InteractionMode::Play))
+                .unwrap();
+            assert_eq!(
+                comp.route_window_right_click(rt, blank).unwrap(),
+                WindowClickOutcome::ProductSurface
+            );
+            assert!(!rt.handle_toolkit_shortcut("K", true).unwrap());
+            assert!(!rt.overlay_drawn());
+        });
+    }
+
+    #[test]
+    fn scrolling_a_selected_component_out_of_view_dismisses_its_toolkit() {
+        let items = (0..24)
+            .map(|i| format!("text \"Row {i}\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let source = format!("widget App {{\n    model {{ var count int = 0 }}\n    view {{\n        scrollable {{\n{items}\n        }}\n    }}\n}}\n");
+        with_workspace(&source, |comp, rt| {
+            let first = crate::product_pick::components(&mut comp.product_surface, rt)
+                .into_iter()
+                .find(|hit| hit.tag == "text")
+                .unwrap();
+            let pt = [first.bounds.center_x(), first.bounds.center_y()];
+            comp.route_window_left_click(rt, pt, false).unwrap();
+            assert!(rt.overlay_ui.anchor.is_some());
+            let scroll = Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0., y: -200. },
+            });
+            comp.render_frame(
+                rt,
+                &[scroll],
+                &[],
+                mouse::Cursor::Available(Point::new(pt[0], pt[1])),
+            );
+            assert!(rt.session.selection.is_none());
+            assert!(rt.overlay_ui.anchor.is_none());
+            assert!(!rt.overlay_drawn());
+        });
     }
 }
 

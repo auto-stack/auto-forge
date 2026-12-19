@@ -90,6 +90,7 @@ fn v_studio_smoke() {
     let report: SmokeReport =
         serde_json::from_str(&fs::read_to_string(&report_json).unwrap()).unwrap();
     assert!(report.frames_rendered >= 4);
+    assert!(!report.overlay_drawn_final);
     assert!(
         report.non_uniform_pixels && report.distinct_rgb_samples > 1,
         "GPU output must not be solid uniform pixels (samples={})",
@@ -123,7 +124,7 @@ fn v_studio_modes() {
         StudioScriptAction::ClickProduct {
             norm_x: 0.25,
             norm_y: 0.45,
-            label: None,
+            label: Some("AppendA".into()),
             event_name: None,
         },
         StudioScriptAction::SetSelectedValue {
@@ -184,7 +185,14 @@ fn v_studio_modes() {
         report.actions[2].product_events_after,
         report.actions[2].product_events_before
     );
-    assert!(report.actions[2].selected_node_after.is_some());
+    assert!(report.actions[2]
+        .selected_node_after
+        .as_deref()
+        .is_some_and(|key| key.contains("button[AppendA]")));
+    assert!(report.actions[3].error.is_none());
+    assert!(fs::read_to_string(proj_dir.join("src/front/app.at"))
+        .unwrap()
+        .contains("button \"amber\" { onclick: .AppendA }"));
 
     // Step 4-5: Play mode hides creation overlay & rejects edits.
     assert_eq!(report.actions[4].mode_after, "Play");
@@ -192,10 +200,10 @@ fn v_studio_modes() {
     assert_eq!(report.actions[5].receiver, "rejected");
     assert!(report.actions[5].error.is_some());
 
-    // Step 6: Host Escape exits Play back to Create and restores overlay.
+    // Step 6: Host Escape returns to the clean product in Create mode.
     assert_eq!(report.actions[6].mode_after, "Create");
-    assert!(report.actions[6].overlay_drawn);
-    assert!(report.overlay_drawn_final);
+    assert!(!report.actions[6].overlay_drawn);
+    assert!(!report.overlay_drawn_final);
 }
 
 #[test]

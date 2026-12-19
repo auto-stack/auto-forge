@@ -1,4 +1,5 @@
 use forge_studio::canvas2d::world_to_canvas;
+use forge_studio::studio_app::StudioOverlayMsg;
 use forge_studio::{StudioCompositor, StudioRuntime, StudioScriptAction};
 use iced::Size;
 use iced_wgpu::core::mouse;
@@ -331,13 +332,23 @@ fn v_viewport_3d_highlight_edit() {
             "3D selection highlight must visibly modify pixels"
         );
 
-        // UI overlay blocker guard: clicking over top toolbar must be blocked rather than hitting sky/mesh.
+        // Invoke the command bar and click its actual bounds over the 3D sky.
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleCommands)
+            .unwrap();
+        comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
+        let bar = comp
+            .studio_surface
+            .widget_bounds(
+                &rt.overlay_ui,
+                iced_wgpu::core::widget::Id::from("studio-toolbar"),
+            )
+            .expect("explicit command bar");
         let t_blocked = comp
             .execute_workspace_script_step(
                 2,
                 &StudioScriptAction::Pick3d {
-                    norm_x: 0.1,
-                    norm_y: 0.02,
+                    norm_x: bar.center_x() / 1024.0,
+                    norm_y: bar.center_y() / 640.0,
                 },
                 &mut rt,
             )

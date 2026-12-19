@@ -178,6 +178,8 @@ fn v_async_ai_progress_and_cancel() {
         rt.set_provider_override(slow.clone());
 
         let rev_before = rt.session.project.revision.seq;
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleAiBar)
+            .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged("Change step to 9".into()))
             .unwrap();
 

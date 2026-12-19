@@ -135,6 +135,10 @@ impl StudioRuntime {
         self.session.inspector = None;
         self.last_selected_key = None;
         self.overlay_ui.inspector_open = false;
+        self.overlay_ui.anchor = None;
+        self.overlay_ui.ai_open = false;
+        self.overlay_ui.command_open = false;
+        self.authoring.ai_scope_tier = forge_app::ScopeTier::SingleInstance;
         self.component_hit = None;
     }
     pub(crate) fn pick_component(&mut self, hit: Option<ComponentHit>) -> Option<String> {
