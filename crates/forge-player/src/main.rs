@@ -2047,6 +2047,9 @@ impl ColdFxRuntime {
         keys: &std::collections::HashSet<String>,
         dt: f32,
     ) -> [f32; 2] {
+        // Rebuild from the complete frame snapshot. A released custom binding
+        // (e.g. KeyK) must disappear even when no default key changed.
+        self.input_state.clear_held();
         for code in [
             "KeyW",
             "KeyA",
@@ -2076,6 +2079,8 @@ impl ColdFxRuntime {
             if raw.len() == 1 && raw.chars().all(|c| c.is_ascii_alphabetic()) {
                 let code = format!("Key{}", raw.to_ascii_uppercase());
                 self.input_state.set_key(&code, true);
+            } else if raw.len() == 1 && raw.chars().all(|c| c.is_ascii_digit()) {
+                self.input_state.set_key(&format!("Digit{raw}"), true);
             }
         }
         self.input_state.step(dt.clamp(0.001, 0.05));

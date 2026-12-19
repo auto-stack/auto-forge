@@ -320,13 +320,13 @@ fn render_product_node<'a>(
     sprites: &'a BTreeMap<String, ImageHandle>,
     tokens: &ResolvedThemeTokens,
 ) -> Element<'a, ProductMsg, iced::Theme, iced_wgpu::Renderer> {
-    if let Some(cond) = node.cond.as_deref() {
+    if let Some(cond) = node.cond.as_deref().filter(|_| node.tag != "if") {
         if !app_data.eval_condition(cond, states) {
             return Space::new().height(0).into();
         }
     }
     let box_style = AutoUiBoxStyle::from_class_str(node.style.as_deref(), tokens);
-    match node.tag.as_str() {
+    let element: SurfaceElement<'_, ProductMsg> = match node.tag.as_str() {
         "if" => {
             let branch = if node
                 .cond
@@ -807,6 +807,16 @@ fn render_product_node<'a>(
                 wrap_autoui_box(c.into(), &box_style)
             }
         }
+    };
+    if matches!(
+        node.tag.as_str(),
+        "row" | "col" | "card" | "if" | "page" | "scroll" | "scrollable"
+    ) {
+        element
+    } else {
+        container(element)
+            .id(crate::product_pick::component_id(node))
+            .into()
     }
 }
 
@@ -4723,6 +4733,7 @@ pub struct StudioRuntime {
     pub provider_override: Option<Arc<dyn AgentPort>>,
     pub file_dialog: Arc<dyn FileDialogPort>,
     pub last_selected_key: Option<SourceKey>,
+    pub component_hit: Option<crate::product_pick::ComponentHit>,
     pub product_keys_received: Vec<String>,
     pub authoring: AuthoringUiState,
     pending_scope_revision: Option<forge_project::ProjectRevision>,
@@ -4844,6 +4855,7 @@ impl StudioRuntime {
             provider_override,
             file_dialog: default_file_dialog(),
             last_selected_key: None,
+            component_hit: None,
             product_keys_received: Vec::new(),
             authoring: AuthoringUiState::default(),
             pending_scope_revision: None,
@@ -4966,7 +4978,11 @@ impl StudioRuntime {
             return;
         };
         self.workbench.selected_hierarchy_idx = Some(idx);
+        self.component_hit = None;
         let key = node.source_key.or_else(|| {
+            if self.session.live.profile == ProjectProfileKind::UiWidget {
+                return None;
+            }
             self.session
                 .project
                 .source_index
@@ -4979,6 +4995,13 @@ impl StudioRuntime {
                 })
                 .map(|e| e.key.clone())
         });
+        let reason = match key
+            .as_ref()
+            .and_then(|key| self.session.project.source_index.get(key))
+        {
+            None => Some("No stable source binding".to_string()),
+            Some(entry) => entry.readonly_reason.clone(),
+        };
         let sel = forge_runtime::Selection {
             project_id: self.session.project.revision.project_id.clone(),
             revision_seq: self.session.project.revision.seq,
@@ -4986,8 +5009,8 @@ impl StudioRuntime {
             frame_seq: self.session.live.frame_seq,
             instance_path: vec![node.instance_name.clone()],
             source_key: key.clone(),
-            is_readonly: false,
-            readonly_reason: None,
+            is_readonly: reason.is_some(),
+            readonly_reason: reason,
         };
         self.session.inspector = Some(self.session.build_inspector(&sel));
         self.session.selection = Some(sel);
@@ -5040,45 +5063,6 @@ impl StudioRuntime {
                     .and_then(|k| k.instance_path.last().map(String::as_str))
             })
         })
-    }
-
-    pub(crate) fn select_first_editable_fallback(&mut self) -> Option<String> {
-        let first_editable = self
-            .session
-            .project
-            .source_index
-            .entries
-            .iter()
-            .find(|e| {
-                matches!(
-                    e.kind,
-                    SourceEntryKind::ModelField { .. } | SourceEntryKind::ViewElement { .. }
-                )
-            })
-            .map(|e| e.key.clone())?;
-        let decl = if first_editable.decl.is_empty() {
-            "App".to_string()
-        } else {
-            first_editable.decl.clone()
-        };
-        let sel = forge_runtime::Selection {
-            project_id: self.session.project.revision.project_id.clone(),
-            revision_seq: self.session.project.revision.seq,
-            session_id: self.session.live.session_id,
-            frame_seq: 0,
-            instance_path: vec![decl],
-            source_key: Some(first_editable),
-            is_readonly: false,
-            readonly_reason: None,
-        };
-        self.session.inspector = Some(self.session.build_inspector(&sel));
-        self.session.selection = Some(sel);
-        self.last_selected_key = self
-            .session
-            .selection
-            .as_ref()
-            .and_then(|s| s.source_key.clone());
-        self.selected_instance_name().map(str::to_string)
     }
 
     pub fn dismiss_active_modals(&mut self) {
@@ -5631,7 +5615,12 @@ impl StudioRuntime {
             return None;
         };
 
-        let _ = self.session.click_at(logical_pt, false);
+        let _ = self.session.click_at(logical_pt, true);
+        self.last_selected_key = self
+            .session
+            .selection
+            .as_ref()
+            .and_then(|s| s.source_key.clone());
         let matched = self.selected_instance_name() == Some(instance_name.as_str());
         if !matched {
             let source_key = self
@@ -7238,12 +7227,40 @@ impl StudioRuntime {
             return Ok(());
         }
         let trimmed = field.draft.trim().to_string();
-        let kind = if trimmed.parse::<i64>().is_ok() || trimmed.parse::<f64>().is_ok() {
+        let original = self
+            .session
+            .project
+            .source_index
+            .get(&field.key)
+            .and_then(|e| e.value_span.as_ref())
+            .and_then(|span| {
+                self.session
+                    .project
+                    .source_files
+                    .get(&span.rel_path)?
+                    .get(span.start..span.end)
+            })
+            .unwrap_or_default()
+            .trim();
+        let kind = if matches!(original, "true" | "false") {
+            let Ok(value) = trimmed.parse::<bool>() else {
+                self.authoring.ai_status = "Enter true or false.".into();
+                return Ok(());
+            };
+            EditKind::SetLiteralBool(value)
+        } else if !original.starts_with('"')
+            && (trimmed.parse::<i64>().is_ok() || trimmed.parse::<f64>().is_ok())
+        {
             EditKind::SetLiteralNumber(trimmed)
         } else {
             EditKind::SetLiteralString(field.draft.clone())
         };
-        self.last_selected_key = Some(field.key.clone());
+        self.last_selected_key = self
+            .session
+            .selection
+            .as_ref()
+            .and_then(|s| s.source_key.clone())
+            .or_else(|| Some(field.key.clone()));
         let token = format!("inspector-{}-r{}", idx, self.session.project.revision.seq);
         self.session.prepare_and_preview(EditIntent {
             base_revision: self.session.project.revision.clone(),
@@ -8271,39 +8288,6 @@ impl StudioRuntime {
                                 self.session.click_at(logical_pt, false)?
                             };
                             if matches!(dispatched, DispatchAction::Selected { .. }) {
-                                receiver = "studio_overlay".to_string();
-                            } else if let Some(first_editable) = self
-                                .session
-                                .project
-                                .source_index
-                                .entries
-                                .iter()
-                                .find(|e| {
-                                    matches!(
-                                        e.kind,
-                                        SourceEntryKind::ModelField { .. }
-                                            | SourceEntryKind::ViewElement { .. }
-                                    )
-                                })
-                                .map(|e| e.key.clone())
-                            {
-                                let decl = if first_editable.decl.is_empty() {
-                                    "App".to_string()
-                                } else {
-                                    first_editable.decl.clone()
-                                };
-                                let sel = forge_runtime::Selection {
-                                    project_id: self.session.project.revision.project_id.clone(),
-                                    revision_seq: self.session.project.revision.seq,
-                                    session_id: self.session.live.session_id,
-                                    frame_seq: 0,
-                                    instance_path: vec![decl],
-                                    source_key: Some(first_editable),
-                                    is_readonly: false,
-                                    readonly_reason: None,
-                                };
-                                self.session.inspector = Some(self.session.build_inspector(&sel));
-                                self.session.selection = Some(sel);
                                 receiver = "studio_overlay".to_string();
                             } else {
                                 error = Some("no selectable target at pointer".to_string());

@@ -223,6 +223,45 @@ fn v_source_editor_save_diag_jump_and_undo() {
 }
 
 #[test]
+fn hierarchy_tracks_exact_widget_keys_with_duplicate_labels() {
+    run_on_big_stack(
+        "hierarchy_tracks_exact_widget_keys_with_duplicate_labels",
+        || {
+            let tmp = TempDir::new().unwrap();
+            write_counter_project(tmp.path());
+            let path = tmp.path().join("src/main.at");
+            let source = fs::read_to_string(&path).unwrap().replace(
+            r#"button "Increment" { onclick: .Inc }"#,
+            "button \"Increment\" { onclick: .Inc }\n            button \"Increment\" { onclick: .Inc }",
+        );
+            fs::write(&path, source).unwrap();
+            let mut rt = StudioRuntime::open(tmp.path(), 1024, 640).unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::SelectWorkbenchTab(
+                WorkbenchTab::Hierarchy,
+            ))
+            .unwrap();
+            let rows: Vec<_> = rt
+                .workbench
+                .hierarchy_nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.kind_tag == "UI/button")
+                .map(|(idx, node)| (idx, node.line, node.source_key.clone().unwrap()))
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0].2, rows[1].2);
+            assert_eq!(rows[1].1, rows[0].1 + 1);
+            rt.handle_overlay_msg(StudioOverlayMsg::SelectHierarchyNode(rows[1].0))
+                .unwrap();
+            assert_eq!(rt.session.validate_current_selection().unwrap(), rows[1].2);
+            assert_eq!(rt.authoring.fields[0].key, rows[1].2);
+            assert_eq!(rt.workbench.selected_hierarchy_idx, Some(rows[1].0));
+            rt.session.close();
+        },
+    );
+}
+
+#[test]
 fn v_hierarchy_selects_and_highlights_node() {
     run_on_big_stack("v_hierarchy_selects_and_highlights_node", || {
         // 2D scene hierarchy selection -> Inspector + Canvas2d highlight sync.

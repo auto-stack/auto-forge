@@ -34,6 +34,10 @@ pub struct InspectorProperty {
     pub editable: bool,
 }
 
+fn inspector_value(literal: &str) -> String {
+    serde_json::from_str::<String>(literal).unwrap_or_else(|_| literal.to_owned())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectorState {
     pub selection: Selection,
@@ -233,7 +237,10 @@ impl ForgeAppSession {
         let mut hierarchy = Vec::new();
         let mut source_location = None;
         let mut properties = Vec::new();
-        let mut readonly_reason = selection.readonly_reason.clone();
+        let mut readonly_reason = selection
+            .readonly_reason
+            .clone()
+            .or_else(|| selection.is_readonly.then(|| "Read-only selection".into()));
 
         if let Some(ref key) = selection.source_key {
             hierarchy.push(key.package.clone());
@@ -249,18 +256,69 @@ impl ForgeAppSession {
                 if readonly_reason.is_none() {
                     readonly_reason = entry.readonly_reason.clone();
                 }
+                let editable = readonly_reason.is_none();
                 match &entry.kind {
-                    SourceEntryKind::ViewElement { label_text, .. } => {
+                    SourceEntryKind::ViewText { expr_text, .. } => {
                         properties.push(InspectorProperty {
                             key: key.clone(),
-                            label: "label".into(),
-                            value_text: label_text.clone().unwrap_or_default(),
-                            editable: entry.value_span.is_some(),
+                            label: "text".into(),
+                            value_text: inspector_value(expr_text),
+                            editable: editable && entry.value_span.is_some(),
+                        });
+                    }
+                    SourceEntryKind::ViewElement { tag, label_text } => {
+                        if let Some(text) = label_text {
+                            properties.push(InspectorProperty {
+                                key: key.clone(),
+                                label: if tag == "text" { "text" } else { "label" }.into(),
+                                value_text: inspector_value(text),
+                                editable: editable && entry.value_span.is_some(),
+                            });
+                        }
+                        // Exact direct properties only. A container must never
+                        // expose the controls nested inside it as its own fields.
+                        for child in &self.project.source_index.entries {
+                            let SourceEntryKind::ViewEntry {
+                                key: name,
+                                value_text,
+                            } = &child.kind
+                            else {
+                                continue;
+                            };
+                            if child.key.module == key.module
+                                && child.key.decl == key.decl
+                                && child.key.instance_path == key.instance_path
+                                && child.key.member_path.len() == key.member_path.len() + 1
+                                && child.key.member_path.starts_with(&key.member_path)
+                                && child.readonly_reason.is_none()
+                                && child.value_span.is_some()
+                            {
+                                properties.push(InspectorProperty {
+                                    key: child.key.clone(),
+                                    label: name.clone(),
+                                    value_text: inspector_value(value_text),
+                                    editable,
+                                });
+                            }
+                        }
+                    }
+                    SourceEntryKind::ViewEntry {
+                        key: name,
+                        value_text,
+                    } => {
+                        properties.push(InspectorProperty {
+                            key: key.clone(),
+                            label: name.clone(),
+                            value_text: inspector_value(value_text),
+                            editable: editable && entry.value_span.is_some(),
                         });
                     }
                     SourceEntryKind::SceneInstance { .. } => {
                         for e in &self.project.source_index.entries {
-                            if e.key.decl == key.decl && e.key.instance_path == key.instance_path {
+                            if e.key.module == key.module
+                                && e.key.decl == key.decl
+                                && e.key.instance_path == key.instance_path
+                            {
                                 if let SourceEntryKind::SceneAttr {
                                     key: attr_k,
                                     value_text,
@@ -270,7 +328,7 @@ impl ForgeAppSession {
                                         key: e.key.clone(),
                                         label: attr_k.clone(),
                                         value_text: value_text.clone(),
-                                        editable: e.value_span.is_some(),
+                                        editable: editable && e.value_span.is_some(),
                                     });
                                 }
                             }
@@ -280,13 +338,17 @@ impl ForgeAppSession {
                         properties.push(InspectorProperty {
                             key: key.clone(),
                             label: format!("init ({ty})"),
-                            value_text: init_text.clone(),
-                            editable: entry.value_span.is_some(),
+                            value_text: inspector_value(init_text),
+                            editable: editable && entry.value_span.is_some(),
                         });
                     }
                     _ => {}
                 }
+            } else {
+                readonly_reason = Some("No unambiguous source mapping for this component".into());
             }
+        } else if readonly_reason.is_none() {
+            readonly_reason = Some("No source mapping for this component".into());
         }
 
         InspectorState {

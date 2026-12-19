@@ -613,6 +613,25 @@ impl PreviewSession {
         }
     }
 
+    /// Map the member reported by the rendered tree to this exact entry module.
+    pub fn ui_source_key(&self, member_path: &[String]) -> Option<SourceKey> {
+        let RuntimeBackend::Ui {
+            entry_rel_path,
+            node_name,
+            ..
+        } = &self.backend
+        else {
+            return None;
+        };
+        Some(SourceKey::new(
+            &self.project_id,
+            forge_project::source_map::module_name_from_rel_path(entry_rel_path),
+            node_name,
+            vec![],
+            member_path.to_vec(),
+        ))
+    }
+
     pub fn hit_elements(&self) -> Vec<HitElement> {
         let mut out = Vec::new();
         match &self.backend {

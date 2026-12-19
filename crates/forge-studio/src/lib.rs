@@ -18,6 +18,7 @@ pub mod fx_debug_studio;
 pub mod gameplay3d_studio;
 pub mod jobs;
 pub mod launcher;
+pub mod product_pick;
 pub mod rig_studio;
 pub mod script;
 pub mod settings;

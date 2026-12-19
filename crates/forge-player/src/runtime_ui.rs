@@ -1,6 +1,8 @@
 //! Windowed (`winit` + `wgpu`) and offscreen (`--smoke-frames`) GPU presentation
 //! for cold AC / A2R standalone bundles (`WidgetApp`, `Topdown2d`, `Scene3d`).
 
+mod input;
+
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::{
     check_non_blank_png, is_player_cell_solid, parse_player_cell_key, seed_app_data_path,
@@ -2077,6 +2079,8 @@ struct WindowedPlayerApp {
     app_data: ColdAppDataStore,
     app_data_path: PathBuf,
     _audio: AudioEngine,
+    widget_input: input::WidgetInput,
+    cursor_inside: bool,
     pending_events: Vec<Event>,
     pressed_keys: HashSet<String>,
     last_tick: Option<Instant>,
@@ -2124,6 +2128,8 @@ impl WindowedPlayerApp {
             app_data,
             app_data_path,
             _audio: audio,
+            widget_input: input::WidgetInput::default(),
+            cursor_inside: false,
             pending_events: Vec::new(),
             pressed_keys: HashSet::new(),
             last_tick: None,
@@ -2317,6 +2323,26 @@ impl ApplicationHandler for WindowedPlayerApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if matches!(self.runtime.as_ref(), Some(ColdRuntime::Widget(_))) {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor = [position.x as f32, position.y as f32];
+                    self.cursor_inside = true;
+                }
+                WindowEvent::CursorLeft { .. } => self.cursor_inside = false,
+                _ => {}
+            }
+            let scale = self
+                .window
+                .as_ref()
+                .map_or(1.0, |win| win.scale_factor() as f32);
+            if self
+                .widget_input
+                .route(&event, scale, &mut self.pending_events)
+            {
+                return;
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 if let Some(rt) = self.runtime.take() {
@@ -2377,6 +2403,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_inside = true;
                 let nx = position.x as f32;
                 let ny = position.y as f32;
                 let dx = nx - self.last_cursor[0];
@@ -2423,29 +2450,25 @@ impl ApplicationHandler for WindowedPlayerApp {
                 self.pressed_keys.clear();
                 self.last_tick = None;
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                let key_id = match &event.logical_key {
-                    Key::Character(ch) => Some(ch.to_ascii_lowercase()),
-                    Key::Named(NamedKey::ArrowUp) => Some("arrowup".to_string()),
-                    Key::Named(NamedKey::ArrowDown) => Some("arrowdown".to_string()),
-                    Key::Named(NamedKey::ArrowLeft) => Some("arrowleft".to_string()),
-                    Key::Named(NamedKey::ArrowRight) => Some("arrowright".to_string()),
-                    Key::Named(NamedKey::Escape) => Some("escape".to_string()),
-                    Key::Named(NamedKey::Space) => Some("space".to_string()),
-                    Key::Named(NamedKey::Enter) => Some("enter".to_string()),
-                    _ => None,
-                };
-                if event.state == ElementState::Released {
-                    if let Some(id) = key_id {
-                        self.pressed_keys.remove(&id);
-                    }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                let new_press = input::update_game_keys(
+                    &mut self.pressed_keys,
+                    &event.logical_key,
+                    event.state,
+                    event.repeat,
+                    is_synthetic,
+                );
+                let camera_repeat = !is_synthetic
+                    && event.repeat
+                    && event.state == ElementState::Pressed
+                    && matches!(&event.logical_key, Key::Character(ch) if matches!(ch.to_ascii_lowercase().as_str(), "w" | "a" | "s" | "d"))
+                    && matches!(self.runtime.as_ref(), Some(ColdRuntime::Scene3d(scene)) if !scene.has_gameplay());
+                if !new_press && !camera_repeat {
                     return;
-                }
-                if event.state != ElementState::Pressed {
-                    return;
-                }
-                if let Some(id) = &key_id {
-                    self.pressed_keys.insert(id.clone());
                 }
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                     if let Some(rt) = self.runtime.take() {
@@ -2464,24 +2487,6 @@ impl ApplicationHandler for WindowedPlayerApp {
                         if matches!(&event.logical_key, Key::Character(ch) if ch.eq_ignore_ascii_case("r"))
                         {
                             let _ = td.restart();
-                            return;
-                        }
-                        let (ix, iy) = match &event.logical_key {
-                            Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
-                                "w" => (0.0, 1.0),
-                                "s" => (0.0, -1.0),
-                                "a" => (-1.0, 0.0),
-                                "d" => (1.0, 0.0),
-                                _ => (0.0, 0.0),
-                            },
-                            Key::Named(NamedKey::ArrowUp) => (0.0, 1.0),
-                            Key::Named(NamedKey::ArrowDown) => (0.0, -1.0),
-                            Key::Named(NamedKey::ArrowLeft) => (-1.0, 0.0),
-                            Key::Named(NamedKey::ArrowRight) => (1.0, 0.0),
-                            _ => (0.0, 0.0),
-                        };
-                        if ix != 0.0 || iy != 0.0 {
-                            let _ = td.tick(ix, iy, 0.016);
                         }
                     }
                     Some(ColdRuntime::Scene3d(scene)) => {
@@ -2543,10 +2548,14 @@ impl ApplicationHandler for WindowedPlayerApp {
                     return;
                 };
                 let scale = win.scale_factor() as f32;
-                let logical_cursor = mouse::Cursor::Available(Point::new(
-                    self.cursor[0] / scale,
-                    self.cursor[1] / scale,
-                ));
+                let logical_cursor = if self.cursor_inside {
+                    mouse::Cursor::Available(Point::new(
+                        self.cursor[0] / scale,
+                        self.cursor[1] / scale,
+                    ))
+                } else {
+                    mouse::Cursor::Unavailable
+                };
                 let events = std::mem::take(&mut self.pending_events);
 
                 match (gfx, rt) {
@@ -2679,6 +2688,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                             self.last_tick = None;
                         }
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
+                        self.widget_input.sync_ime(win, surface.caret_rect());
                         for msg in ui.pending_dispatches.drain(..) {
                             let _ = widget.dispatch(&msg);
                         }

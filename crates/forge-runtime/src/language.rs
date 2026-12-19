@@ -6,10 +6,10 @@ use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{
     compile_age_package, AgePackageCompilation, AgeResourceTarget, AgeSceneElement, AgeSceneValue,
 };
-use ace_core::source::ast::ExprKind;
+use ace_core::source::ast::{BinOp, ExprKind, UnaryOp};
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use forge_project::model::sha256_hex;
-use forge_project::source_map::module_name_from_rel_path;
+use forge_project::source_map::{module_name_from_rel_path, view_member_segments};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -30,7 +30,7 @@ pub enum ProjectProfileKind {
     View3d,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VerifiedWidgetElement {
     pub tag: String,
     pub label: Option<String>,
@@ -229,12 +229,21 @@ impl LanguagePort {
         })?;
 
         let mut elements = Vec::new();
-        let mut text_cursor = 0usize;
+        // The AV text list includes both plain and styled text, and excludes
+        // for-loop bodies. Bind to its projected spans rather than incrementing
+        // a second independent cursor through a different tree.
+        let text_indices = node
+            .view
+            .texts
+            .iter()
+            .enumerate()
+            .map(|(idx, text)| ((text.span.start, text.span.end), idx))
+            .collect();
         let view_tree = collect_widget_tree(
             &node.view.tree,
             &["view".into()],
             &mut elements,
-            &mut text_cursor,
+            &text_indices,
         );
 
         Ok(VerifiedProject {
@@ -512,30 +521,50 @@ fn extract_expr_string(expr: &ace_core::source::ast::Expr) -> Option<String> {
     }
 }
 
+/// Only pass conditions understood by AppDataStore::eval_condition.
+fn view_condition(expr: &ace_core::source::ast::Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Binary { op, lhs, rhs } if matches!(op, BinOp::Eq | BinOp::Ne) => {
+            let operator = if *op == BinOp::Eq { "==" } else { "!=" };
+            Some(format!(
+                "{} {operator} {}",
+                extract_expr_string(lhs)?,
+                extract_expr_string(rhs)?
+            ))
+        }
+        ExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => Some(format!("!{}", extract_expr_string(operand)?)),
+        _ => extract_expr_string(expr),
+    }
+}
+
 fn collect_widget_tree(
     items: &[ComponentViewItem],
     prefix: &[String],
     flat_inputs_buttons: &mut Vec<VerifiedWidgetElement>,
-    text_cursor: &mut usize,
+    text_indices: &BTreeMap<(usize, usize), usize>,
 ) -> Vec<VerifiedWidgetElement> {
     let mut tree = Vec::new();
-    let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for item in items {
+    for (item, segment) in items.iter().zip(view_member_segments(items)) {
+        let mut member = prefix.to_vec();
+        member.push(segment);
         match item {
+            ComponentViewItem::Text(text) => {
+                tree.push(VerifiedWidgetElement {
+                    tag: "text".into(),
+                    label: extract_expr_string(&text.expr),
+                    member_path: member,
+                    text_index: text_indices.get(&(text.span.start, text.span.end)).copied(),
+                    ..Default::default()
+                });
+            }
             ComponentViewItem::Element(el) => {
                 let label = el.label.as_ref().and_then(|e| match &e.kind {
                     ExprKind::StrLit(s) => Some(s.clone()),
                     _ => extract_expr_string(e),
                 });
-                let label_key = label.clone().unwrap_or_else(|| {
-                    let c = tag_counts.entry(el.tag.clone()).or_insert(0);
-                    let idx = *c;
-                    *c += 1;
-                    idx.to_string()
-                });
-                let mut member = prefix.to_vec();
-                member.push(format!("{}[{}]", el.tag, label_key));
-
                 let mut onclick_msg = None;
                 let mut placeholder = None;
                 let mut bind_field = None;
@@ -685,9 +714,7 @@ fn collect_widget_tree(
 
                 let is_input = matches!(el.tag.as_str(), "input" | "text_input");
                 let text_index = if el.tag == "text" {
-                    let idx = *text_cursor;
-                    *text_cursor += 1;
-                    Some(idx)
+                    text_indices.get(&(el.span.start, el.span.end)).copied()
                 } else {
                     None
                 };
@@ -724,21 +751,21 @@ fn collect_widget_tree(
                 }
 
                 let children =
-                    collect_widget_tree(&el.items, &member, flat_inputs_buttons, text_cursor);
+                    collect_widget_tree(&el.items, &member, flat_inputs_buttons, text_indices);
                 tree.push(VerifiedWidgetElement {
                     children,
                     ..flat_node
                 });
             }
             ComponentViewItem::Cond(c) => {
-                let idx = *tag_counts.entry("if".to_string()).or_insert(0);
-                tag_counts.insert("if".to_string(), idx + 1);
-                let mut member = prefix.to_vec();
-                member.push(format!("if[{idx}]"));
+                let mut branch = member.clone();
+                branch.push("then".into());
                 let then_children =
-                    collect_widget_tree(&c.then_items, &member, flat_inputs_buttons, text_cursor);
+                    collect_widget_tree(&c.then_items, &branch, flat_inputs_buttons, text_indices);
+                branch.pop();
+                branch.push("else".into());
                 let else_children =
-                    collect_widget_tree(&c.else_items, &member, flat_inputs_buttons, text_cursor);
+                    collect_widget_tree(&c.else_items, &branch, flat_inputs_buttons, text_indices);
                 tree.push(VerifiedWidgetElement {
                     tag: "if".to_string(),
                     label: None,
@@ -750,7 +777,7 @@ fn collect_widget_tree(
                     style: None,
                     text_index: None,
                     src: None,
-                    cond: extract_expr_string(&c.cond),
+                    cond: view_condition(&c.cond),
                     for_var: None,
                     for_source: None,
                     options: Vec::new(),
@@ -762,12 +789,8 @@ fn collect_widget_tree(
                 });
             }
             ComponentViewItem::For(f) => {
-                let idx = *tag_counts.entry("for".to_string()).or_insert(0);
-                tag_counts.insert("for".to_string(), idx + 1);
-                let mut member = prefix.to_vec();
-                member.push(format!("for[{idx}]"));
                 let children =
-                    collect_widget_tree(&f.items, &member, flat_inputs_buttons, text_cursor);
+                    collect_widget_tree(&f.items, &member, flat_inputs_buttons, text_indices);
                 tree.push(VerifiedWidgetElement {
                     tag: "for".to_string(),
                     label: None,
@@ -790,7 +813,7 @@ fn collect_widget_tree(
                     children,
                 });
             }
-            _ => {}
+            ComponentViewItem::Entry(_) => {}
         }
     }
     tree

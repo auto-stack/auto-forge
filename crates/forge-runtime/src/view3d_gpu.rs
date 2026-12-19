@@ -148,8 +148,74 @@ struct FrozenView3dFrame {
     camera: Camera3d,
     width: u32,
     height: u32,
+    scale: f32,
     revision_seq: u64,
     instances: Vec<FrozenView3dInstance>,
+}
+
+impl FrozenView3dFrame {
+    fn viewport(&self) -> Viewport3d {
+        Viewport3d {
+            physical_size: [self.width, self.height],
+            scale_factor: self.scale,
+        }
+    }
+
+    fn logical_size(&self) -> [f32; 2] {
+        [
+            self.width as f32 / self.scale,
+            self.height as f32 / self.scale,
+        ]
+    }
+
+    fn project(&self, point: Vec3) -> Option<[f32; 2]> {
+        let clip = self.camera.view_proj() * point.extend(1.0);
+        if clip.w <= 1e-6 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        if !(-1.0..=1.0).contains(&ndc.z) {
+            return None;
+        }
+        let [w, h] = self.logical_size();
+        Some([(ndc.x * 0.5 + 0.5) * w, (0.5 - ndc.y * 0.5) * h])
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn plan044_projection_and_ray_round_trip_at_scaled_dpi() {
+    let point = Vec3::new(0.4, 0.2, 0.0);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let frame = FrozenView3dFrame {
+            camera: Camera3d {
+                eye: Vec3::new(0.0, 0.0, 5.0),
+                target: Vec3::ZERO,
+                up: Vec3::Y,
+                projection: Projection::Perspective {
+                    fov_y_deg: 45.0,
+                    aspect: 1.5,
+                    near: 0.1,
+                    far: 100.0,
+                },
+            },
+            width: (960.0 * scale) as u32,
+            height: (640.0 * scale) as u32,
+            revision_seq: 1,
+            scale,
+            instances: vec![],
+        };
+        assert_eq!(frame.project(Vec3::ZERO), Some([480.0, 320.0]));
+        let projected = frame.project(point).unwrap();
+        let ray = ScreenRay::from_logical_pointer(
+            &frame.camera,
+            frame.viewport(),
+            Vec2::from_array(projected),
+        )
+        .unwrap()
+        .unwrap();
+        assert!((point - ray.origin()).cross(ray.direction()).length() < 0.001);
+    }
 }
 
 struct UploadedMeshSlot {
@@ -171,6 +237,7 @@ struct ProjectedGpuScene {
 pub struct View3dGpuSession {
     gpu: Arc<GpuDevice>,
     target: OffscreenTarget,
+    scale: f32,
     pipeline: MeshPipeline,
     store: MeshStore,
     frame: LightingEnvFrame,
@@ -308,6 +375,7 @@ impl View3dGpuSession {
             camera: projected.camera.clone(),
             width: w,
             height: h,
+            scale: 1.0,
             revision_seq,
             instances: projected.instances.clone(),
         };
@@ -326,6 +394,7 @@ impl View3dGpuSession {
         Ok(Self {
             gpu,
             target,
+            scale: 1.0,
             pipeline,
             store,
             frame: projected.frame,
@@ -422,6 +491,13 @@ impl View3dGpuSession {
             self.set_highlighted_instance(Some(&hl))?;
         }
         Ok(())
+    }
+
+    /// Physical target dimensions and logical input scale are frozen together on render.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), View3dGpuError> {
@@ -570,17 +646,7 @@ impl View3dGpuSession {
         }
         let (center, len) = self.gizmo_anchor_and_len()?;
         let tip = center + axis.unit_dir() * (len * 0.65);
-        let clip = self.frozen.camera.view_proj() * tip.extend(1.0);
-        if clip.w.abs() < 1e-6 {
-            return None;
-        }
-        let ndc = clip.truncate() / clip.w;
-        if ndc.z < -1.0 || ndc.z > 1.0 {
-            return None;
-        }
-        let x = (ndc.x * 0.5 + 0.5) * self.frozen.width as f32;
-        let y = (0.5 - ndc.y * 0.5) * self.frozen.height as f32;
-        Some([x, y])
+        self.frozen.project(tip)
     }
 
     pub fn hit_test_gizmo_3d(&self, logical_pt: [f32; 2]) -> Option<GizmoAxis3d> {
@@ -588,8 +654,7 @@ impl View3dGpuSession {
             return None;
         }
         let (center, len) = self.gizmo_anchor_and_len()?;
-        let vp =
-            Viewport3d::surface_size([self.frozen.width as f32, self.frozen.height as f32], 1.0);
+        let vp = self.frozen.viewport();
         let ray = ScreenRay::from_logical_pointer(
             &self.frozen.camera,
             vp,
@@ -617,8 +682,7 @@ impl View3dGpuSession {
         cur_pt: [f32; 2],
     ) -> Option<Vec3> {
         let (center, _) = self.gizmo_anchor_and_len()?;
-        let vp =
-            Viewport3d::surface_size([self.frozen.width as f32, self.frozen.height as f32], 1.0);
+        let vp = self.frozen.viewport();
         let r0 = ScreenRay::from_logical_pointer(
             &self.frozen.camera,
             vp,
@@ -928,6 +992,7 @@ impl View3dGpuSession {
             camera: self.camera.clone(),
             width: self.target.width,
             height: self.target.height,
+            scale: self.scale,
             revision_seq: self.revision_seq,
             instances: self.instances.clone(),
         };
@@ -965,17 +1030,7 @@ impl View3dGpuSession {
             .instances
             .iter()
             .find(|i| i.instance_name == name)?;
-        let clip = self.frozen.camera.view_proj() * inst.world_center.extend(1.0);
-        if clip.w.abs() < 1e-6 {
-            return None;
-        }
-        let ndc = clip.truncate() / clip.w;
-        if ndc.z < -1.0 || ndc.z > 1.0 {
-            return None;
-        }
-        let x = (ndc.x * 0.5 + 0.5) * self.frozen.width as f32;
-        let y = (0.5 - ndc.y * 0.5) * self.frozen.height as f32;
-        Some([x, y])
+        self.frozen.project(inst.world_center)
     }
 
     /// Perform CPU `raycast` against the EXACT camera, dimensions, and world transforms frozen at the last GPU render.
@@ -995,11 +1050,8 @@ impl View3dGpuSession {
                 got: revision_seq,
             });
         }
-        if pointer_x < 0.0
-            || pointer_y < 0.0
-            || pointer_x > self.frozen.width as f32
-            || pointer_y > self.frozen.height as f32
-        {
+        let [width, height] = self.frozen.logical_size();
+        if pointer_x < 0.0 || pointer_y < 0.0 || pointer_x >= width || pointer_y >= height {
             return Ok(View3dGpuPickOutcome::OutOfBounds);
         }
         for [ox, oy, ow, oh] in ui_occluders {
@@ -1012,8 +1064,7 @@ impl View3dGpuSession {
             }
         }
 
-        let vp =
-            Viewport3d::surface_size([self.frozen.width as f32, self.frozen.height as f32], 1.0);
+        let vp = self.frozen.viewport();
         let Some(ray) = ScreenRay::from_logical_pointer(
             &self.frozen.camera,
             vp,

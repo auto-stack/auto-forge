@@ -163,6 +163,20 @@ fn v_window_create_mode_clicks_product_and_alt_picks() {
     assert_eq!(out_create, WindowClickOutcome::ProductSurface);
     assert!(rt.session.selection.is_none());
 
+    assert_eq!(
+        comp.route_window_left_click(&mut rt, viewport_pt, true)
+            .unwrap(),
+        WindowClickOutcome::PickedUi { selected: None }
+    );
+    assert!(
+        rt.session.selection.is_none(),
+        "No first-field fallback on empty space"
+    );
+    let button = forge_studio::product_pick::components(&mut comp.product_surface, &rt)
+        .into_iter()
+        .find(|h| h.tag == "button")
+        .unwrap();
+    let viewport_pt = [button.bounds.center_x(), button.bounds.center_y()];
     // Alt + Left Click in Create mode routes to Viewport Pick instead of triggering product actions.
     let out_alt = comp
         .route_window_left_click(&mut rt, viewport_pt, true)
@@ -173,6 +187,17 @@ fn v_window_create_mode_clicks_product_and_alt_picks() {
         "Alt+Click in Create mode should select an editable UI target"
     );
     assert_eq!(rt.product_events_dispatched, 0);
+    assert_eq!(
+        rt.session
+            .selection
+            .as_ref()
+            .unwrap()
+            .source_key
+            .as_ref()
+            .unwrap()
+            .member_path,
+        button.member
+    );
 
     // Play mode always routes to ProductSurface even if Alt is held and cursor overlaps former toolbar area.
     rt.session.set_mode(InteractionMode::Play);

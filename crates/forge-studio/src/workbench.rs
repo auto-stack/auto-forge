@@ -177,8 +177,7 @@ pub fn byte_offset_to_line_col(source: &str, byte_offset: usize) -> (usize, usiz
 fn collect_widget_hierarchy(
     el: &VerifiedWidgetElement,
     depth: usize,
-    entry_rel: &str,
-    project: &ForgeProject,
+    session: &ForgeAppSession,
     out: &mut Vec<HierarchyNode>,
 ) {
     let indent = "  ".repeat(depth);
@@ -188,28 +187,10 @@ fn collect_widget_hierarchy(
         .or(el.onclick_msg.as_deref())
         .or(el.bind_field.as_deref())
         .unwrap_or(&el.tag);
-    let source_key = project
-        .source_index
-        .entries
-        .iter()
-        .find(|e| match &e.kind {
-            SourceEntryKind::ViewElement { tag, label_text } => {
-                tag == &el.tag && label_text.as_deref() == el.label.as_deref()
-            }
-            _ => false,
-        })
-        .map(|e| e.key.clone())
-        .or_else(|| {
-            project
-                .source_index
-                .entries
-                .iter()
-                .find(|e| e.span.rel_path == entry_rel)
-                .map(|e| e.key.clone())
-        });
-    let line = source_key
-        .as_ref()
-        .and_then(|k| project.source_index.get(k))
+    let project = &session.project;
+    let key = session.live.ui_source_key(&el.member_path);
+    let entry = key.as_ref().and_then(|k| project.source_index.get(k));
+    let line = entry
         .and_then(|e| {
             project
                 .source_files
@@ -221,12 +202,12 @@ fn collect_widget_hierarchy(
         label: format!("{indent}{} ({})", label_part, el.tag),
         kind_tag: format!("UI/{}", el.tag),
         instance_name: label_part.to_string(),
-        rel_path: entry_rel.to_string(),
+        rel_path: entry.map(|e| e.span.rel_path.clone()).unwrap_or_default(),
         line,
-        source_key,
+        source_key: entry.map(|e| e.key.clone()),
     });
-    for child in &el.children {
-        collect_widget_hierarchy(child, depth + 1, entry_rel, project, out);
+    for child in el.children.iter().chain(&el.else_children) {
+        collect_widget_hierarchy(child, depth + 1, session, out);
     }
 }
 
@@ -346,15 +327,32 @@ impl WorkbenchUiState {
         if nodes.is_empty() {
             match session.live.profile {
                 ProjectProfileKind::UiWidget => {
-                    let entry_rel = session
-                        .project
-                        .source_files
-                        .keys()
-                        .find(|k| !k.starts_with(".forge/") && k.ends_with(".at") && *k != "pac.at")
-                        .cloned()
-                        .unwrap_or_else(|| "src/main.at".to_string());
                     for root in session.live.view_tree() {
-                        collect_widget_hierarchy(root, 0, &entry_rel, &session.project, &mut nodes);
+                        collect_widget_hierarchy(root, 0, session, &mut nodes);
+                    }
+                    // Model fields have no canvas bounds. Authors can select
+                    // them explicitly in the source hierarchy instead.
+                    for entry in &session.project.source_index.entries {
+                        let SourceEntryKind::ModelField { ty, .. } = &entry.kind else {
+                            continue;
+                        };
+                        let Some(name) = entry.key.member_path.last() else {
+                            continue;
+                        };
+                        let line = session
+                            .project
+                            .source_files
+                            .get(&entry.span.rel_path)
+                            .map(|src| byte_offset_to_line_col(src, entry.span.start).0)
+                            .unwrap_or(1);
+                        nodes.push(HierarchyNode {
+                            label: format!("{}.{} ({ty})", entry.key.decl, name),
+                            kind_tag: "UI/model".into(),
+                            instance_name: name.clone(),
+                            rel_path: entry.span.rel_path.clone(),
+                            line,
+                            source_key: Some(entry.key.clone()),
+                        });
                     }
                 }
                 ProjectProfileKind::Scene2D => {
@@ -428,18 +426,21 @@ impl WorkbenchUiState {
             }
         }
 
-        if let Some(sel_name) = session
-            .selection
-            .as_ref()
-            .and_then(|s| s.instance_path.last().map(String::as_str))
-        {
-            self.selected_hierarchy_idx = nodes.iter().position(|n| n.instance_name == sel_name);
-        } else if self
-            .selected_hierarchy_idx
-            .is_some_and(|i| i >= nodes.len())
-        {
-            self.selected_hierarchy_idx = None;
-        }
+        self.selected_hierarchy_idx = session.selection.as_ref().and_then(|selection| {
+            if let Some(key) = &selection.source_key {
+                if let Some(idx) = nodes
+                    .iter()
+                    .position(|node| node.source_key.as_ref() == Some(key))
+                {
+                    return Some(idx);
+                }
+            }
+            if session.live.profile == ProjectProfileKind::UiWidget {
+                return None;
+            }
+            let name = selection.instance_path.last()?;
+            nodes.iter().position(|node| node.instance_name == *name)
+        });
         self.hierarchy_nodes = nodes;
     }
 

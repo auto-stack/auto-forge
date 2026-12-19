@@ -69,9 +69,56 @@ pub struct SourceIndex {
     pub by_key: BTreeMap<String, usize>,
 }
 
+/// One path segment per sibling in the projected ACE tree. The runtime must
+/// use the same segments, including the non-rendered property rows. Keep
+/// unique, literal labels addressable by the original `button[Reset]` keys.
+pub fn view_member_segments(items: &[ComponentViewItem]) -> Vec<String> {
+    let mut ordinals = BTreeMap::<&str, usize>::new();
+    let mut occurrences = BTreeMap::<String, usize>::new();
+    let mut segments = Vec::with_capacity(items.len());
+    for item in items {
+        let (tag, label) = match item {
+            ComponentViewItem::Element(el) => (el.tag.as_str(), el.label.as_ref()),
+            ComponentViewItem::Text(_) => ("text", None),
+            ComponentViewItem::Cond(_) => ("if", None),
+            ComponentViewItem::For(_) => ("for", None),
+            ComponentViewItem::Entry(entry) => {
+                *occurrences.entry(entry.key.clone()).or_default() += 1;
+                segments.push(entry.key.clone());
+                continue;
+            }
+        };
+        let ordinal = ordinals.entry(tag).or_default();
+        let id = match label.map(|expr| &expr.kind) {
+            // Text leaves with and without style blocks share one ordinal
+            // space. Dynamic labels must not be keyed by their current value.
+            Some(ExprKind::StrLit(value)) if tag != "text" => value
+                .replace('%', "%25")
+                .replace('.', "%2E")
+                .replace(']', "%5D"),
+            _ => ordinal.to_string(),
+        };
+        *ordinal += 1;
+        let segment = format!("{tag}[{id}]");
+        *occurrences.entry(segment.clone()).or_default() += 1;
+        segments.push(segment);
+    }
+    // No sibling gets the ambiguous old key. This also handles collisions
+    // between a numeric label and an unlabeled sibling's ordinal.
+    for (i, segment) in segments.iter_mut().enumerate() {
+        if occurrences.get(segment).is_some_and(|count| *count > 1) {
+            segment.push_str(&format!("~{i}"));
+        }
+    }
+    segments
+}
+
 impl SourceIndex {
     pub fn get(&self, key: &SourceKey) -> Option<&SourceEntry> {
-        self.by_key.get(&key.canonical()).map(|&i| &self.entries[i])
+        self.by_key
+            .get(&key.canonical())
+            .and_then(|&i| self.entries.get(i))
+            .filter(|entry| entry.key == *key)
     }
 
     pub fn build(
@@ -382,18 +429,14 @@ impl SourceIndex {
         items: &[ComponentViewItem],
         prefix: &mut Vec<String>,
     ) {
-        let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for item in items {
+        let generated = prefix.iter().any(|segment| segment.starts_with("for["));
+        for (item, segment) in items.iter().zip(view_member_segments(items)) {
+            let mut member = prefix.clone();
+            member.push(segment);
             match item {
                 ComponentViewItem::Text(t) => {
-                    let count = tag_counts.entry("text".into()).or_insert(0);
-                    let id = format!("text[{count}]");
-                    *count += 1;
-                    let mut member = prefix.clone();
-                    member.push(id);
                     let val_span = map.map_span(t.expr.span);
-                    let is_lit = matches!(t.expr.kind, ExprKind::StrLit(_))
-                        && slice_safe(src, val_span).starts_with('"');
+                    let is_lit = !generated && map.is_static_string(src, &t.expr);
                     self.push(SourceEntry {
                         key: SourceKey::new(package, module, decl, vec![], member),
                         kind: SourceEntryKind::ViewText {
@@ -403,29 +446,17 @@ impl SourceIndex {
                         span: to_source_span_mapped(rel_path, rev, src, map, t.span),
                         value_span: is_lit.then(|| to_source_span(rel_path, rev, src, val_span)),
                         readonly_reason: (!is_lit)
-                            .then(|| "interpolated/computed text expression".to_string()),
+                            .then(|| "generated or computed text".to_string()),
                     });
                 }
                 ComponentViewItem::Element(el) => {
-                    let label_key = el
-                        .label
-                        .as_ref()
-                        .and_then(|e| match &e.kind {
-                            ExprKind::StrLit(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| {
-                            let count = tag_counts.entry(el.tag.clone()).or_insert(0);
-                            let idx = *count;
-                            *count += 1;
-                            idx.to_string()
-                        });
-                    let seg = format!("{}[{}]", el.tag, label_key);
-                    let mut member = prefix.clone();
-                    member.push(seg.clone());
-
                     let label_span = el.label.as_ref().map(|e| map.map_span(e.span));
                     let label_text = label_span.map(|sp| slice_safe(src, sp));
+                    let readonly = generated
+                        || el
+                            .label
+                            .as_ref()
+                            .is_some_and(|expr| !map.is_static_string(src, expr));
                     self.push(SourceEntry {
                         key: SourceKey::new(package, module, decl, vec![], member.clone()),
                         kind: SourceEntryKind::ViewElement {
@@ -433,12 +464,13 @@ impl SourceIndex {
                             label_text,
                         },
                         span: to_source_span_mapped(rel_path, rev, src, map, el.span),
-                        value_span: label_span.map(|sp| to_source_span(rel_path, rev, src, sp)),
-                        readonly_reason: None,
+                        value_span: label_span
+                            .filter(|_| !readonly)
+                            .map(|sp| to_source_span(rel_path, rev, src, sp)),
+                        readonly_reason: readonly
+                            .then(|| "generated element or computed label".into()),
                     });
 
-                    // Also register stable ordinal alias so renaming a label in a multi-step
-                    // flow or selecting by ordinal remains unambiguous if needed.
                     self.collect_view_items(
                         package,
                         module,
@@ -452,10 +484,20 @@ impl SourceIndex {
                     );
                 }
                 ComponentViewItem::Entry(entry) => {
-                    let mut member = prefix.clone();
-                    member.push(entry.key.clone());
                     let val_span = match &entry.value {
-                        ComponentEntryValue::Expr(e) => Some(map.map_span(e.span)),
+                        ComponentEntryValue::Expr(e)
+                            if !entry.is_event
+                                && !generated
+                                && (map.is_static_string(src, e)
+                                    || matches!(
+                                        e.kind,
+                                        ExprKind::IntLit(_)
+                                            | ExprKind::TypedLit { .. }
+                                            | ExprKind::BoolLit(_)
+                                    )) =>
+                        {
+                            Some(map.map_span(e.span))
+                        }
                         _ => None,
                     };
                     let value_text = val_span
@@ -471,14 +513,11 @@ impl SourceIndex {
                         value_span: val_span.map(|sp| to_source_span(rel_path, rev, src, sp)),
                         readonly_reason: val_span
                             .is_none()
-                            .then(|| "compound view entry".to_string()),
+                            .then(|| "event, generated or computed property".to_string()),
                     });
                 }
                 ComponentViewItem::Cond(c) => {
-                    let count = tag_counts.entry("if".into()).or_insert(0);
-                    let seg = format!("if[{count}]");
-                    *count += 1;
-                    prefix.push(seg);
+                    member.push("then".into());
                     self.collect_view_items(
                         package,
                         module,
@@ -488,8 +527,10 @@ impl SourceIndex {
                         src,
                         map,
                         &c.then_items,
-                        prefix,
+                        &mut member,
                     );
+                    member.pop();
+                    member.push("else".into());
                     self.collect_view_items(
                         package,
                         module,
@@ -499,19 +540,21 @@ impl SourceIndex {
                         src,
                         map,
                         &c.else_items,
-                        prefix,
+                        &mut member,
                     );
-                    prefix.pop();
                 }
                 ComponentViewItem::For(f) => {
-                    let count = tag_counts.entry("for".into()).or_insert(0);
-                    let seg = format!("for[{count}]");
-                    *count += 1;
-                    prefix.push(seg);
                     self.collect_view_items(
-                        package, module, decl, rel_path, rev, src, map, &f.items, prefix,
+                        package,
+                        module,
+                        decl,
+                        rel_path,
+                        rev,
+                        src,
+                        map,
+                        &f.items,
+                        &mut member,
                     );
-                    prefix.pop();
                 }
             }
         }
@@ -653,7 +696,7 @@ impl DesugarOffsetMap {
                 if o_close < ob.len() {
                     o_close += 1;
                     // Find a short unchanged suffix right after the backtick in orig
-                    let suffix_end = (o_close + 16).min(ob.len());
+                    let suffix_end = orig.floor_char_boundary(o_close + 16);
                     let suffix = &orig[o_close..suffix_end];
                     if !suffix.is_empty() {
                         if let Some(rel) = desugared[di..].find(suffix) {
@@ -678,7 +721,8 @@ impl DesugarOffsetMap {
                 // Advance past promoted expression until next matching newline
                 if let Some(o_nl) = orig[oi..].find('\n') {
                     let line_tail_start = oi + o_nl;
-                    let tail = &orig[line_tail_start..(line_tail_start + 16).min(orig.len())];
+                    let tail =
+                        &orig[line_tail_start..orig.floor_char_boundary(line_tail_start + 16)];
                     if !tail.is_empty() {
                         if let Some(d_pos) = desugared[di..].find(tail) {
                             oi = line_tail_start;
@@ -726,6 +770,21 @@ impl DesugarOffsetMap {
         let start = self.map_pos(span.start);
         let end = self.map_pos(span.end).max(start);
         Span { start, end }
+    }
+
+    fn is_static_string(&self, src: &str, expr: &ace_core::source::ast::Expr) -> bool {
+        let ExprKind::StrLit(value) = &expr.kind else {
+            return false;
+        };
+        if value.contains("#{") || value.contains("${") {
+            return false;
+        }
+        let mapped = self.map_span(expr.span);
+        src.get(mapped.start..mapped.end).is_some_and(|literal| {
+            literal.starts_with('"')
+                && literal.ends_with('"')
+                && self.desugared.get(expr.span.start..expr.span.end) == Some(literal)
+        })
     }
 }
 

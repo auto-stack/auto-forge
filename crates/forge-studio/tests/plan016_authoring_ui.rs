@@ -1,6 +1,7 @@
 use forge_agent::{Proposal, ProposalFilePatch, ProviderReply, ReplayProvider, ReplayStep};
-use forge_project::FileEditKind;
-use forge_studio::studio_app::StudioModeLabel;
+use forge_project::{FileEditKind, SourceKey};
+use forge_studio::studio_app::{StudioModeLabel, StudioOverlayMsg};
+use forge_studio::workbench::WorkbenchTab;
 use forge_studio::{StudioCompositor, StudioRuntime, StudioScriptAction};
 use iced_wgpu::core::mouse;
 use std::fs;
@@ -114,16 +115,35 @@ fn v_ui_editable_inspector_undo() {
         let mut rt = StudioRuntime::open(tmp.path(), 1024, 640).unwrap();
         let mut comp = StudioCompositor::new(1024, 640, 1.0).unwrap();
 
+        // The model field is not a visible widget. Select its exact source
+        // key instead of relying on a miss on the canvas to pick a field.
+        rt.handle_overlay_msg(StudioOverlayMsg::SetMode(forge_app::InteractionMode::Edit))
+            .unwrap();
+        let step = SourceKey::new(
+            &rt.session.project.revision.project_id,
+            "app",
+            "App",
+            vec![],
+            vec!["model".into(), "step".into()],
+        );
+        rt.handle_overlay_msg(StudioOverlayMsg::SelectWorkbenchTab(
+            WorkbenchTab::Hierarchy,
+        ))
+        .unwrap();
+        let selected = rt
+            .workbench
+            .hierarchy_nodes
+            .iter()
+            .position(|node| node.source_key.as_ref() == Some(&step))
+            .expect("model.step in the source hierarchy");
+        rt.handle_overlay_msg(StudioOverlayMsg::SelectHierarchyNode(selected))
+            .unwrap();
+        rt.handle_overlay_msg(StudioOverlayMsg::ToggleInspector)
+            .unwrap();
+        assert_eq!(rt.session.validate_current_selection().unwrap(), step);
+        assert_eq!(rt.authoring.fields[0].key, step);
+
         let actions = [
-            StudioScriptAction::ClickOverlayButton {
-                id: "mode-edit".into(),
-            },
-            StudioScriptAction::ClickProduct {
-                norm_x: 0.3,
-                norm_y: 0.3,
-                label: None,
-                event_name: None,
-            },
             StudioScriptAction::TypeInput {
                 id: "inspector-input-0".into(),
                 text: "5".into(),

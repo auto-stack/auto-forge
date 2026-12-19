@@ -13,7 +13,7 @@ use crate::script::{ActionTrace, SmokeReport, StudioAdapterReport, StudioScriptA
 use crate::settings::{
     load_settings, recent_store_path, resolve_studio_home, save_settings, LauncherSettings,
 };
-use crate::studio_app::{StudioModeLabel, StudioRuntime};
+use crate::studio_app::{StudioModeLabel, StudioOverlayMsg, StudioRuntime};
 use agp::host::iced_surface::{IcedSurface, SurfaceUi};
 use agp::renderer::capture::{capture_png, sha256_hex};
 use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
@@ -23,8 +23,8 @@ use forge_agent::{
     AgentPort, CancelToken, Proposal, ProposalFilePatch, ProviderReply, ReplayProvider, ReplayStep,
 };
 use forge_app::{
-    DispatchAction, ForgeAppError, InteractionMode, PrototypeCoordinator, PrototypeError,
-    PrototypeKind, RecentProjectEntry, RecentProjectsStore,
+    ForgeAppError, InteractionMode, PrototypeCoordinator, PrototypeError, PrototypeKind,
+    RecentProjectEntry, RecentProjectsStore,
 };
 use forge_project::FileEditKind;
 use forge_runtime::view3d_gpu::{
@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -808,6 +808,7 @@ impl StudioCompositor {
             Some(_) => {}
         }
         if let Some(v3d) = self.view3d.as_mut() {
+            v3d.set_scale_factor(self.product_surface.scale_factor());
             if v3d.target_view().width != self.width || v3d.target_view().height != self.height {
                 v3d.resize(self.width, self.height)?;
             }
@@ -854,7 +855,12 @@ impl StudioCompositor {
         if !runtime.overlay_drawn() {
             return Vec::new();
         }
+        if runtime.modal_open() {
+            let size = self.studio_surface.logical_size();
+            return vec![[0., 0., size.width, size.height]];
+        }
         let ids = [
+            "studio-toolkit",
             "studio-toolbar",
             "studio-workbench",
             "studio-inspector",
@@ -868,10 +874,12 @@ impl StudioCompositor {
             "gameplay3d-studio-modal",
             "tilemap-brush-bar",
         ];
+        let bounds =
+            crate::product_pick::visible_bounds(&mut self.studio_surface, &runtime.overlay_ui);
         ids.iter()
             .filter_map(|wid| {
-                self.studio_surface
-                    .widget_bounds(&runtime.overlay_ui, Id::from((*wid).to_string()))
+                bounds
+                    .get(&Id::from(*wid))
                     .map(|b| [b.x, b.y, b.width, b.height])
             })
             .collect()
@@ -916,6 +924,18 @@ impl StudioCompositor {
         }
 
         let is_pick_gesture = runtime.session.dispatcher.mode == InteractionMode::Edit || alt_held;
+        if runtime.session.live.profile == ProjectProfileKind::UiWidget {
+            let target = crate::product_pick::at(&mut self.product_surface, runtime, logical_pt);
+            if is_pick_gesture || target.as_ref().is_some_and(|hit| hit.passive()) {
+                return Ok(WindowClickOutcome::PickedUi {
+                    selected: runtime.pick_component(target),
+                });
+            }
+            if runtime.session.selection.is_some() {
+                runtime.pick_component(None);
+            }
+            return Ok(WindowClickOutcome::ProductSurface);
+        }
         if !is_pick_gesture {
             return Ok(WindowClickOutcome::ProductSurface);
         }
@@ -938,21 +958,7 @@ impl StudioCompositor {
             return Ok(WindowClickOutcome::Picked2d { instance });
         }
 
-        let dispatched = runtime.session.click_at(logical_pt, false)?;
-        let selected = if matches!(dispatched, DispatchAction::Selected { .. }) {
-            runtime.last_selected_key = runtime
-                .session
-                .selection
-                .as_ref()
-                .and_then(|s| s.source_key.clone());
-            runtime.sync_surfaces();
-            runtime.selected_instance_name().map(str::to_string)
-        } else {
-            let sel = runtime.select_first_editable_fallback();
-            runtime.sync_surfaces();
-            sel
-        };
-        Ok(WindowClickOutcome::PickedUi { selected })
+        Ok(WindowClickOutcome::ProductSurface)
     }
 
     /// Programmatic single-axis 3D Gizmo drag helper committing `EditKind::SetTuple3`.
@@ -1089,8 +1095,9 @@ impl StudioCompositor {
                         receiver = "product".to_string();
                         runtime.product_events_dispatched += 1;
                     } else {
-                        let px = norm_x.clamp(0.0, 1.0) * self.width as f32;
-                        let py = norm_y.clamp(0.0, 1.0) * self.height as f32;
+                        let logical = self.product_surface.logical_size();
+                        let px = norm_x.clamp(0.0, 1.0) * logical.width;
+                        let py = norm_y.clamp(0.0, 1.0) * logical.height;
                         let outcome = v3d.pick_at_logical_point(
                             px,
                             py,
@@ -1153,10 +1160,18 @@ impl StudioCompositor {
             return Ok(());
         }
         let logical = Size::new(width as f32 / scale, height as f32 / scale);
-        self.product_surface.resize(&self.gpu, logical)?;
-        self.studio_surface.resize(&self.gpu, logical)?;
+        if self.product_surface.scale_factor() != scale {
+            let product = IcedSurface::new(&self.gpu, logical, scale)?;
+            let studio = IcedSurface::new(&self.gpu, logical, scale)?;
+            self.product_surface = product;
+            self.studio_surface = studio;
+        } else {
+            self.product_surface.resize(&self.gpu, logical)?;
+            self.studio_surface.resize(&self.gpu, logical)?;
+        }
         self.composite_target.resize(&self.gpu, width, height)?;
         if let Some(v3d) = self.view3d.as_mut() {
+            v3d.set_scale_factor(scale);
             v3d.resize(width, height)?;
         }
         self.width = width;
@@ -1698,11 +1713,14 @@ pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
         cursor: [0.0, 0.0],
         last_cursor: [0.0, 0.0],
         right_dragging: false,
+        right_pick_start: None,
         middle_dragging: false,
         active_gizmo_2d: None,
         active_gizmo_3d: None,
         modifiers: keyboard::Modifiers::default(),
         active_left_target: None,
+        keyboard_target: None,
+        ime: WindowIme::default(),
         pending_product_events: Vec::new(),
         pending_studio_events: Vec::new(),
         pressed_keys: BTreeSet::new(),
@@ -1724,26 +1742,10 @@ pub fn winit_key_to_iced(
     modifiers: keyboard::Modifiers,
     pressed: bool,
 ) -> Option<keyboard::Event> {
-    use iced_wgpu::core::keyboard::key::{Named, NativeCode, Physical};
-    use winit::keyboard::Key as WKey;
-    use winit::keyboard::NamedKey as WNamed;
-
-    let key = match &event.logical_key {
-        WKey::Character(s) => keyboard::Key::Character(SmolStr::new(s.as_str())),
-        WKey::Named(WNamed::Enter) => keyboard::Key::Named(Named::Enter),
-        WKey::Named(WNamed::Backspace) => keyboard::Key::Named(Named::Backspace),
-        WKey::Named(WNamed::Delete) => keyboard::Key::Named(Named::Delete),
-        WKey::Named(WNamed::Escape) => keyboard::Key::Named(Named::Escape),
-        WKey::Named(WNamed::Tab) => keyboard::Key::Named(Named::Tab),
-        WKey::Named(WNamed::Space) => keyboard::Key::Named(Named::Space),
-        WKey::Named(WNamed::ArrowLeft) => keyboard::Key::Named(Named::ArrowLeft),
-        WKey::Named(WNamed::ArrowRight) => keyboard::Key::Named(Named::ArrowRight),
-        WKey::Named(WNamed::ArrowUp) => keyboard::Key::Named(Named::ArrowUp),
-        WKey::Named(WNamed::ArrowDown) => keyboard::Key::Named(Named::ArrowDown),
-        WKey::Named(WNamed::Home) => keyboard::Key::Named(Named::Home),
-        WKey::Named(WNamed::End) => keyboard::Key::Named(Named::End),
-        _ => return None,
-    };
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    let key = iced_winit::conversion::key(event.key_without_modifiers());
+    let modified_key = iced_winit::conversion::key(event.logical_key.clone());
+    let physical_key = iced_winit::conversion::physical_key(event.physical_key);
     let location = match event.location {
         winit::keyboard::KeyLocation::Standard => keyboard::Location::Standard,
         winit::keyboard::KeyLocation::Left => keyboard::Location::Left,
@@ -1757,9 +1759,9 @@ pub fn winit_key_to_iced(
             .filter(|t| !t.chars().all(char::is_control))
             .map(SmolStr::new);
         Some(keyboard::Event::KeyPressed {
-            key: key.clone(),
-            modified_key: key,
-            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            key,
+            modified_key,
+            physical_key,
             location,
             modifiers,
             text,
@@ -1767,9 +1769,9 @@ pub fn winit_key_to_iced(
         })
     } else {
         Some(keyboard::Event::KeyReleased {
-            key: key.clone(),
-            modified_key: key,
-            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            key,
+            modified_key,
+            physical_key,
             location,
             modifiers,
         })
@@ -1796,16 +1798,358 @@ struct WindowedStudioApp {
     cursor: [f32; 2],
     last_cursor: [f32; 2],
     right_dragging: bool,
+    right_pick_start: Option<[f32; 2]>,
     middle_dragging: bool,
     active_gizmo_2d: Option<Gizmo2dDrag>,
     active_gizmo_3d: Option<ActiveGizmo3d>,
     modifiers: keyboard::Modifiers,
     active_left_target: Option<ActivePointerTarget>,
+    keyboard_target: Option<ActivePointerTarget>,
+    ime: WindowIme,
     pending_product_events: Vec<Event>,
     pending_studio_events: Vec<Event>,
     pressed_keys: BTreeSet<String>,
     last_play_tick: Option<Instant>,
     left_painting_tiles: bool,
+}
+
+impl StudioShell {
+    fn update_logical_size(&mut self, width: u32, height: u32, scale: f32) {
+        let w = width as f32 / scale;
+        let h = height as f32 / scale;
+        self.width = w.round().max(1.0) as u32;
+        self.height = h.round().max(1.0) as u32;
+        if let Some(rt) = self.runtime.as_mut() {
+            rt.width = self.width;
+            rt.height = self.height;
+            rt.session.viewport.width = w;
+            rt.session.viewport.height = h;
+            rt.session.viewport.scale_factor = scale;
+            if let Some(saved) = rt.pre_play_viewport.as_mut() {
+                saved.width = w;
+                saved.height = h;
+                saved.scale_factor = scale;
+            }
+            rt.sync_surfaces();
+        }
+    }
+
+    fn input_context(&self) -> (Option<InteractionMode>, bool) {
+        match self.runtime.as_ref() {
+            Some(rt) => (Some(rt.session.dispatcher.mode), rt.modal_open()),
+            None => (
+                None,
+                self.launcher_ui.show_projects || self.launcher_ui.show_settings,
+            ),
+        }
+    }
+}
+
+impl StudioRuntime {
+    /// All input classes use the same modal boundary, independent of widget bounds.
+    pub fn modal_open(&self) -> bool {
+        self.active_modal_id().is_some()
+    }
+
+    fn active_modal_id(&self) -> Option<&'static str> {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            return None;
+        }
+        [
+            (self.authoring.scope_modal.is_some(), "studio-scope-modal"),
+            (self.session.pending_reset.is_some(), "studio-inspector"),
+            (self.export_modal.open, "studio-export-modal"),
+            (self.overlay_ui.settings_open, "studio-settings-modal"),
+            (self.tilemap.tileset_modal_open, "tileset-studio-modal"),
+            (self.anim_studio.modal_open, "anim-studio-modal"),
+            (self.char_studio.foundry_open, "char-foundry-modal"),
+            (self.char_studio.wardrobe_open, "wardrobe-studio-modal"),
+            (self.rig_studio.modal_open, "rig-studio-modal"),
+            (self.fx_studio.fx_modal_open, "fx-studio-modal"),
+            (self.gameplay3d_studio.modal_open, "gameplay3d-studio-modal"),
+            (self.fx_studio.input_modal_open, "inputmap-modal"),
+            (self.overlay_ui.studios_menu_open, "studio-studios-menu"),
+        ]
+        .into_iter()
+        .find_map(|(open, id)| open.then_some(id))
+    }
+}
+
+fn game_key_token(key: &Key) -> Option<String> {
+    let named = match key {
+        Key::Named(NamedKey::ArrowUp) => "ArrowUp",
+        Key::Named(NamedKey::ArrowDown) => "ArrowDown",
+        Key::Named(NamedKey::ArrowLeft) => "ArrowLeft",
+        Key::Named(NamedKey::ArrowRight) => "ArrowRight",
+        Key::Named(NamedKey::Space) => "Space",
+        Key::Named(NamedKey::Enter) => "Enter",
+        Key::Named(NamedKey::Tab) => "Tab",
+        Key::Named(NamedKey::Shift) => "ShiftLeft",
+        Key::Named(NamedKey::Control) => "ControlLeft",
+        Key::Character(ch) if ch.as_str() == " " => "Space",
+        Key::Character(ch) => return Some(ch.to_ascii_lowercase()),
+        _ => return None,
+    };
+    Some(named.to_owned())
+}
+
+fn logical_scroll(delta: MouseScrollDelta, scale: f32) -> mouse::ScrollDelta {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => mouse::ScrollDelta::Lines { x, y },
+        MouseScrollDelta::PixelDelta(pos) => mouse::ScrollDelta::Pixels {
+            x: pos.x as f32 / scale,
+            y: pos.y as f32 / scale,
+        },
+    }
+}
+
+#[derive(Default)]
+struct WindowIme {
+    allowed: bool,
+    composing: bool,
+    committed: Option<String>,
+}
+
+impl WindowIme {
+    fn convert(&mut self, event: Ime) -> Option<Event> {
+        if !self.allowed {
+            return None;
+        }
+        self.composing = matches!(&event, Ime::Preedit(text, _) if !text.is_empty());
+        if let Ime::Commit(text) = &event {
+            self.committed = Some(text.clone());
+        }
+        iced_winit::conversion::window_event(WindowEvent::Ime(event), 1.0, Default::default())
+    }
+
+    fn consumes_key(&mut self, text: Option<&str>) -> bool {
+        // Some native IMEs report a character event immediately after committing text.
+        self.composing
+            || self
+                .committed
+                .take()
+                .is_some_and(|value| Some(value.as_str()) == text)
+    }
+}
+
+fn keyboard_receiver(
+    mode: Option<InteractionMode>,
+    modal: bool,
+    target: Option<ActivePointerTarget>,
+) -> ActivePointerTarget {
+    match mode {
+        None => ActivePointerTarget::StudioOverlay,
+        Some(InteractionMode::Play) => ActivePointerTarget::ProductSurface,
+        Some(_) if modal => ActivePointerTarget::StudioOverlay,
+        Some(_) => target.unwrap_or(ActivePointerTarget::ProductSurface),
+    }
+}
+
+impl WindowedStudioApp {
+    fn keyboard_receiver(&self) -> ActivePointerTarget {
+        let rt = self.shell.as_ref().and_then(|s| s.runtime.as_ref());
+        keyboard_receiver(
+            rt.map(|r| r.session.dispatcher.mode),
+            rt.is_some_and(StudioRuntime::modal_open),
+            self.keyboard_target,
+        )
+    }
+
+    fn send_to(&mut self, target: ActivePointerTarget, event: Event) {
+        match target {
+            ActivePointerTarget::ProductSurface => self.pending_product_events.push(event),
+            ActivePointerTarget::StudioOverlay => self.pending_studio_events.push(event),
+            ActivePointerTarget::ViewportPick => {}
+        }
+    }
+
+    fn logical_cursor(&self) -> [f32; 2] {
+        let scale = self
+            .window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32);
+        self.cursor.map(|v| v / scale)
+    }
+
+    fn overlay_at(&mut self, pt: [f32; 2]) -> bool {
+        let Some(rt) = self.shell.as_ref().and_then(|s| s.runtime.as_ref()) else {
+            return true;
+        };
+        rt.modal_open()
+            || self
+                .compositor
+                .as_mut()
+                .is_none_or(|c| c.point_hits_overlay(rt, pt))
+    }
+
+    // The toolbar and the dialog share the same surface. Routing to that
+    // surface alone would leave controls behind the dialog interactive.
+    fn outside_modal(&mut self, pt: [f32; 2]) -> bool {
+        let (Some(comp), Some(shell)) = (self.compositor.as_mut(), self.shell.as_ref()) else {
+            return false;
+        };
+        let bounds = match shell.runtime.as_ref() {
+            Some(rt) => {
+                let Some(id) = rt.active_modal_id() else {
+                    return false;
+                };
+                comp.studio_surface
+                    .widget_bounds(&rt.overlay_ui, Id::from(id))
+            }
+            None => {
+                let id = if shell.launcher_ui.show_settings {
+                    "launcher-settings-modal"
+                } else if shell.launcher_ui.show_projects {
+                    "launcher-projects-modal"
+                } else {
+                    return false;
+                };
+                comp.studio_surface
+                    .widget_bounds(&shell.launcher_ui, Id::from(id))
+            }
+        };
+        bounds.is_none_or(|rect| !rect.contains(Point::new(pt[0], pt[1])))
+    }
+
+    fn focus_surface(&mut self, target: Option<ActivePointerTarget>) {
+        if target == self.keyboard_target && target.is_some() {
+            return;
+        }
+        if let (Some(comp), Some(shell)) = (self.compositor.as_mut(), self.shell.as_ref()) {
+            if let Some(rt) = shell.runtime.as_ref() {
+                if target != Some(ActivePointerTarget::ProductSurface) {
+                    comp.product_surface.unfocus(&rt.product_ui);
+                }
+                if target != Some(ActivePointerTarget::StudioOverlay) {
+                    comp.studio_surface.unfocus(&rt.overlay_ui);
+                }
+            } else if target.is_none() {
+                comp.studio_surface.unfocus(&shell.launcher_ui);
+            }
+        }
+        self.keyboard_target = target;
+        if self.ime.allowed {
+            if let Some(win) = &self.window {
+                win.set_ime_allowed(false);
+            }
+        }
+        self.ime = WindowIme::default();
+    }
+
+    fn reset_input(&mut self) {
+        self.focus_surface(None);
+        self.right_dragging = false;
+        self.right_pick_start = None;
+        self.middle_dragging = false;
+        self.active_gizmo_2d = None;
+        self.active_gizmo_3d = None;
+        self.active_left_target = None;
+        self.left_painting_tiles = false;
+        self.pressed_keys.clear();
+        self.pending_product_events.clear();
+        self.pending_studio_events.clear();
+        self.last_play_tick = None;
+        if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
+            rt.session.dispatcher.on_focus_lost();
+            rt.product_ui.gizmo_preview_pos = None;
+            for code in std::mem::take(&mut rt.input_held_codes) {
+                rt.input_state.set_key(&code, false);
+            }
+        }
+        if let Some(v3d) = self.compositor.as_mut().and_then(|c| c.view3d.as_mut()) {
+            let _ = v3d.clear_preview_offsets();
+        }
+    }
+
+    fn handle_key(&mut self, event: &winit::event::KeyEvent) {
+        let pressed = event.state == ElementState::Pressed;
+        if pressed && self.ime.consumes_key(event.text.as_deref()) {
+            return;
+        }
+        let receiver = self.keyboard_receiver();
+        let editing = self.ime.allowed || self.active_left_target == Some(receiver);
+        let key = &event.logical_key;
+        let escape = matches!(key, Key::Named(NamedKey::Escape));
+        if let Some(shell) = self.shell.as_mut() {
+            if let Some(rt) = shell.runtime.as_mut() {
+                let playing = rt.session.dispatcher.mode == InteractionMode::Play;
+                let modal = rt.modal_open();
+                let toggle = !modal && matches!(key, Key::Named(NamedKey::F5));
+                if escape || toggle {
+                    if pressed && !event.repeat {
+                        if toggle || playing {
+                            let mode = if playing {
+                                InteractionMode::Create
+                            } else {
+                                InteractionMode::Play
+                            };
+                            let _ = rt.handle_overlay_msg(StudioOverlayMsg::SetMode(mode));
+                            rt.sync_surfaces();
+                        } else {
+                            rt.dismiss_active_modals();
+                        }
+                        self.reset_input();
+                    }
+                    return;
+                }
+                if !modal && matches!(key, Key::Named(NamedKey::F3)) {
+                    if pressed && !event.repeat {
+                        let _ = rt.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug);
+                        rt.sync_surfaces();
+                    }
+                    return;
+                }
+                if playing && (!editing || rt.session.live.profile != ProjectProfileKind::UiWidget)
+                {
+                    if let Some(token) = game_key_token(key) {
+                        if pressed {
+                            self.pressed_keys.insert(token.clone());
+                            rt.product_keys_received.push(token.clone());
+                            if rt.session.live.profile == ProjectProfileKind::UiWidget
+                                && !self.modifiers.control()
+                            {
+                                rt.handle_play_key(&token);
+                                rt.sync_surfaces();
+                            }
+                        } else {
+                            self.pressed_keys.remove(&token);
+                        }
+                        return;
+                    }
+                } else if !playing && !modal && self.modifiers.control() {
+                    if let Key::Character(ch) = key {
+                        let command = match ch.to_ascii_lowercase().as_str() {
+                            "z" if !editing => Some(StudioOverlayMsg::Undo),
+                            "y" if !editing => Some(StudioOverlayMsg::Redo),
+                            "s" if !editing
+                                || receiver == ActivePointerTarget::StudioOverlay
+                                    && rt.workbench.editor_dirty =>
+                            {
+                                Some(StudioOverlayMsg::SourceEditorSave)
+                            }
+                            _ => None,
+                        };
+                        if let Some(command) = command {
+                            if pressed && !event.repeat {
+                                let _ = rt.handle_overlay_msg(command);
+                                rt.sync_surfaces();
+                            }
+                            return;
+                        }
+                    }
+                }
+            } else if escape {
+                if pressed && !event.repeat {
+                    shell.launcher_ui.update(LauncherMsg::CloseModals);
+                    self.reset_input();
+                }
+                return;
+            }
+        }
+        if let Some(event) = winit_key_to_iced(event, self.modifiers, pressed) {
+            self.send_to(receiver, Event::Keyboard(event));
+        }
+    }
 }
 
 impl ApplicationHandler for WindowedStudioApp {
@@ -1835,6 +2179,9 @@ impl ApplicationHandler for WindowedStudioApp {
             return;
         };
         let blit = FullScreenBlit::new(compositor.gpu.device(), target.format());
+        if let Some(shell) = self.shell.as_mut() {
+            shell.update_logical_size(w, h, scale);
+        }
         self.window = Some(window);
         self.target = Some(target);
         self.blit = Some(blit);
@@ -1849,28 +2196,21 @@ impl ApplicationHandler for WindowedStudioApp {
                 }
                 event_loop.exit();
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.reset_input();
                 if let (Some(comp), Some(target), Some(win)) = (
                     self.compositor.as_mut(),
                     self.target.as_mut(),
                     self.window.as_ref(),
                 ) {
                     let scale = win.scale_factor() as f32;
+                    let size = win.inner_size();
                     let w = size.width.max(1);
                     let h = size.height.max(1);
                     let _ = target.handle_resize(&comp.gpu, w, h);
                     let _ = comp.resize(w, h, scale);
                     if let Some(shell) = self.shell.as_mut() {
-                        shell.width = w;
-                        shell.height = h;
-                        if let Some(rt) = shell.runtime.as_mut() {
-                            rt.width = w;
-                            rt.height = h;
-                            rt.session.viewport.width = w as f32 / scale;
-                            rt.session.viewport.height = h as f32 / scale;
-                            rt.session.viewport.scale_factor = scale;
-                            rt.sync_surfaces();
-                        }
+                        shell.update_logical_size(w, h, scale);
                     }
                 }
             }
@@ -1886,6 +2226,21 @@ impl ApplicationHandler for WindowedStudioApp {
                     .map(|w| w.scale_factor() as f32)
                     .unwrap_or(1.0);
                 let logical_pt = [next[0] / scale, next[1] / scale];
+                let (dx, dy) = (dx / scale, dy / scale);
+                if let Some(start) = self.right_pick_start {
+                    if (logical_pt[0] - start[0]).hypot(logical_pt[1] - start[1]) > 4.0 {
+                        self.right_pick_start = None;
+                        self.right_dragging = true;
+                    }
+                }
+                if let Some(target) = self.active_left_target {
+                    self.send_to(
+                        target,
+                        Event::Mouse(mouse::Event::CursorMoved {
+                            position: Point::new(logical_pt[0], logical_pt[1]),
+                        }),
+                    );
+                }
                 if let (Some(g2d), Some(shell)) =
                     (self.active_gizmo_2d.as_mut(), self.shell.as_mut())
                 {
@@ -1953,30 +2308,26 @@ impl ApplicationHandler for WindowedStudioApp {
                 }
             }
             WindowEvent::Focused(false) => {
-                self.right_dragging = false;
-                self.middle_dragging = false;
-                self.active_gizmo_2d = None;
-                self.active_gizmo_3d = None;
-                self.active_left_target = None;
-                self.left_painting_tiles = false;
-                self.pressed_keys.clear();
-                self.last_play_tick = None;
+                self.modifiers = keyboard::Modifiers::default();
+                self.reset_input();
             }
             WindowEvent::MouseInput { state, button, .. } => match button {
                 MouseButton::Left => match state {
                     ElementState::Pressed => {
-                        let scale = self
-                            .window
-                            .as_ref()
-                            .map(|w| w.scale_factor() as f32)
-                            .unwrap_or(1.0);
-                        let logical_pt = [self.cursor[0] / scale, self.cursor[1] / scale];
+                        let logical_pt = self.logical_cursor();
+                        self.right_pick_start = None;
+                        self.right_dragging = false;
+                        if self.outside_modal(logical_pt) {
+                            self.active_left_target = None;
+                            return;
+                        }
                         let mut started_gizmo = false;
                         if let (Some(comp), Some(shell)) =
                             (self.compositor.as_mut(), self.shell.as_mut())
                         {
                             if let Some(rt) = shell.runtime.as_mut() {
                                 if rt.session.dispatcher.mode == InteractionMode::Edit
+                                    && !rt.modal_open()
                                     && !comp.point_hits_overlay(rt, logical_pt)
                                 {
                                     if let Some(v3d) = comp.view3d.as_mut() {
@@ -2012,6 +2363,7 @@ impl ApplicationHandler for WindowedStudioApp {
                             }
                         }
                         if started_gizmo {
+                            self.focus_surface(Some(ActivePointerTarget::ViewportPick));
                             return;
                         }
                         let target = if let (Some(comp), Some(shell)) =
@@ -2050,6 +2402,7 @@ impl ApplicationHandler for WindowedStudioApp {
                         } else {
                             ActivePointerTarget::StudioOverlay
                         };
+                        self.focus_surface(Some(target));
                         self.active_left_target = Some(target);
                         let ev = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
                         match target {
@@ -2108,182 +2461,98 @@ impl ApplicationHandler for WindowedStudioApp {
                     }
                 },
                 MouseButton::Right => {
-                    self.right_dragging = state == ElementState::Pressed;
+                    let pt = self.logical_cursor();
+                    match state {
+                        ElementState::Pressed => {
+                            if self.active_left_target.is_none() && !self.overlay_at(pt) {
+                                if let Some(rt) =
+                                    self.shell.as_ref().and_then(|s| s.runtime.as_ref())
+                                {
+                                    if rt.session.dispatcher.mode == InteractionMode::Play {
+                                        self.right_dragging =
+                                            rt.session.live.profile == ProjectProfileKind::View3d;
+                                    } else if !rt.tilemap.active_paint {
+                                        self.right_pick_start = Some(pt);
+                                    }
+                                }
+                            }
+                        }
+                        ElementState::Released => {
+                            self.right_dragging = false;
+                            if let Some(start) = self.right_pick_start.take() {
+                                if !self.overlay_at(pt) {
+                                    self.focus_surface(Some(ActivePointerTarget::ViewportPick));
+                                    if let (Some(comp), Some(rt)) = (
+                                        self.compositor.as_mut(),
+                                        self.shell.as_mut().and_then(|s| s.runtime.as_mut()),
+                                    ) {
+                                        let _ = comp.route_window_left_click(rt, start, true);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 MouseButton::Middle => {
-                    self.middle_dragging = state == ElementState::Pressed;
+                    self.middle_dragging =
+                        state == ElementState::Pressed && !self.overlay_at(self.logical_cursor());
                 }
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                let scroll_y = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 32.0,
-                };
-                let mut handled_play_zoom = false;
-                if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
-                    if rt.session.dispatcher.mode == InteractionMode::Play
-                        && rt.session.live.profile == ProjectProfileKind::View3d
-                    {
-                        if let Some(w) = rt.play_3d_world.as_mut() {
-                            w.zoom_camera(scroll_y);
-                            rt.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
-                            handled_play_zoom = true;
-                        }
-                    }
+                let pt = self.logical_cursor();
+                if self.outside_modal(pt) {
+                    return;
                 }
-                if !handled_play_zoom {
-                    if let Some(comp) = self.compositor.as_mut() {
-                        if let Some(v3d) = comp.view3d.as_mut() {
-                            let _ = v3d.zoom_camera(scroll_y);
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |w| w.scale_factor() as f32);
+                let delta = logical_scroll(delta, scale);
+                let event = Event::Mouse(mouse::Event::WheelScrolled { delta });
+                if self.overlay_at(pt) {
+                    self.send_to(ActivePointerTarget::StudioOverlay, event);
+                } else if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
+                    if rt.session.live.profile != ProjectProfileKind::View3d {
+                        self.send_to(ActivePointerTarget::ProductSurface, event);
+                        return;
+                    }
+                    let y = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y,
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 32.0,
+                    };
+                    if rt.session.dispatcher.mode == InteractionMode::Play {
+                        if let Some(w) = rt.play_3d_world.as_mut() {
+                            w.zoom_camera(y);
+                            rt.play_3d_camera_override = Some((w.camera_eye, w.camera_target));
                         }
+                    } else if let Some(v3d) =
+                        self.compositor.as_mut().and_then(|c| c.view3d.as_mut())
+                    {
+                        let _ = v3d.zoom_camera(y);
                     }
                 }
             }
             WindowEvent::ModifiersChanged(new_mods) => {
-                let state = new_mods.state();
-                let mut m = keyboard::Modifiers::empty();
-                m.set(keyboard::Modifiers::SHIFT, state.shift_key());
-                m.set(keyboard::Modifiers::CTRL, state.control_key());
-                m.set(keyboard::Modifiers::ALT, state.alt_key());
-                m.set(keyboard::Modifiers::LOGO, state.super_key());
-                self.modifiers = m;
-                let ev = Event::Keyboard(keyboard::Event::ModifiersChanged(m));
-                if self
-                    .shell
-                    .as_ref()
-                    .and_then(|s| s.runtime.as_ref())
-                    .is_some_and(|rt| !rt.overlay_drawn())
-                {
-                    self.pending_product_events.push(ev);
-                } else {
-                    self.pending_studio_events.push(ev);
-                }
+                self.modifiers = iced_winit::conversion::modifiers(new_mods.state());
+                self.send_to(
+                    self.keyboard_receiver(),
+                    Event::Keyboard(keyboard::Event::ModifiersChanged(self.modifiers)),
+                );
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                let pressed = event.state == ElementState::Pressed;
-                if let Some(kb_ev) = winit_key_to_iced(&event, self.modifiers, pressed) {
-                    if self
-                        .shell
-                        .as_ref()
-                        .and_then(|s| s.runtime.as_ref())
-                        .is_some_and(|rt| !rt.overlay_drawn())
-                    {
-                        self.pending_product_events.push(Event::Keyboard(kb_ev));
-                    } else {
-                        self.pending_studio_events.push(Event::Keyboard(kb_ev));
-                    }
-                }
-                let key_token: Option<String> = match &event.logical_key {
-                    Key::Character(ch) => Some(ch.to_ascii_lowercase()),
-                    Key::Named(
-                        NamedKey::ArrowUp
-                        | NamedKey::ArrowDown
-                        | NamedKey::ArrowLeft
-                        | NamedKey::ArrowRight
-                        | NamedKey::Space,
-                    ) => Some(format!("{:?}", event.logical_key).to_ascii_lowercase()),
-                    _ => None,
-                };
-                if let Some(kt) = &key_token {
-                    if pressed {
-                        self.pressed_keys.insert(kt.clone());
-                    } else {
-                        self.pressed_keys.remove(kt);
-                    }
-                }
-                if pressed {
-                    if let Some(shell) = self.shell.as_mut() {
-                        if let Some(rt) = shell.runtime.as_mut() {
-                            if matches!(event.logical_key, Key::Named(NamedKey::F5)) {
-                                let next_mode =
-                                    if rt.session.dispatcher.mode == InteractionMode::Play {
-                                        self.active_left_target = None;
-                                        self.right_dragging = false;
-                                        self.middle_dragging = false;
-                                        self.pressed_keys.clear();
-                                        self.last_play_tick = None;
-                                        InteractionMode::Create
-                                    } else {
-                                        InteractionMode::Play
-                                    };
-                                let _ = rt.handle_overlay_msg(
-                                    crate::studio_app::StudioOverlayMsg::SetMode(next_mode),
-                                );
-                                rt.sync_surfaces();
-                            } else if matches!(event.logical_key, Key::Named(NamedKey::F3)) {
-                                let _ = rt.handle_overlay_msg(
-                                    crate::studio_app::StudioOverlayMsg::TogglePlayDebug,
-                                );
-                                rt.sync_surfaces();
-                            } else if rt.session.dispatcher.mode == InteractionMode::Play {
-                                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                                    self.active_left_target = None;
-                                    self.right_dragging = false;
-                                    self.middle_dragging = false;
-                                    self.pressed_keys.clear();
-                                    self.last_play_tick = None;
-                                    let _ = rt.handle_overlay_msg(
-                                        crate::studio_app::StudioOverlayMsg::SetMode(
-                                            InteractionMode::Create,
-                                        ),
-                                    );
-                                    rt.sync_surfaces();
-                                } else if let Key::Character(ref ch) = event.logical_key {
-                                    rt.product_keys_received.push(ch.to_string());
-                                    if !matches!(
-                                        rt.session.live.profile,
-                                        ProjectProfileKind::Scene2D | ProjectProfileKind::View3d
-                                    ) {
-                                        rt.handle_play_key(ch.as_str());
-                                        rt.sync_surfaces();
-                                    }
-                                } else if matches!(
-                                    event.logical_key,
-                                    Key::Named(
-                                        NamedKey::ArrowUp
-                                            | NamedKey::ArrowDown
-                                            | NamedKey::ArrowLeft
-                                            | NamedKey::ArrowRight
-                                            | NamedKey::Space
-                                    )
-                                ) {
-                                    let k = format!("{:?}", event.logical_key);
-                                    rt.product_keys_received.push(k.clone());
-                                    if !matches!(
-                                        rt.session.live.profile,
-                                        ProjectProfileKind::Scene2D | ProjectProfileKind::View3d
-                                    ) {
-                                        rt.handle_play_key(&k);
-                                        rt.sync_surfaces();
-                                    }
-                                }
-                            } else if self.modifiers.control() {
-                                if let Key::Character(ref ch) = event.logical_key {
-                                    if ch.eq_ignore_ascii_case("z") {
-                                        let _ = rt.perform_undo();
-                                        rt.sync_surfaces();
-                                    } else if ch.eq_ignore_ascii_case("y") {
-                                        let _ = rt.perform_redo();
-                                        rt.sync_surfaces();
-                                    } else if ch.eq_ignore_ascii_case("s") {
-                                        let _ = rt.handle_overlay_msg(
-                                            crate::studio_app::StudioOverlayMsg::SourceEditorSave,
-                                        );
-                                        rt.sync_surfaces();
-                                    }
-                                }
-                            } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                                rt.dismiss_active_modals();
-                                rt.sync_surfaces();
-                            }
-                        } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                            shell.launcher_ui.update(LauncherMsg::CloseModals);
-                        }
-                    }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => self.handle_key(&event),
+            WindowEvent::Ime(ime) => {
+                if let Some(event) = self.ime.convert(ime) {
+                    self.send_to(self.keyboard_receiver(), event);
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.ime.committed = None;
+                let receiver = self.keyboard_receiver();
                 let (Some(comp), Some(shell), Some(target), Some(blit), Some(win)) = (
                     self.compositor.as_mut(),
                     self.shell.as_mut(),
@@ -2300,6 +2569,12 @@ impl ApplicationHandler for WindowedStudioApp {
                 ));
                 let prod_events = std::mem::take(&mut self.pending_product_events);
                 let stud_events = std::mem::take(&mut self.pending_studio_events);
+                let before = shell.input_context();
+                // Batched events can include a focus transfer before this draw.
+                comp.product_surface.focus_allowed =
+                    prod_events.is_empty() || receiver == ActivePointerTarget::ProductSurface;
+                comp.studio_surface.focus_allowed =
+                    stud_events.is_empty() || receiver == ActivePointerTarget::StudioOverlay;
                 if let Some(rt) = shell.runtime.as_mut() {
                     if rt.session.dispatcher.mode == InteractionMode::Play
                         && matches!(
@@ -2352,6 +2627,33 @@ impl ApplicationHandler for WindowedStudioApp {
                     );
                 }
                 shell.process_pending_commands(comp);
+                let changed_context = before != shell.input_context();
+                if before.0.is_none() && shell.runtime.is_some() {
+                    shell.update_logical_size(comp.width, comp.height, scale);
+                }
+                let caret = match receiver {
+                    ActivePointerTarget::ProductSurface => comp.product_surface.caret_rect(),
+                    ActivePointerTarget::StudioOverlay => comp.studio_surface.caret_rect(),
+                    ActivePointerTarget::ViewportPick => None,
+                };
+                if !changed_context {
+                    if self.ime.allowed != caret.is_some() {
+                        win.set_ime_allowed(caret.is_some());
+                        self.ime = WindowIme {
+                            allowed: caret.is_some(),
+                            ..Default::default()
+                        };
+                    }
+                    if let Some(caret) = caret {
+                        win.set_ime_cursor_area(
+                            winit::dpi::LogicalPosition::new(caret.x, caret.y),
+                            winit::dpi::LogicalSize::new(
+                                caret.width.max(1.0),
+                                caret.height.max(1.0),
+                            ),
+                        );
+                    }
+                }
                 let _ = target.present_frame(&comp.gpu, |view| {
                     let mut encoder =
                         comp.gpu
@@ -2367,6 +2669,9 @@ impl ApplicationHandler for WindowedStudioApp {
                     );
                     comp.gpu.queue().submit([encoder.finish()]);
                 });
+                if changed_context {
+                    self.reset_input();
+                }
             }
             _ => {}
         }
@@ -2444,5 +2749,76 @@ pub fn format_launcher_error_guidance(err: &str) -> String {
         format!(
             "Create prototype failed ({err}). Check your prompt or Settings; your prompt is preserved for Retry."
         )
+    }
+}
+
+#[cfg(test)]
+mod plan044_window_input {
+    use super::*;
+
+    #[test]
+    fn named_keys_reach_the_actual_game_input_map() {
+        for (key, expected) in [
+            (NamedKey::ArrowUp, "ArrowUp"),
+            (NamedKey::ArrowDown, "ArrowDown"),
+            (NamedKey::ArrowLeft, "ArrowLeft"),
+            (NamedKey::ArrowRight, "ArrowRight"),
+            (NamedKey::Space, "Space"),
+        ] {
+            let token = game_key_token(&Key::Named(key)).unwrap();
+            assert_eq!(forge_runtime::normalize_key_to_input_code(&token), expected);
+        }
+        assert_eq!(
+            game_key_token(&Key::Character(" ".into())).as_deref(),
+            Some("Space")
+        );
+        assert!(game_key_token(&Key::Named(NamedKey::Escape)).is_none());
+    }
+
+    #[test]
+    fn focus_and_scroll_are_surface_local() {
+        use ActivePointerTarget::{ProductSurface, StudioOverlay};
+        let create = Some(InteractionMode::Create);
+        assert_eq!(
+            keyboard_receiver(create, false, Some(ProductSurface)),
+            ProductSurface
+        );
+        assert_eq!(
+            keyboard_receiver(create, false, Some(StudioOverlay)),
+            StudioOverlay
+        );
+        assert_eq!(
+            keyboard_receiver(create, true, Some(ProductSurface)),
+            StudioOverlay
+        );
+        assert_eq!(
+            keyboard_receiver(Some(InteractionMode::Play), false, Some(StudioOverlay)),
+            ProductSurface
+        );
+        let delta = MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(12.0, -60.0));
+        assert_eq!(
+            logical_scroll(delta, 1.5),
+            mouse::ScrollDelta::Pixels { x: 8.0, y: -40.0 }
+        );
+    }
+
+    #[test]
+    fn ime_commits_once_and_ignores_unfocused_input() {
+        use iced_wgpu::core::input_method;
+        let mut ime = WindowIme::default();
+        assert!(ime.convert(Ime::Commit("旧".into())).is_none());
+        ime.allowed = true;
+        let preedit = ime.convert(Ime::Preedit("ni".into(), Some((0, 2))));
+        assert!(matches!(
+            preedit,
+            Some(Event::InputMethod(input_method::Event::Preedit(_, _)))
+        ));
+        assert!(ime.consumes_key(Some("n")));
+        let event = ime.convert(Ime::Commit("你".into()));
+        assert!(
+            matches!(event, Some(Event::InputMethod(input_method::Event::Commit(s))) if s == "你")
+        );
+        assert!(ime.consumes_key(Some("你")));
+        assert!(!ime.consumes_key(Some("你")));
     }
 }

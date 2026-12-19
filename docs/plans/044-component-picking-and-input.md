@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-044
-status: drafting
+status: execution_done
 feature_name: 真实组件拾取与统一输入路由
 author: [Codex]
 created_at: 2026-12-19
 updated_at: 2026-12-19
 plan_revision: 1
-current_step: 0
+current_step: 4
 total_steps: 4
 depends_on: [auto-forge/PLAN-043]
 supersedes_spec_components: []
@@ -63,14 +63,47 @@ SD-PICK-01 → docs/specs/component-picking-and-input.md（新增，AC-01 至 AC
 
 唯一实施工作树 D:/autostack/auto-forge，分支 codex/forge-043-047。材料目录 D:/autostack/plan-artifacts/plan-044/auto-forge。
 
-- [ ] T-01 / work（PLAN-043 后）按 §5 修复第一条路径，V-01，AC-01。
-- [ ] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
-- [ ] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
-- [ ] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-PICK-01 增量，AC-04。
+- [x] T-01 / work（PLAN-043 后）按 §5 修复第一条路径，V-01，AC-01。
+- [x] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
+- [x] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
+- [x] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-PICK-01 增量，AC-04。
 
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-044 r1 · outcome: pass · next: work。用户已授权。产品验收待实施。
+
+2026-12-19 · stage: work · 在 5e99745 上启动。
+
+2026-12-19 · stage: work · PLAN-044 r1 · outcome: pass · T-01 至 T-04，AC-01 至 AC-04。codex/forge-043-047，§8 工作树，基线 7b3742d 与上项提交。实现和此记录同一提交。独立复审和主线合入待后续安排。
+
+核验真实布局同名第二按钮、业务事件单次派发、滚动裁剪、层级树、125% 缩放及 3D 投影。输入法覆盖事件转换，不代表人工跨语言输入法或跨屏验证。新增直接引用 iced_winit 0.14.1，Player 19 项直接依赖，未引入编辑器。使用既有只读依赖。等待其他编译约 153 秒，首次预编译 36.601 秒，首轮 19 项通过（15.052 秒），后补层级、模态范围验证。
+
+采用 Cargo test 增量 profile 并以 --locked --offline --no-run 预编译下列目标，耗时 11.8673548 秒。逐例 --exact --test-threads=1，24 项通过，执行总计 16.38094 秒。独立进程计时含启动、夹具和清理，不另拆清理时间。证据为 §8 目录内 p44b.log、t44b.json。
+
+| 验证目标 | 执行 | 排除 | 发现（秒） | 含发现的总耗时（秒） |
+|---|---|---|---|---|
+| forge-player | 2 | 0 | 0.00465 | 0.0141 |
+| forge_studio | 4 | 2 | 0.00641 | 0.02413 |
+| forge_runtime | 1 | 17 | 0.00477 | 0.01002 |
+| plan044_source_keys | 3 | 0 | 0.00491 | 0.2924 |
+| plan044_component_pick | 1 | 0 | 0.06396 | 1.0516 |
+| plan020_window_routing | 4 | 0 | 0.072 | 6.76427 |
+| plan016_authoring_ui | 4 | 0 | 0.07005 | 4.25656 |
+| plan023_creator_panels | 5 | 0 | 0.28669 | 3.96069 |
+
+新增及重点用例计时
+
+- forge-player / runtime_ui::input::tests::plan044_named_and_rebound_keys_release_without_extra_press　0.00427 秒
+- forge-player / runtime_ui::input::tests::plan044_widget_ime_scroll_and_focus_events　0.00515 秒
+- forge_studio / compositor::plan044_window_input::focus_and_scroll_are_surface_local　0.00434 秒
+- forge_studio / compositor::plan044_window_input::ime_commits_once_and_ignores_unfocused_input　0.00428 秒
+- forge_studio / compositor::plan044_window_input::named_keys_reach_the_actual_game_input_map　0.00464 秒
+- forge_studio / product_pick::plan044_nested_scroll_clips_and_restores_siblings　0.00443 秒
+- forge_runtime / view3d_gpu::plan044_projection_and_ray_round_trip_at_scaled_dpi　0.00524 秒
+- plan044_source_keys / duplicated_buttons_and_direct_properties_rewrite_only_the_selected_span　0.11245 秒
+- plan044_source_keys / opposite_conditional_branches_with_the_same_label_have_different_keys　0.06906 秒
+- plan044_source_keys / plain_and_styled_text_use_av_leaf_indices_and_dynamic_text_is_read_only　0.10596 秒
+- plan044_component_pick / real_layout_distinguishes_duplicate_buttons_and_blank_space　0.98762 秒
 
 ## 10. 待澄清事项
 
