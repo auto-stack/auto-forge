@@ -14,7 +14,8 @@
 
 ## 3. Auto `.at` Syntax Highlighting & Line/Diagnostic Gutter (`forge-studio::editor_highlight`)
 - Zero-dependency `AtSyntaxHighlighter` implements `iced_wgpu::core::text::highlighter::Highlighter` (`tokenize_at_line`, `at_highlight_format`) distinguishing keywords (`node`, `widget`, `model`, `msg`, `on`, `view-2d`, `view-3d`, etc.), 2D/3D primitives, strings/backtick templates, numbers, `.field` members, and `//` comments.
-- Left gutter (`source-line-gutter`) renders aligned `1..N` line numbers, marking the focused jump line with `>` and diagnostic lines with `!`.
+- The left gutter (`source-line-gutter`) follows the editor viewport. Each visible logical line gets one number at its first visual row. Wrapped continuations leave the gutter blank. Diagnostic markers (`!`) take precedence over jump markers (`>`).
+- Jumping to a diagnostic scrolls its line into view and keeps unsaved changes in the same file. A dirty draft must be saved or reverted before jumping to a different file.
 
 ## 4. One-Click Ask AI to Fix Diagnostics (`AskAiFixDiagnostics`)
 - Clicking `diag-ai-fix-btn` (or `diag-ai-fix-files-btn`) packages the structured diagnostics (`file`, `line`, `col`, `code`, `message`) together with the active source buffer into a targeted repair prompt via `submit_ai_request` (`AgentPort::propose`), surfacing a reviewable `PendingAiProposal` (`Accept AI` / `Reject AI`).
