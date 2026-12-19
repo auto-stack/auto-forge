@@ -11,6 +11,8 @@ pub mod gltf_asset;
 pub mod language;
 pub mod live;
 pub mod physics3d;
+#[path = "../../play_camera.rs"]
+pub mod play_camera;
 pub mod preview;
 pub mod rig_skinning;
 pub mod selection;

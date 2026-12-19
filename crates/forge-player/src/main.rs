@@ -11,6 +11,8 @@
 mod autoui_theme;
 mod gameplay3d_cold;
 mod glb_loader;
+#[path = "../../play_camera.rs"]
+mod play_camera;
 mod runtime_ui;
 #[path = "../../scene3d_runtime.rs"]
 mod scene3d_runtime;

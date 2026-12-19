@@ -67,7 +67,27 @@ fn place([w, h]: [f32; 2], anchor: Option<[f32; 4]>, width: f32) -> (f32, f32) {
     let [x, y, aw, ah] = anchor.unwrap_or([w * 0.5, 0., 0., 0.]);
     let left = (x + (aw - width) * 0.5).clamp(8., (w - width - 8.).max(8.));
     let below = y + ah + 10.;
-    let top = if below + 52. <= h { below } else { y - 58. };
+    // Prefer vertical placement. A tall projected object can occupy the full
+    // height of the viewport even when there is ample room on either side.
+    let top = if below + 54. <= h {
+        below
+    } else if y >= 66. {
+        y - 58.
+    } else {
+        let middle = (y + (ah - 46.) * 0.5).clamp(8., (h - 54.).max(8.));
+        if x + aw + 10. + width <= w - 8. {
+            return (x + aw + 10., middle);
+        }
+        if x >= width + 18. {
+            return (x - width - 10., middle);
+        }
+        // When no edge fits, leave the center available for picking.
+        if h - y - ah >= y {
+            h - 56.
+        } else {
+            8.
+        }
+    };
     (left, top.clamp(8., (h - 56.).max(8.)))
 }
 
@@ -251,4 +271,14 @@ fn plan045_flip_and_clamp_at_edges() {
     let (x, y) = place([1024., 700.], Some([0., 2., 90., 26.]), 245.);
     assert_eq!(x, 8.);
     assert!(y > 28.);
+}
+
+#[test]
+fn tall_object_uses_a_free_side_before_covering_the_selection() {
+    for x in [0., 820.] {
+        let (left, top) = place([1024., 540.], Some([x, 0., 200., 540.]), 366.);
+        assert!(left >= x + 210. || left + 366. <= x - 10.);
+        assert!(left >= 8. && left + 366. <= 1016.);
+        assert!(top > 200. && top < 300.);
+    }
 }

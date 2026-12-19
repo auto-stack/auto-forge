@@ -6,9 +6,10 @@ use agp::host::iced_surface::SurfaceElement;
 use auto_ui_compiler::style::StyleClass;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
-    button, checkbox, column, container, pick_list, responsive, row, text, text_input,
+    button, checkbox, column, container, mouse_area, opaque, responsive, row, scrollable, stack,
+    text, text_input, Space,
 };
-use iced::{font, Alignment, Background, Border, Color, Font, Length};
+use iced::{font, Alignment, Background, Border, Color, Font, Length, Padding, Point};
 use iced_wgpu::core::widget::Id;
 
 type Control<'a> = SurfaceElement<'a, AppMsg>;
@@ -526,19 +527,122 @@ fn compact_select<'a>(
     let id = Id::from(format!("{ID_PREFIX}-select-{field}-{current}"));
     let color = ink(tokens);
     let surface = mix(tokens.card, tokens.foreground, 0.15);
-    let menu = pick_list(node.options.as_slice(), Some(current), move |v| {
-        AppMsg::SelectChanged(field.clone(), v)
-    })
+    let index = node.options.iter().position(|v| v == &current).unwrap_or(0);
+    let trigger = button(
+        row![
+            text(current).size(14).width(Length::Fill),
+            text("▾").size(14).shaping(text::Shaping::Advanced)
+        ]
+        .align_y(Alignment::Center),
+    )
+    .width(98)
     .padding([7, 11])
-    .text_size(14)
-    .style(move |_, _| pick_list::Style {
+    .on_press_maybe(
+        (!node.options.is_empty()).then(|| AppMsg::ShowSelect(field, node.options.clone(), index)),
+    )
+    .style(move |_, _| button::Style {
         text_color: color,
-        placeholder_color: color,
-        handle_color: color,
-        background: surface.into(),
+        background: Some(surface.into()),
         border: Border::default().rounded(20),
+        ..Default::default()
     });
-    container(menu).id(id).into()
+    container(trigger).id(id).into()
+}
+
+// IcedSurface rebuilds the tree between update and draw. Keep the open menu
+// in the product stack so its visible buttons receive input in both hosts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SelectMenu {
+    pub cursor: Point,
+    pub active: Option<(String, Vec<String>, usize)>,
+}
+
+impl SelectMenu {
+    pub fn key(&self, key: &winit::keyboard::Key) -> Option<AppMsg> {
+        use winit::keyboard::{Key, NamedKey};
+        let (field, values, index) = self.active.as_ref()?;
+        let next = match key {
+            Key::Named(NamedKey::Escape) => return Some(AppMsg::CloseSelect),
+            Key::Named(NamedKey::Enter) => {
+                return Some(AppMsg::SelectChanged(
+                    field.clone(),
+                    values.get(*index)?.clone(),
+                ))
+            }
+            Key::Named(NamedKey::ArrowUp) => index.saturating_sub(1),
+            Key::Named(NamedKey::ArrowDown) => (index + 1).min(values.len().saturating_sub(1)),
+            _ => return None,
+        };
+        Some(AppMsg::ShowSelect(field.clone(), values.clone(), next))
+    }
+
+    pub fn layer<'a>(&'a self, root: Control<'a>, tokens: &AppTokens) -> Control<'a> {
+        // Preserve the root's identity and scroll offset while the menu is open.
+        let layers = stack![root];
+        let Some((field, options, index)) = self.active.as_ref() else {
+            return layers.into();
+        };
+        let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(AppMsg::CloseSelect)
+            .on_scroll(|_| AppMsg::CloseSelect);
+        let t = tokens.clone();
+        let menu = responsive(move |size| {
+            let width = 146.0_f32.min((size.width - 16.).max(1.));
+            let full = options.len() as f32 * 30. + 8.;
+            let y = self.cursor.y.clamp(0., size.height);
+            let below = size.height - y - 28.;
+            let above = y - 28.;
+            let height = full.min(above.max(below).max(1.));
+            let left = (self.cursor.x - width * 0.5).clamp(8., (size.width - width - 8.).max(8.));
+            let top = if below > above {
+                y + 20.
+            } else {
+                y - 20. - height
+            };
+            let mut rows = column![];
+            for (i, option) in options.iter().enumerate() {
+                let selected = *index == i;
+                let (color, muted, primary, on_primary) =
+                    (ink(&t), t.secondary, t.primary, t.primary_foreground);
+                let item = button(text(option.as_str()).size(14))
+                    .width(Length::Fill)
+                    .height(30)
+                    .padding([5, 10])
+                    .style(move |_, status| button::Style {
+                        background: if selected {
+                            Some(primary.into())
+                        } else {
+                            (status == button::Status::Hovered).then_some(muted.into())
+                        },
+                        text_color: if selected { on_primary } else { color },
+                        border: Border::default().rounded(6),
+                        ..Default::default()
+                    })
+                    .on_press(AppMsg::SelectChanged(field.clone(), option.clone()));
+                rows = rows.push(
+                    container(item).id(Id::from(format!("{ID_PREFIX}-option-{field}-{option}"))),
+                );
+            }
+            let (card, edge) = (t.card, t.border);
+            let panel = container(scrollable(rows).width(Length::Fill).height(Length::Fill))
+                .width(width)
+                .height(height)
+                .padding(4)
+                .style(move |_| container::Style {
+                    background: Some(card.into()),
+                    border: Border::default().width(1).rounded(9).color(edge),
+                    ..Default::default()
+                });
+            container(opaque(panel))
+                .padding(Padding {
+                    top: top.max(0.),
+                    left,
+                    ..Padding::ZERO
+                })
+                .into()
+        });
+        layers.push(backdrop).push(menu).into()
+    }
 }
 
 pub(super) fn list<'a>(

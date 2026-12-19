@@ -4,6 +4,10 @@ use super::*;
 use iced::widget::column;
 
 impl StudioOverlayUi {
+    pub(super) fn workbench_width(&self) -> f32 {
+        (self.logical_size[0] * 0.40).clamp(328., 480.)
+    }
+
     pub(super) fn workbench_panel(
         &self,
         tokens: &ResolvedThemeTokens,
@@ -569,9 +573,7 @@ impl StudioOverlayUi {
         container(scrollable(wb_col).spacing(5))
             .id(Id::from("studio-workbench"))
             .padding(14)
-            .width(Length::Fixed(
-                (self.logical_size[0] * 0.40).clamp(328., 480.),
-            ))
+            .width(Length::Fixed(self.workbench_width()))
             .style(move |_| t_wb.surface_panel())
             .into()
     }

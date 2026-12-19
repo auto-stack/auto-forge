@@ -260,13 +260,14 @@ impl WindowedStudioApp {
         let product = &comp.product_surface.last_change;
         let studio = &comp.studio_surface.last_change;
         let ui_redraw = product.redraw_requested || studio.redraw_requested;
+        // Keyboard confirmation of a product menu queues the selection directly
+        // in the host key handler, without an Iced pointer message this frame.
         let commands = product.messages > 0
             || studio.messages > 0
             || shell.launcher_ui.pending_cmd.is_some()
-            || shell
-                .runtime
-                .as_ref()
-                .is_some_and(|rt| rt.overlay_ui.return_home_requested);
+            || shell.runtime.as_ref().is_some_and(|rt| {
+                rt.overlay_ui.return_home_requested || rt.product_ui.pending_select.is_some()
+            });
         if commands {
             shell.process_pending_commands(comp);
         }

@@ -148,6 +148,11 @@ impl ColdPlay3dWorld {
         self.update_camera_follow(1.0);
     }
 
+    pub fn zoom_camera(&mut self, lines: f32) {
+        self.camera_distance = crate::play_camera::zoom_distance(self.camera_distance, lines);
+        self.update_camera_follow(1.0);
+    }
+
     pub fn camera_eye_target(&self) -> ([f32; 3], [f32; 3]) {
         (self.camera_eye, self.camera_target)
     }
@@ -482,75 +487,9 @@ fn aabb_overlap(a_min: [f32; 3], a_max: [f32; 3], b_min: [f32; 3], b_max: [f32; 
         && a_max[2] > b_min[2]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ColdAtmosphere3dPreset {
-    Day,
-    #[default]
-    Dusk,
-    Night,
-}
-
-impl ColdAtmosphere3dPreset {
-    #[allow(clippy::type_complexity)]
-    pub fn atmosphere_params(
-        self,
-    ) -> (
-        [f32; 3],
-        [f32; 3],
-        f32,
-        [f32; 3],
-        [f32; 3],
-        f32,
-        f32,
-        f32,
-        f32,
-        [f32; 3],
-        f32,
-    ) {
-        match self {
-            Self::Day => (
-                [0.54, 0.78, 1.0],
-                [0.26, 0.24, 0.20],
-                0.95,
-                [0.45, 0.78, 0.42],
-                [1.0, 0.96, 0.88],
-                2.3,
-                3.2,
-                1.4,
-                0.85,
-                [0.62, 0.76, 0.92],
-                0.008,
-            ),
-            Self::Dusk => (
-                [0.45, 0.56, 0.85],
-                [0.22, 0.16, 0.14],
-                0.85,
-                [0.45, 0.42, 0.55],
-                [1.0, 0.72, 0.42],
-                1.9,
-                5.5,
-                2.2,
-                0.65,
-                [0.48, 0.42, 0.54],
-                0.014,
-            ),
-            Self::Night => (
-                [0.14, 0.20, 0.42],
-                [0.06, 0.08, 0.14],
-                0.55,
-                [-0.35, 0.48, -0.72],
-                [0.52, 0.68, 1.0],
-                0.85,
-                2.0,
-                0.6,
-                0.35,
-                [0.07, 0.10, 0.20],
-                0.016,
-            ),
-        }
-    }
-}
+#[path = "../../atmosphere3d.rs"]
+mod atmosphere;
+pub use atmosphere::Atmosphere3dPreset as ColdAtmosphere3dPreset;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1278,7 +1217,7 @@ pub(crate) fn build_gameplay_frame(
         target: Vec3::from_array(target),
         up: Vec3::Y,
         projection: Projection::Perspective {
-            fov_y_deg: 48.0,
+            fov_y_deg: crate::play_camera::FOV_Y_DEG,
             aspect: aspect.max(0.1),
             near: 0.1,
             far: 200.0,

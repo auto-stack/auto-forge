@@ -8,7 +8,6 @@ impl StudioOverlayUi {
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let fx_pop = tokens.clone();
         let fx_sv = tokens.clone();
         let fx_cls = tokens.clone();
         let fx_amb = tokens.clone();
@@ -165,32 +164,20 @@ impl StudioOverlayUi {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            row![left_col, preview_canvas].spacing(12),
+            self.panel_pair(750., left_col, preview_canvas),
             text(&self.fx_studio.status)
                 .size(11)
                 .color(tokens.muted_foreground),
         ]
         .spacing(8);
 
-        container(
-            container(modal_col)
-                .padding(16)
-                .width(Length::Fixed(730.0))
-                .style(move |_| fx_pop.surface_popover()),
-        )
-        .id(Id::from("fx-studio-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "fx-studio-modal", 730.0, 16, modal_col)
     }
 
     pub(super) fn gameplay_panel(
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let gp_pop = tokens.clone();
         let gp_sv = tokens.clone();
         let gp_cls = tokens.clone();
         let atmo_btn = |preset: Atmosphere3dPreset, label: &'static str, id_name: &'static str| {
@@ -217,7 +204,15 @@ impl StudioOverlayUi {
             .unwrap_or(0.0);
         let gp_col = column![
             row![
-                panel_heading(Icon::Layers, "3D Gameplay & Atmosphere Studio", tokens),
+                panel_heading(
+                    Icon::Layers,
+                    if self.logical_size[0] < 508. {
+                        "3D Level"
+                    } else {
+                        "3D Gameplay & Atmosphere Studio"
+                    },
+                    tokens
+                ),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Save & Apply").size(11))
@@ -282,32 +277,21 @@ impl StudioOverlayUi {
                 )
                 .id(Id::from("gp3d-hazard-faster")),
             ]
-            .spacing(6),
+            .spacing(6)
+            .wrap(),
             text(&self.gameplay3d_studio.status)
                 .size(11)
                 .color(tokens.muted_foreground),
         ]
         .spacing(10);
 
-        container(
-            container(gp_col)
-                .padding(16)
-                .width(Length::Fixed(520.0))
-                .style(move |_| gp_pop.surface_popover()),
-        )
-        .id(Id::from("gameplay3d-studio-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "gameplay3d-studio-modal", 520.0, 16, gp_col)
     }
 
     pub(super) fn input_panel(
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let in_pop = tokens.clone();
         let in_sv = tokens.clone();
         let in_cls = tokens.clone();
         let in_apply = tokens.clone();
@@ -407,13 +391,22 @@ impl StudioOverlayUi {
                 )
                 .id(Id::from("audio-test-hit")),
             ]
-            .spacing(6),
+            .spacing(6)
+            .wrap(),
         ]
         .spacing(8);
 
         let modal_col = column![
             row![
-                panel_heading(Icon::Settings, "InputMap & Audio Studio", tokens),
+                panel_heading(
+                    Icon::Settings,
+                    if self.logical_size[0] < 455. {
+                        "Input & Audio"
+                    } else {
+                        "InputMap & Audio Studio"
+                    },
+                    tokens
+                ),
                 container(text("")).width(Length::Fill),
                 container(
                     button(text("Save & Apply").size(11))
@@ -432,28 +425,17 @@ impl StudioOverlayUi {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            row![
+            self.panel_pair(
+                720.,
                 container(action_list).width(Length::Fixed(310.0)),
-                right_col,
-            ]
-            .spacing(12),
+                right_col
+            ),
             text(&self.fx_studio.status)
                 .size(11)
                 .color(tokens.muted_foreground),
         ]
         .spacing(8);
 
-        container(
-            container(modal_col)
-                .padding(16)
-                .width(Length::Fixed(700.0))
-                .style(move |_| in_pop.surface_popover()),
-        )
-        .id(Id::from("inputmap-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "inputmap-modal", 700.0, 16, modal_col)
     }
 }

@@ -76,6 +76,16 @@ pub enum LauncherCommand {
     OpenRecent(usize),
 }
 
+// Theme changes apply immediately. The other settings stay provisional until Save.
+#[derive(Clone, Debug)]
+struct LauncherFormValues {
+    project_name: String,
+    base_url: String,
+    model: String,
+    api_key_env: String,
+    prefer_remote_provider: bool,
+}
+
 /// Iced `SurfaceUi` rendering the zero-argument Studio Launcher & local settings drawer.
 #[derive(Clone, Debug)]
 pub struct LauncherSurfaceUi {
@@ -85,6 +95,7 @@ pub struct LauncherSurfaceUi {
     pub open_project_path: String,
     pub show_projects: bool,
     pub show_settings: bool,
+    before_settings_edit: Option<LauncherFormValues>,
     pub base_url: String,
     pub model: String,
     pub api_key_env: String,
@@ -109,6 +120,7 @@ impl LauncherSurfaceUi {
             open_project_path: String::new(),
             show_projects: false,
             show_settings: false,
+            before_settings_edit: None,
             base_url: settings.base_url.clone(),
             model: settings.model.clone(),
             api_key_env: settings.api_key_env.clone(),
@@ -138,6 +150,28 @@ impl LauncherSurfaceUi {
         self.theme_family = settings.theme_family.clone();
         self.theme_mode = settings.theme_mode.clone();
         self.recent_entries = recents.to_vec();
+        self.before_settings_edit = self.show_settings.then(|| self.form_values());
+    }
+
+    fn form_values(&self) -> LauncherFormValues {
+        LauncherFormValues {
+            project_name: self.project_name.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            api_key_env: self.api_key_env.clone(),
+            prefer_remote_provider: self.prefer_remote_provider,
+        }
+    }
+
+    fn cancel_settings(&mut self) {
+        self.show_settings = false;
+        if let Some(saved) = self.before_settings_edit.take() {
+            self.project_name = saved.project_name;
+            self.base_url = saved.base_url;
+            self.model = saved.model;
+            self.api_key_env = saved.api_key_env;
+            self.prefer_remote_provider = saved.prefer_remote_provider;
+        }
     }
 
     pub fn derived_display_title(&self) -> String {
@@ -303,18 +337,21 @@ impl SurfaceUi for LauncherSurfaceUi {
             LauncherMsg::ToggleProjects => {
                 self.show_projects = !self.show_projects;
                 if self.show_projects {
-                    self.show_settings = false;
+                    self.cancel_settings();
                 }
             }
             LauncherMsg::ToggleSettings => {
-                self.show_settings = !self.show_settings;
                 if self.show_settings {
+                    self.cancel_settings();
+                } else {
+                    self.before_settings_edit = Some(self.form_values());
+                    self.show_settings = true;
                     self.show_projects = false;
                 }
             }
             LauncherMsg::CloseModals => {
                 self.show_projects = false;
-                self.show_settings = false;
+                self.cancel_settings();
             }
             LauncherMsg::BaseUrlChanged(v) => self.base_url = v,
             LauncherMsg::ModelChanged(v) => self.model = v,
@@ -332,6 +369,10 @@ impl SurfaceUi for LauncherSurfaceUi {
             }
             LauncherMsg::SaveSettings => {
                 self.show_settings = false;
+                self.before_settings_edit = None;
+                self.base_url = self.base_url.trim().to_string();
+                self.model = self.model.trim().to_string();
+                self.api_key_env = self.api_key_env.trim().to_string();
                 self.pending_cmd = Some(LauncherCommand::SaveSettings);
             }
             LauncherMsg::CreatePrototype => {
@@ -582,7 +623,12 @@ impl AgentPort for StarterTemplateAgent {
                 .authorized_files
                 .contains_key(forge_runtime::DEFAULT_FX_DOC_REL)
         {
-            let mut fx = forge_runtime::ForgeFxLightingDoc::default();
+            // The template can already provide its own world-space lanterns.
+            // A weather prompt must not add (or erase) screen-space lights.
+            let mut fx = serde_json::from_str::<forge_runtime::ForgeFxLightingDoc>(
+                &ctx.authorized_files[forge_runtime::DEFAULT_FX_DOC_REL],
+            )
+            .unwrap_or_default();
             if lower.contains("rain") || self.prompt.contains("雨") {
                 fx.preset = forge_runtime::Fx2dPresetKind::Rain;
                 fx.time_of_day = 0.72;

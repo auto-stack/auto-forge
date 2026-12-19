@@ -19,7 +19,7 @@ impl Probe {
             .window_event(events, id, WindowEvent::RedrawRequested);
     }
 
-    fn click(&mut self, events: &ActiveEventLoop, center: Point, button: MouseButton) {
+    fn move_to(&mut self, events: &ActiveEventLoop, center: Point) {
         let win = self.app.window.as_ref().unwrap();
         let id = win.id();
         let position =
@@ -33,19 +33,114 @@ impl Probe {
                 position,
             },
         );
-        for state in [ElementState::Pressed, ElementState::Released] {
-            self.app.window_event(
-                events,
-                id,
-                WindowEvent::MouseInput {
-                    device_id,
-                    state,
-                    button,
-                },
-            );
-            self.frame(events);
-        }
+    }
+
+    fn button(&mut self, events: &ActiveEventLoop, button: MouseButton, state: ElementState) {
+        let id = self.app.window.as_ref().unwrap().id();
+        self.app.window_event(
+            events,
+            id,
+            WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state,
+                button,
+            },
+        );
         self.frame(events);
+    }
+
+    fn click(&mut self, events: &ActiveEventLoop, center: Point, button: MouseButton) {
+        self.move_to(events, center);
+        self.button(events, button, ElementState::Pressed);
+        self.button(events, button, ElementState::Released);
+        self.frame(events);
+    }
+
+    fn viewport(&self) -> &View3dGpuSession {
+        self.app
+            .compositor
+            .as_ref()
+            .unwrap()
+            .view3d
+            .as_ref()
+            .unwrap()
+    }
+
+    fn exercise_level(&mut self, events: &ActiveEventLoop) {
+        // Reuse this process's one native event loop when switching projects.
+        let tmp = tempfile::tempdir().unwrap();
+        let spec = forge_app::TemplateRegistry::with_builtins()
+            .verify_template("game-3d-adventure-mit")
+            .unwrap();
+        for (name, data) in spec
+            .files
+            .into_iter()
+            .map(|(k, v)| (k, v.into_bytes()))
+            .chain(spec.assets)
+        {
+            let file = tmp.path().join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, data).unwrap();
+        }
+        self.app.reset_input();
+        self.app
+            .shell
+            .as_mut()
+            .unwrap()
+            .open_project_workspace(tmp.path(), self.app.compositor.as_mut().unwrap())
+            .unwrap();
+        self.frame(events);
+        let stone = "beacon_pedestal";
+        assert!(!self.runtime().overlay_drawn());
+        let [x, y] = self.viewport().screen_point_for_instance(stone).unwrap();
+        self.click(events, Point::new(x, y), MouseButton::Left);
+        assert_eq!(self.runtime().selected_instance_name(), Some(stone));
+        for (open, close) in [
+            ("inspector-toggle", "inspector-close"),
+            ("toolkit-ai", "ai-close"),
+            ("toolkit-level", "close-gameplay3d-studio"),
+        ] {
+            assert!(self.runtime().overlay_ui.compact_tools());
+            self.tool(events, open);
+            assert!(!self.runtime().overlay_ui.compact_tools());
+            assert_eq!(self.runtime().selected_instance_name(), Some(stone));
+            self.tool(events, close);
+        }
+        let camera = self.viewport().camera_eye_target();
+        self.move_to(events, Point::new(160., 125.));
+        self.button(events, MouseButton::Right, ElementState::Pressed);
+        self.move_to(events, Point::new(190., 140.));
+        self.button(events, MouseButton::Right, ElementState::Released);
+        let edited_camera = self.viewport().camera_eye_target();
+        assert_ne!(camera, edited_camera);
+        assert_eq!(self.runtime().selected_instance_name(), Some(stone));
+        assert!(self.runtime().overlay_ui.compact_tools());
+        self.key(events, NamedKey::F10);
+        self.tool(events, "mode-edit");
+        let [x, y] = self
+            .viewport()
+            .gizmo_axis_screen_point(GizmoAxis3d::X)
+            .unwrap();
+        let seq = self.runtime().session.project.revision.seq;
+        self.move_to(events, Point::new(x, y));
+        self.button(events, MouseButton::Left, ElementState::Pressed);
+        assert!(self.app.active_gizmo_3d.is_some());
+        self.button(events, MouseButton::Left, ElementState::Released);
+        assert_eq!(self.runtime().session.project.revision.seq, seq);
+        assert!(self.runtime().overlay_ui.surface_error.is_none());
+        self.tool(events, "toolkit-close");
+        assert!(!self.runtime().overlay_drawn());
+        self.key(events, NamedKey::F5);
+        self.frame(events);
+        assert!(!self.runtime().overlay_drawn());
+        assert_eq!(
+            self.runtime().session.dispatcher.mode,
+            InteractionMode::Play
+        );
+        self.key(events, NamedKey::Escape);
+        assert_eq!(self.viewport().camera_eye_target(), edited_camera);
+        assert!(!self.runtime().overlay_drawn());
+        self.app.close_shell();
     }
 
     fn tool(&mut self, events: &ActiveEventLoop, name: &'static str) {
@@ -134,8 +229,8 @@ impl ApplicationHandler for Probe {
             self.runtime().session.dispatcher.mode,
             InteractionMode::Create
         );
+        self.exercise_level(events);
         self.checked = true;
-        self.app.close_shell();
         events.exit();
     }
 

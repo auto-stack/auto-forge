@@ -11,7 +11,6 @@ impl StudioOverlayUi {
         let tt_cls = tokens.clone();
         let tt_sv = tokens.clone();
         let tt_sol = tokens.clone();
-        let tt_pop = tokens.clone();
         let size_btn = |px: u32, label: &'static str, id_name: &'static str| {
             let act = self.tilemap.tile_px == px;
             let tc = tokens.clone();
@@ -153,18 +152,7 @@ impl StudioOverlayUi {
         ]
         .spacing(10);
 
-        container(
-            container(modal_col)
-                .padding(18)
-                .width(Length::Fixed(500.0))
-                .style(move |_| tt_pop.surface_popover()),
-        )
-        .id(Id::from("tileset-studio-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "tileset-studio-modal", 500.0, 18, modal_col)
     }
 
     pub(super) fn animation_panel(
@@ -178,7 +166,6 @@ impl StudioOverlayUi {
         let am_on = tokens.clone();
         let am_gen = tokens.clone();
         let am_sv = tokens.clone();
-        let am_pop = tokens.clone();
 
         let spd_btn = |spd: f32, label: &'static str, id_name: &'static str| {
             let act = (self.anim_studio.speed - spd).abs() < 0.05;
@@ -405,18 +392,7 @@ impl StudioOverlayUi {
             );
         }
 
-        container(
-            container(scrollable(modal_col))
-                .padding(20)
-                .width(Length::Fixed(824.0))
-                .style(move |_| am_pop.surface_popover()),
-        )
-        .id(Id::from("anim-studio-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "anim-studio-modal", 824.0, 20, modal_col)
     }
 
     pub(super) fn paint_panel(
@@ -480,7 +456,8 @@ impl StudioOverlayUi {
                 .id(Id::from("tilemap-paint-close")),
             ]
             .spacing(5)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap(),
         )
         .id(Id::from("tilemap-brush-bar"))
         .padding([6, 10])

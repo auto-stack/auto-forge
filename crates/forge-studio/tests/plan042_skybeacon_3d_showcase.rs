@@ -240,7 +240,7 @@ fn v_skybeacon_3d_e2e_launcher_studio_cjk_export_and_cold_victory() {
 
         let exe_path = export_dir.join("skybeacon.exe");
         assert!(exe_path.is_file());
-        for model in ["arcade.glb", "beacon.glb", "tower.glb"] {
+        for model in ["arcade.glb", "beacon.glb", "tower.glb", "skyline.glb"] {
             let path = export_dir.join("assets").join(model);
             let bytes = fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             let summary = forge_runtime::gltf_asset::validate_glb_or_gltf_bytes(&bytes).unwrap();

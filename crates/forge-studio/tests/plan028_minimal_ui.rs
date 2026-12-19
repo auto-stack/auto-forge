@@ -1,6 +1,11 @@
 use agp::host::iced_surface::SurfaceUi;
+use forge_agent::{CancelToken, ProviderReply};
 use forge_app::PrototypeKind;
-use forge_studio::launcher::{LauncherCommand, LauncherMsg};
+use forge_runtime::{
+    Atmosphere3dPreset, ForgeFxLightingDoc, ForgeGameplay3dDoc, Fx2dPresetKind, DEFAULT_FX_DOC_REL,
+    DEFAULT_GAMEPLAY3D_REL,
+};
+use forge_studio::launcher::{prepare_launcher_prototype, LauncherCommand, LauncherMsg};
 use forge_studio::studio_app::StudioOverlayMsg;
 use forge_studio::{
     load_settings, LauncherSettings, StudioCliArgs, StudioCompositor, StudioRuntime,
@@ -89,6 +94,159 @@ widget App {
 "#,
     )
     .unwrap();
+}
+
+#[test]
+fn launcher_cancel_preserves_effective_provider_until_save() {
+    spawn_8mb(|| {
+        let home = TempDir::new().unwrap();
+        let mut shell = StudioShell::open_from_args(&default_cli_args(home.path().into())).unwrap();
+        let mut comp = StudioCompositor::new(1280, 720, 1.0).unwrap();
+        let click = |comp: &mut StudioCompositor, shell: &mut StudioShell, id: &'static str| {
+            comp.render_launcher_frame(&mut shell.launcher_ui, &[], mouse::Cursor::Unavailable);
+            let bounds = comp
+                .studio_surface
+                .widget_bounds(&shell.launcher_ui, Id::from(id))
+                .unwrap();
+            comp.render_launcher_frame(
+                &mut shell.launcher_ui,
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                mouse::Cursor::Available(bounds.center()),
+            );
+            shell.process_pending_commands(comp);
+        };
+        // Only select the provider. Never send a prompt or invoke its network transport.
+        let check = |shell: &StudioShell, enabled| {
+            let ui = &shell.launcher_ui;
+            assert!(!ui.show_settings);
+            assert_eq!(ui.prefer_remote_provider, enabled);
+            assert_eq!(
+                ui.prefer_remote_provider,
+                shell.settings.prefer_remote_provider
+            );
+            assert_eq!(ui.model, shell.settings.model);
+            assert_eq!(ui.base_url, shell.settings.base_url);
+            assert_eq!(ui.api_key_env, shell.settings.api_key_env);
+            assert_eq!(load_settings(home.path()), shell.settings);
+            let prepared = prepare_launcher_prototype(ui, &shell.settings, None).unwrap();
+            assert_eq!(
+                prepared.provider.name(),
+                if enabled && ui.remote_available {
+                    "real-http-openai-sse"
+                } else {
+                    "offline-starter-agent"
+                }
+            );
+        };
+        click(&mut comp, &mut shell, "launcher-settings-toggle");
+        shell.launcher_ui.update(LauncherMsg::BaseUrlChanged(
+            " https://example.invalid/v1 ".into(),
+        ));
+        shell
+            .launcher_ui
+            .update(LauncherMsg::ModelChanged(" test-model ".into()));
+        shell
+            .launcher_ui
+            .update(LauncherMsg::ApiKeyEnvChanged(" CARGO_PKG_NAME ".into()));
+        click(&mut comp, &mut shell, "settings-prefer-remote");
+        click(&mut comp, &mut shell, "settings-save");
+        check(&shell, true);
+        assert_eq!(shell.launcher_ui.model, "test-model");
+
+        click(&mut comp, &mut shell, "launcher-settings-toggle");
+        shell.launcher_ui.update(LauncherMsg::BaseUrlChanged(
+            "https://unsaved.invalid".into(),
+        ));
+        shell
+            .launcher_ui
+            .update(LauncherMsg::ModelChanged("unsaved".into()));
+        shell
+            .launcher_ui
+            .update(LauncherMsg::ApiKeyEnvChanged("UNSAVED".into()));
+        shell
+            .launcher_ui
+            .update(LauncherMsg::ProjectNameChanged("unsaved".into()));
+        click(&mut comp, &mut shell, "settings-prefer-remote");
+        assert!(!shell.launcher_ui.prefer_remote_provider);
+        click(&mut comp, &mut shell, "launcher-settings-close");
+        check(&shell, true);
+        assert!(shell.launcher_ui.project_name.is_empty());
+
+        click(&mut comp, &mut shell, "launcher-settings-toggle");
+        click(&mut comp, &mut shell, "settings-prefer-remote");
+        click(&mut comp, &mut shell, "settings-save");
+        check(&shell, false);
+        for close in [
+            LauncherMsg::CloseModals,
+            LauncherMsg::ToggleSettings,
+            LauncherMsg::ToggleProjects,
+        ] {
+            shell.launcher_ui.update(LauncherMsg::ToggleSettings);
+            shell.launcher_ui.update(LauncherMsg::TogglePreferRemote);
+            shell.launcher_ui.update(close);
+            check(&shell, false);
+        }
+    });
+}
+
+#[test]
+fn offline_weather_preserves_template_lights_and_beacon_position() {
+    let home = TempDir::new().unwrap();
+    let mut shell = StudioShell::open_from_args(&default_cli_args(home.path().into())).unwrap();
+    for (kind, prompt, path) in [
+        (PrototypeKind::Game2D, "雨", DEFAULT_FX_DOC_REL),
+        (PrototypeKind::Game3D, "夜", DEFAULT_GAMEPLAY3D_REL),
+    ] {
+        shell.launcher_ui.update(LauncherMsg::SelectKind(kind));
+        shell
+            .launcher_ui
+            .update(LauncherMsg::PromptChanged(prompt.into()));
+        let launch = prepare_launcher_prototype(&shell.launcher_ui, &shell.settings, None).unwrap();
+        assert_eq!(launch.provider.name(), "offline-starter-agent");
+        let cancel = CancelToken::new();
+        let prep = shell
+            .prototype_coordinator
+            .prepare_prototype_async(&launch.req, &cancel)
+            .unwrap();
+        let ProviderReply::Proposed(proposal) = launch
+            .provider
+            .propose(
+                &launch.req.request_id,
+                &prep.ctx,
+                &prep.prompt_for_model,
+                &cancel,
+                &mut |_| {},
+            )
+            .unwrap()
+        else {
+            panic!("no starter proposal");
+        };
+        let before = &prep.template_assets[path];
+        let after = &proposal
+            .edits
+            .iter()
+            .find(|e| e.rel_path == path)
+            .unwrap()
+            .new_content;
+        if kind == PrototypeKind::Game2D {
+            let template: ForgeFxLightingDoc = serde_json::from_slice(before).unwrap();
+            let fx: ForgeFxLightingDoc = serde_json::from_str(after).unwrap();
+            assert!(template.lights.is_empty());
+            assert_eq!(fx.lights, template.lights);
+            assert_eq!(fx.preset, Fx2dPresetKind::Rain);
+        } else {
+            let template: ForgeGameplay3dDoc = serde_json::from_slice(before).unwrap();
+            let game: ForgeGameplay3dDoc = serde_json::from_str(after).unwrap();
+            assert_eq!(
+                game.goal_beacon.unwrap().pos,
+                template.goal_beacon.unwrap().pos
+            );
+            assert_eq!(game.atmosphere, Atmosphere3dPreset::Night);
+        }
+    }
 }
 
 #[test]

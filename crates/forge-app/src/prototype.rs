@@ -1778,6 +1778,13 @@ node SkyBeaconScene {
             rotation: (0.0, -0.35, 0.0)
             pickable: true
         }
+        // @glb skyline assets/skyline.glb
+        primitive3d skyline {
+            kind: "box"
+            position: (0.0, 0.0, -14.0)
+            scale: (1.0, 1.0, 1.0)
+            pickable: false
+        }
     }
 }
 "#
@@ -1795,6 +1802,10 @@ node SkyBeaconScene {
         (
             "assets/beacon.glb".into(),
             include_bytes!("../assets/sky-ruins/beacon.glb").to_vec(),
+        ),
+        (
+            "assets/skyline.glb".into(),
+            include_bytes!("../assets/sky-ruins/skyline.glb").to_vec(),
         ),
     ]);
     let mut gameplay = forge_runtime::ForgeGameplay3dDoc::skybeacon_preset();

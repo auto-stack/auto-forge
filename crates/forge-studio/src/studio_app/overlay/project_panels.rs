@@ -13,7 +13,6 @@ impl StudioOverlayUi {
         let te_ac = tokens.clone();
         let te_a2r = tokens.clone();
         let te_br = tokens.clone();
-        let te_pop = tokens.clone();
         let ac_act = self.export_modal.backend == OutputBackend::Ac;
         let a2r_act = self.export_modal.backend == OutputBackend::A2r;
         let te_qac = tokens.clone();
@@ -176,18 +175,7 @@ impl StudioOverlayUi {
         }
         modal_col = modal_col.push(modal_btns);
 
-        container(
-            container(scrollable(modal_col).spacing(5))
-                .padding(20)
-                .width(Length::Fixed(472.0))
-                .style(move |_| te_pop.surface_popover()),
-        )
-        .id(Id::from("studio-export-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "studio-export-modal", 472.0, 20, modal_col)
     }
 
     pub(super) fn settings_panel(
@@ -221,7 +209,6 @@ impl StudioOverlayUi {
             )
             .id(Id::from(format!("studio-theme-mode-{m_id}")))
         };
-        let ts_pop = tokens.clone();
         let modal_col =
             column![
             row![
@@ -243,7 +230,7 @@ impl StudioOverlayUi {
                 fam_btn("zinc", "Zinc"),
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center).wrap(),
             row![
                 text("Mode")
                     .size(12)
@@ -281,18 +268,7 @@ impl StudioOverlayUi {
         ]
             .spacing(10);
 
-        container(
-            container(modal_col)
-                .padding(18)
-                .width(Length::Fixed(510.0))
-                .style(move |_| ts_pop.surface_popover()),
-        )
-        .id(Id::from("studio-settings-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "studio-settings-modal", 510.0, 18, modal_col)
     }
 
     pub(super) fn studios_panel(
@@ -308,7 +284,6 @@ impl StudioOverlayUi {
         let tm_fx = tokens.clone();
         let tm_in = tokens.clone();
         let tm_cl = tokens.clone();
-        let tm_pop = tokens.clone();
         let menu_col = column![
             row![
                 panel_heading(Icon::Layers, "Studios", tokens),
@@ -354,7 +329,8 @@ impl StudioOverlayUi {
                 )
                 .id(Id::from("open-anim-studio")),
             ]
-            .spacing(8),
+            .spacing(8)
+            .wrap(),
             row![
                 container(
                     button(text("Character Foundry").size(12))
@@ -378,7 +354,8 @@ impl StudioOverlayUi {
                 )
                 .id(Id::from("open-rig-studio")),
             ]
-            .spacing(8),
+            .spacing(8)
+            .wrap(),
             row![
                 container(
                     button(text("FX & Lighting").size(12))
@@ -395,7 +372,8 @@ impl StudioOverlayUi {
                 )
                 .id(Id::from("open-input-studio")),
             ]
-            .spacing(8),
+            .spacing(8)
+            .wrap(),
             row![container(
                 button(text("3D Gameplay & Sky").size(12))
                     .padding([7, 12])
@@ -410,17 +388,6 @@ impl StudioOverlayUi {
         ]
         .spacing(10);
 
-        container(
-            container(menu_col)
-                .padding(16)
-                .width(Length::Fixed(520.0))
-                .style(move |_| tm_pop.surface_popover()),
-        )
-        .id(Id::from("studio-studios-menu"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "studio-studios-menu", 520.0, 16, menu_col)
     }
 }

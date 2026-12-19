@@ -1,9 +1,10 @@
 use agp::renderer::capture::compare_png;
 use forge_project::{ForgeProject, SourceKey};
 use forge_runtime::view3d_gpu::{
-    View3dGpuError, View3dGpuOwnerTracker, View3dGpuPickOutcome, View3dGpuSession,
+    GizmoAxis3d, View3dGpuError, View3dGpuOwnerTracker, View3dGpuPickOutcome, View3dGpuSession,
 };
 use forge_runtime::{LanguagePort, ProjectProfileKind};
+use glam::Vec3;
 use std::collections::BTreeMap;
 use std::fs;
 use tempfile::TempDir;
@@ -165,6 +166,118 @@ fn v_view3d_pick_sync() {
 
     sess.close();
     assert_eq!(tracker.active_count(), 0);
+}
+
+#[test]
+fn v_view3d_gizmo_preview_matches_rendered_pick_and_zoom() {
+    let files = BTreeMap::from([("src/main.at".to_owned(), dusk_view3d_source(2.0))]);
+    let mut view = View3dGpuSession::open_project(&files, None, 1, 960, 600, None).unwrap();
+    let name = "lighthouse_b";
+    view.set_scale_factor(1.5);
+    view.set_highlighted_instance(Some(name)).unwrap();
+    view.render_gpu_frame().unwrap();
+    let original = view.screen_point_for_instance(name).unwrap();
+    let old_handle = view.gizmo_axis_screen_point(GizmoAxis3d::Y).unwrap();
+    // Move the object onto the camera's optical axis. Pointer queries still
+    // refer to the old picture until the preview is rendered.
+    view.set_instance_preview_offset(name, Vec3::new(-2.4, 0., 0.))
+        .unwrap();
+    assert_eq!(
+        view.gizmo_axis_screen_point(GizmoAxis3d::Y),
+        Some(old_handle)
+    );
+    view.render_gpu_frame().unwrap();
+    let center = view.screen_point_for_instance(name).unwrap();
+    assert!((center[0] - 320.).abs() < 0.01);
+    let [x, y, w, h] = view.selection_rect(name).unwrap();
+    assert!(x < center[0] && center[0] < x + w && y < center[1] && center[1] < y + h);
+    let handle = view.gizmo_axis_screen_point(GizmoAxis3d::Y).unwrap();
+    assert!((handle[0] - center[0]).abs() < 0.01 && handle[1] < center[1]);
+    assert_eq!(view.hit_test_gizmo_3d(handle), Some(GizmoAxis3d::Y));
+    assert!(matches!(
+        view.pick_at_logical_point(center[0], center[1], 1, &[]).unwrap(),
+        View3dGpuPickOutcome::Hit { instance_name, .. } if instance_name == name
+    ));
+    assert_eq!(
+        view.pick_at_logical_point(original[0], original[1], 1, &[])
+            .unwrap(),
+        View3dGpuPickOutcome::SkyOrEmpty
+    );
+    view.clear_preview_offsets().unwrap();
+    assert_eq!(view.screen_point_for_instance(name), Some(center));
+    view.render_gpu_frame().unwrap();
+    assert_eq!(view.screen_point_for_instance(name), Some(original));
+
+    view.zoom_camera(3.).unwrap();
+    assert_eq!(
+        view.gizmo_axis_screen_point(GizmoAxis3d::Y),
+        Some(old_handle)
+    );
+    let zoomed = view.render_frame_png().unwrap();
+    let new_handle = view.gizmo_axis_screen_point(GizmoAxis3d::Y).unwrap();
+    assert_ne!(new_handle, old_handle);
+    assert_eq!(view.hit_test_gizmo_3d(new_handle), Some(GizmoAxis3d::Y));
+    // Rebuilding the handles explicitly must not change the zoomed image.
+    view.set_highlighted_instance(None).unwrap();
+    view.set_highlighted_instance(Some(name)).unwrap();
+    assert_eq!(view.render_frame_png().unwrap().sha256, zoomed.sha256);
+}
+
+#[test]
+fn v_view3d_reload_keeps_navigation_until_authored_camera_changes() {
+    let files = BTreeMap::from([("src/main.at".to_owned(), dusk_view3d_source(2.0))]);
+    let mut view = View3dGpuSession::open_project(&files, None, 1, 640, 480, None).unwrap();
+    view.orbit_camera(0.35, 0.12).unwrap();
+    view.pan_camera(18., -20.).unwrap();
+    view.zoom_camera(0.7).unwrap();
+    view.resize(800, 400).unwrap();
+    view.render_gpu_frame().unwrap();
+    let edit_camera = view.camera_eye_target();
+    let bounds = view.selection_rect("lighthouse_b").unwrap();
+    let edited = BTreeMap::from([("src/main.at".to_owned(), dusk_view3d_source(4.0))]);
+    view.reload_project(&edited, None, 2).unwrap();
+    assert_eq!(view.selection_rect("lighthouse_b"), Some(bounds));
+    view.render_gpu_frame().unwrap();
+    assert_ne!(view.selection_rect("lighthouse_b"), Some(bounds));
+    assert_eq!(view.camera_eye_target(), edit_camera);
+    view.reload_project(&files, None, 3).unwrap();
+    view.render_gpu_frame().unwrap();
+    assert_eq!(view.camera_eye_target(), edit_camera);
+    assert_eq!(view.selection_rect("lighthouse_b"), Some(bounds));
+
+    let changed = dusk_view3d_source(2.0).replace("0.0, 4.2, 11.5", "1.0, 4.2, 12.0");
+    view.reload_project(
+        &BTreeMap::from([("src/main.at".to_owned(), changed)]),
+        None,
+        4,
+    )
+    .unwrap();
+    assert_eq!(view.camera_eye_target().0, [1.0, 4.2, 12.0]);
+}
+
+#[test]
+fn v_view3d_glb_respects_explicit_pickable_and_preserves_legacy_default() {
+    let source = dusk_view3d_source(2.0)
+        .replacen("pickable: true", "", 1)
+        .replace("pickable: true", "pickable: false");
+    let files = BTreeMap::from([("src/main.at".to_owned(), source)]);
+    let model = include_bytes!("../../forge-app/assets/sky-ruins/beacon.glb");
+    let assets = BTreeMap::from([
+        ("assets/lighthouse_a.glb".to_owned(), model.to_vec()),
+        ("assets/lighthouse_b.glb".to_owned(), model.to_vec()),
+    ]);
+    let mut view =
+        View3dGpuSession::open_project_with_assets(&files, &assets, None, 1, 640, 360, None)
+            .unwrap();
+    view.render_gpu_frame().unwrap();
+    let pick = |name| {
+        let [x, y] = view.screen_point_for_instance(name).unwrap();
+        view.pick_at_logical_point(x, y, 1, &[]).unwrap()
+    };
+    assert!(
+        matches!(pick("lighthouse_a"), View3dGpuPickOutcome::Hit { instance_name, .. } if instance_name == "lighthouse_a")
+    );
+    assert_eq!(pick("lighthouse_b"), View3dGpuPickOutcome::SkyOrEmpty);
 }
 
 #[test]

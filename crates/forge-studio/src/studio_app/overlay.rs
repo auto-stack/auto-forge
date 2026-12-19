@@ -9,6 +9,26 @@ const SEMIBOLD: iced::Font = iced::Font {
     ..iced::Font::DEFAULT
 };
 
+const INSPECTOR_WIDTH: f32 = 330.0;
+
+// Only the painted dialog is an interactive target. The surrounding scrim
+// blocks the product, but should never be reported as part of a form.
+fn dialog<'a>(
+    tokens: &ResolvedThemeTokens,
+    id: &'static str,
+    width: f32,
+    padding: u16,
+    content: impl Into<SurfaceElement<'a, StudioOverlayMsg>>,
+) -> SurfaceElement<'a, StudioOverlayMsg> {
+    let theme = tokens.clone();
+    container(scrollable(content).spacing(5))
+        .id(Id::from(id))
+        .padding(padding)
+        .width(Length::Fixed(width))
+        .style(move |_| theme.surface_popover())
+        .into()
+}
+
 fn panel_heading(
     glyph: Icon,
     label: &'static str,
@@ -433,13 +453,126 @@ impl StudioOverlayUi {
         let title = label.to_string();
         let t = tokens.clone();
         container(
-            button(text(title).size(12))
-                .padding([5, 10])
+            button(text(title).size(13))
+                .padding([6, 12])
                 .on_press(StudioOverlayMsg::SetAiScopeTier(tier))
                 .style(move |_, status| t.button_tab_style(active, status)),
         )
         .id(Id::from(id_name))
         .into()
+    }
+}
+
+impl StudioOverlayUi {
+    fn panel_pair<'a>(
+        &self,
+        min_width: f32,
+        left: impl Into<SurfaceElement<'a, StudioOverlayMsg>>,
+        right: impl Into<SurfaceElement<'a, StudioOverlayMsg>>,
+    ) -> SurfaceElement<'a, StudioOverlayMsg> {
+        if self.logical_size[0] < min_width {
+            column![left, right].spacing(12).into()
+        } else {
+            row![left, right].spacing(12).into()
+        }
+    }
+
+    // Match StudioRuntime::active_modal_id's priority. Keep underlying editor
+    // state and drafts intact, but don't lay them out beside a modal.
+    fn active_dialog(
+        &self,
+        tokens: &ResolvedThemeTokens,
+    ) -> Option<SurfaceElement<'_, StudioOverlayMsg>> {
+        Some(if let Some(modal) = &self.authoring.scope_modal {
+            let tm1 = tokens.clone();
+            let tm2 = tokens.clone();
+            let tm3 = tokens.clone();
+            let mut details = modal
+                .preview
+                .affected_keys
+                .iter()
+                .map(SourceKey::canonical)
+                .collect::<Vec<_>>();
+            details.extend(modal.preview.affected_files.iter().cloned());
+            dialog(
+                tokens,
+                "studio-scope-modal",
+                420.,
+                14,
+                column![
+                    text("Scope Confirmation Required").size(15),
+                    text(&modal.preview.description).size(12),
+                    scrollable(
+                        text(details.join("\n"))
+                            .size(11)
+                            .color(tokens.muted_foreground)
+                    )
+                    .height(Length::Fixed(88.0)),
+                    text(
+                        modal
+                            .preview
+                            .rule_summary
+                            .as_deref()
+                            .unwrap_or("Review impacted targets before running AI."),
+                    )
+                    .size(11),
+                    row![
+                        container(
+                            button(text("Confirm Scope").size(12))
+                                .on_press(StudioOverlayMsg::ConfirmScope)
+                                .style(move |_, status| tm1.button_primary_style(status)),
+                        )
+                        .id(Id::from("scope-confirm-btn")),
+                        container(
+                            button(text("Fallback Single").size(12))
+                                .on_press_maybe(
+                                    modal
+                                        .single_fallback_key
+                                        .as_ref()
+                                        .map(|_| StudioOverlayMsg::FallbackSingleScope)
+                                )
+                                .style(move |_, status| tm2.button_secondary_style(status)),
+                        )
+                        .id(Id::from("scope-fallback-single-btn")),
+                        container(
+                            button(text("Cancel").size(12))
+                                .on_press(StudioOverlayMsg::CancelScope)
+                                .style(move |_, status| tm3.button_secondary_style(status)),
+                        )
+                        .id(Id::from("scope-cancel-btn")),
+                    ]
+                    .spacing(6)
+                    .wrap(),
+                ]
+                .spacing(8),
+            )
+        } else if self.needs_reset_confirm {
+            self.inspector(tokens)
+        } else if self.export_modal.open {
+            self.export_panel(tokens)
+        } else if self.settings_open {
+            self.settings_panel(tokens)
+        } else if self.tilemap.tileset_modal_open {
+            self.tileset_panel(tokens)
+        } else if self.anim_studio.modal_open {
+            self.animation_panel(tokens)
+        } else if self.char_studio.foundry_open {
+            self.foundry_panel(tokens)
+        } else if self.char_studio.wardrobe_open {
+            self.wardrobe_panel(tokens)
+        } else if self.rig_studio.modal_open {
+            self.rig_panel(tokens)
+        } else if self.fx_studio.fx_modal_open {
+            self.effects_panel(tokens)
+        } else if self.gameplay3d_studio.modal_open {
+            self.gameplay_panel(tokens)
+        } else if self.fx_studio.input_modal_open {
+            self.input_panel(tokens)
+        } else if self.studios_menu_open {
+            self.studios_panel(tokens)
+        } else {
+            return None;
+        })
     }
 }
 
@@ -456,127 +589,6 @@ impl SurfaceUi for StudioOverlayUi {
                 iced::widget::stack![self.selection_outline(&tokens), self.toolkit(&tokens)];
             return themer(Some(tokens.iced_theme()), strip).into();
         }
-        let workspace_left: SurfaceElement<'_, Self::Message> =
-            if let Some(modal) = &self.authoring.scope_modal {
-                let tm1 = tokens.clone();
-                let tm2 = tokens.clone();
-                let tm3 = tokens.clone();
-                let tm_pop = tokens.clone();
-                let mut details = modal
-                    .preview
-                    .affected_keys
-                    .iter()
-                    .map(SourceKey::canonical)
-                    .collect::<Vec<_>>();
-                details.extend(modal.preview.affected_files.iter().cloned());
-                container(
-                    container(
-                        column![
-                            text("Scope Confirmation Required").size(15),
-                            text(&modal.preview.description).size(12),
-                            scrollable(
-                                text(details.join("\n"))
-                                    .size(11)
-                                    .color(tokens.muted_foreground)
-                            )
-                            .height(Length::Fixed(88.0)),
-                            text(
-                                modal
-                                    .preview
-                                    .rule_summary
-                                    .as_deref()
-                                    .unwrap_or("Review impacted targets before running AI."),
-                            )
-                            .size(11),
-                            row![
-                                container(
-                                    button(text("Confirm Scope").size(12))
-                                        .on_press(StudioOverlayMsg::ConfirmScope)
-                                        .style(move |_, status| tm1.button_primary_style(status)),
-                                )
-                                .id(Id::from("scope-confirm-btn")),
-                                container(
-                                    button(text("Fallback Single").size(12))
-                                        .on_press_maybe(
-                                            modal
-                                                .single_fallback_key
-                                                .as_ref()
-                                                .map(|_| StudioOverlayMsg::FallbackSingleScope)
-                                        )
-                                        .style(move |_, status| tm2.button_secondary_style(status)),
-                                )
-                                .id(Id::from("scope-fallback-single-btn")),
-                                container(
-                                    button(text("Cancel").size(12))
-                                        .on_press(StudioOverlayMsg::CancelScope)
-                                        .style(move |_, status| tm3.button_secondary_style(status)),
-                                )
-                                .id(Id::from("scope-cancel-btn")),
-                            ]
-                            .spacing(6),
-                        ]
-                        .spacing(8),
-                    )
-                    .padding(14)
-                    .width(Length::Fixed(420.0))
-                    .style(move |_| tm_pop.surface_popover()),
-                )
-                .id(Id::from("studio-scope-modal"))
-                .width(Length::Fill)
-                .center_x(Length::Fill)
-                .into()
-            } else if self.export_modal.open {
-                self.export_panel(&tokens)
-            } else if self.settings_open {
-                self.settings_panel(&tokens)
-            } else if self.tilemap.tileset_modal_open {
-                self.tileset_panel(&tokens)
-            } else if self.anim_studio.modal_open {
-                self.animation_panel(&tokens)
-            } else if self.char_studio.foundry_open {
-                self.foundry_panel(&tokens)
-            } else if self.char_studio.wardrobe_open {
-                self.wardrobe_panel(&tokens)
-            } else if self.rig_studio.modal_open {
-                self.rig_panel(&tokens)
-            } else if self.fx_studio.fx_modal_open {
-                self.effects_panel(&tokens)
-            } else if self.gameplay3d_studio.modal_open {
-                self.gameplay_panel(&tokens)
-            } else if self.fx_studio.input_modal_open {
-                self.input_panel(&tokens)
-            } else if self.studios_menu_open {
-                self.studios_panel(&tokens)
-            } else if self.tilemap.active_paint {
-                self.paint_panel(&tokens)
-            } else {
-                container(text("")).width(Length::Fill).into()
-            };
-
-        let drawer = self.inspector_visible().then(|| self.inspector(&tokens));
-        let left_drawer = self.workbench.open.then(|| self.workbench_panel(&tokens));
-        let mid_row = match (left_drawer, drawer) {
-            (Some(wb), Some(insp)) => row![wb, workspace_left, insp]
-                .spacing(10)
-                .padding(10)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            (Some(wb), None) => row![wb, workspace_left]
-                .spacing(10)
-                .padding(10)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            (None, Some(insp)) => row![workspace_left, insp]
-                .spacing(10)
-                .padding(10)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            (None, None) => row![workspace_left]
-                .padding(10)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        };
-
         let mut root = column![].width(Length::Fill).height(Length::Fill);
         if let Some(error) = self.surface_error.as_deref() {
             let t = tokens.clone();
@@ -588,12 +600,39 @@ impl SurfaceUi for StudioOverlayUi {
                     .style(move |_| t.surface_panel()),
             );
         }
-        if self.command_open || self.has_pending_preview {
-            root = root.push(self.commands(&tokens));
-        }
-        root = root.push(mid_row);
-        if self.ai_visible() {
-            root = root.push(self.ai_bar(&tokens));
+        let dialog = self.active_dialog(&tokens);
+        let dim = dialog.is_some();
+        if let Some(panel) = dialog {
+            root = root.push(container(panel).padding(10).center(Length::Fill));
+        } else {
+            if self.command_open || self.has_pending_preview {
+                root = root.push(self.commands(&tokens));
+            }
+            let mut middle = row![]
+                .spacing(10)
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill);
+            if self.workbench.open {
+                middle = middle.push(self.workbench_panel(&tokens));
+            }
+            let workspace: SurfaceElement<'_, Self::Message> = if self.tilemap.active_paint {
+                self.paint_panel(&tokens)
+            } else {
+                Space::new().width(Length::Fill).into()
+            };
+            middle = middle.push(workspace);
+            // At narrow widths the Files drawer temporarily takes the space
+            // of Properties. Closing it or widening the window restores the draft.
+            let room_for_both =
+                self.logical_size[0] >= self.workbench_width() + INSPECTOR_WIDTH + 40.;
+            if self.inspector_visible() && (!self.workbench.open || room_for_both) {
+                middle = middle.push(self.inspector(&tokens));
+            }
+            root = root.push(middle);
+            if self.ai_visible() {
+                root = root.push(self.ai_bar(&tokens));
+            }
         }
         let content: SurfaceElement<'_, Self::Message> = if self.has_selection && !self.panel_open()
         {
@@ -601,7 +640,6 @@ impl SurfaceUi for StudioOverlayUi {
         } else {
             root.into()
         };
-        let dim = self.panel_open() && !self.tilemap.active_paint;
         let overlay = container(content)
             .width(Length::Fill)
             .height(Length::Fill)

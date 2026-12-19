@@ -21,6 +21,8 @@ pub enum ProductMsg {
     ToggleBool(String, bool),
     SliderChanged(String, f32),
     SelectChanged(String, String),
+    ShowSelect(String, Vec<String>, usize),
+    CloseSelect,
 }
 
 /// Iced `SurfaceUi` rendering the live product view derived from `ForgeAppSession`.
@@ -69,6 +71,7 @@ pub struct ProductSurfaceUi {
     pub pending_bool: Option<(String, bool)>,
     pub pending_slider: Option<(String, f32)>,
     pub pending_select: Option<(String, String)>,
+    pub(crate) select_menu: app_widgets::SelectMenu,
 }
 
 impl Default for ProductSurfaceUi {
@@ -117,6 +120,7 @@ impl Default for ProductSurfaceUi {
             pending_bool: None,
             pending_slider: None,
             pending_select: None,
+            select_menu: Default::default(),
         }
     }
 }
@@ -141,6 +145,7 @@ impl ProductSurfaceUi {
             || self.sprite_cache_rev != session.project.revision.seq
             || self.project_title != session.project.revision.project_id;
         if revision_changed {
+            self.select_menu.active = None;
             self.tree_session = Some(session.live.session_id);
             self.project_title = session.project.revision.project_id.clone();
             self.revision_label = format!("r{}", session.project.revision.seq);
@@ -840,7 +845,11 @@ impl SurfaceUi for ProductSurfaceUi {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
-        themer(Some(prod_tokens.iced_theme()), content).into()
+        themer(
+            Some(prod_tokens.iced_theme()),
+            self.select_menu.layer(content, &prod_tokens),
+        )
+        .into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -864,8 +873,13 @@ impl SurfaceUi for ProductSurfaceUi {
                 self.pending_slider = Some((field, val));
             }
             ProductMsg::SelectChanged(field, val) => {
+                self.select_menu.active = None;
                 self.pending_select = Some((field, val));
             }
+            ProductMsg::ShowSelect(field, options, index) => {
+                self.select_menu.active = Some((field, options, index));
+            }
+            ProductMsg::CloseSelect => self.select_menu.active = None,
         }
     }
 

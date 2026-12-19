@@ -271,7 +271,7 @@ impl Play3dWorld {
     }
 
     pub fn zoom_camera(&mut self, wheel_delta: f32) {
-        self.camera_distance = (self.camera_distance - wheel_delta * 0.65).clamp(3.2, 22.0);
+        self.camera_distance = crate::play_camera::zoom_distance(self.camera_distance, wheel_delta);
         self.update_camera_follow(1.0);
     }
 

@@ -8,7 +8,6 @@ impl StudioOverlayUi {
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let cf_pop = tokens.clone();
         let cf_cls = tokens.clone();
         let cf_wd = tokens.clone();
         let cf_turn = tokens.clone();
@@ -243,8 +242,8 @@ impl StudioOverlayUi {
             row![
                 panel_heading(Icon::Pencil, "Character Foundry", tokens),
                 container(text(header_info).size(11).color(tokens.muted_foreground))
-                    .padding([0, 8]),
-                container(text("")).width(Length::Fill),
+                    .padding([0, 8])
+                    .width(Length::Fill),
                 container(
                     button(text("Wardrobe").size(11))
                         .padding([4, 9])
@@ -262,32 +261,20 @@ impl StudioOverlayUi {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            row![left_col, right_col].spacing(14),
+            self.panel_pair(670., left_col, right_col),
             text(&self.char_studio.status)
                 .size(11)
                 .color(tokens.muted_foreground),
         ]
         .spacing(10);
 
-        container(
-            container(modal_col)
-                .padding(16)
-                .width(Length::Fixed(650.0))
-                .style(move |_| cf_pop.surface_popover()),
-        )
-        .id(Id::from("char-foundry-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "char-foundry-modal", 650.0, 16, modal_col)
     }
 
     pub(super) fn wardrobe_panel(
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let wd_pop = tokens.clone();
         let wd_cls = tokens.clone();
         let wd_fd = tokens.clone();
         let wd_un = tokens.clone();
@@ -417,7 +404,7 @@ impl StudioOverlayUi {
 
         let right_col = column![
             items_col,
-            tint_row,
+            tint_row.wrap(),
             row![
                 container(
                     text_input(
@@ -455,8 +442,9 @@ impl StudioOverlayUi {
         let modal_col = column![
             row![
                 panel_heading(Icon::Layers, "Wardrobe & Gear Studio", tokens),
-                container(text(stats_line).size(11).color(tokens.muted_foreground)).padding([0, 8]),
-                container(text("")).width(Length::Fill),
+                container(text(stats_line).size(11).color(tokens.muted_foreground))
+                    .padding([0, 8])
+                    .width(Length::Fill),
                 container(
                     button(text("Foundry").size(11))
                         .padding([4, 9])
@@ -491,32 +479,20 @@ impl StudioOverlayUi {
             ]
             .spacing(5)
             .align_y(Alignment::Center),
-            row![left_col, right_col].spacing(14),
+            self.panel_pair(720., left_col, right_col),
             text(&self.char_studio.status)
                 .size(11)
                 .color(tokens.muted_foreground),
         ]
         .spacing(8);
 
-        container(
-            container(modal_col)
-                .padding(16)
-                .width(Length::Fixed(700.0))
-                .style(move |_| wd_pop.surface_popover()),
-        )
-        .id(Id::from("wardrobe-studio-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "wardrobe-studio-modal", 700.0, 16, modal_col)
     }
 
     pub(super) fn rig_panel(
         &self,
         tokens: &ResolvedThemeTokens,
     ) -> SurfaceElement<'_, StudioOverlayMsg> {
-        let rg_pop = tokens.clone();
         let rg_cls = tokens.clone();
         let rg_sv = tokens.clone();
         let rg_rotd = tokens.clone();
@@ -668,7 +644,8 @@ impl StudioOverlayUi {
                 )
                 .id(Id::from("rig-reset-pose")),
             ]
-            .spacing(4),
+            .spacing(4)
+            .wrap(),
             row![
                 text("IK:").size(11).color(tokens.muted_foreground),
                 solver_btn(RigIkSolver::TwoBone, "TwoBone", "rig-ik-twobone"),
@@ -680,7 +657,8 @@ impl StudioOverlayUi {
                 chain_btn("leg_r", "Leg R", "rig-chain-leg-r"),
             ]
             .spacing(4)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap(),
             row![
                 container(
                     button(text("IK L").size(10))
@@ -756,7 +734,8 @@ impl StudioOverlayUi {
                 .id(Id::from("rig-bake-anim")),
             ]
             .spacing(4)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap(),
         ]
         .spacing(6)
         .width(Length::Fill);
@@ -765,8 +744,8 @@ impl StudioOverlayUi {
             row![
                 panel_heading(Icon::Move, "Rig & Skinning Studio", tokens),
                 container(text(header_info).size(11).color(tokens.muted_foreground))
-                    .padding([0, 8]),
-                container(text("")).width(Length::Fill),
+                    .padding([0, 8])
+                    .width(Length::Fill),
                 container(
                     button(text("Save & Apply").size(11))
                         .padding([4, 10])
@@ -784,24 +763,13 @@ impl StudioOverlayUi {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            row![bone_list, center_col].spacing(12),
+            self.panel_pair(780., bone_list, center_col),
             text(&self.rig_studio.status)
                 .size(11)
                 .color(tokens.muted_foreground),
         ]
         .spacing(8);
 
-        container(
-            container(modal_col)
-                .padding(16)
-                .width(Length::Fixed(760.0))
-                .style(move |_| rg_pop.surface_popover()),
-        )
-        .id(Id::from("rig-studio-modal"))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+        dialog(tokens, "rig-studio-modal", 760.0, 16, modal_col)
     }
 }

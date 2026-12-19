@@ -72,8 +72,11 @@ impl StudioOverlayUi {
             ));
         }
 
+        let wrap_commands = self.logical_size[0] < 440.;
+        if !wrap_commands {
+            top_row = top_row.push(Space::new().width(Length::Fill));
+        }
         top_row = top_row
-            .push(container(text("")).width(Length::Fill))
             .push(self.command(
                 tokens,
                 Icon::Tools,
@@ -124,7 +127,12 @@ impl StudioOverlayUi {
                 "studio-settings-toggle",
             ));
 
-        let top_bar = container(top_row)
+        let commands: SurfaceElement<'_, StudioOverlayMsg> = if wrap_commands {
+            top_row.wrap().into()
+        } else {
+            top_row.into()
+        };
+        let top_bar = container(commands)
             .id(Id::from("studio-toolbar"))
             .padding([6, 10])
             .width(Length::Fill)
@@ -170,7 +178,7 @@ impl StudioOverlayUi {
         if self.has_selection {
             inspector_col = inspector_col.push(
                 text(&self.selected_summary)
-                    .size(12)
+                    .size(14)
                     .color(tokens.muted_foreground),
             );
             if self.read_only {
@@ -199,21 +207,21 @@ impl StudioOverlayUi {
                         text_input(&field.value_text, &field.draft)
                             .on_input(move |v| StudioOverlayMsg::InspectorDraftChanged(idx, v))
                             .style(move |_, status| ti.text_input_style(status))
-                            .padding([8, 10])
-                            .size(13),
+                            .padding([9, 10])
+                            .size(14),
                     )
                     .id(Id::from(format!("inspector-input-{idx}")))
                     .width(Length::Fill);
                     let apply = container(
-                        button(text("Apply").font(SEMIBOLD).size(13))
-                            .padding([8, 12])
+                        button(text("Apply").font(SEMIBOLD).size(14))
+                            .padding([9, 12])
                             .on_press(StudioOverlayMsg::ApplyInspectorField(idx))
                             .style(move |_, status| tb.button_primary_style(status)),
                     )
                     .id(Id::from(format!("inspector-apply-{idx}")));
                     inspector_col = inspector_col.push(
                         column![
-                            text(label).font(SEMIBOLD).size(14),
+                            text(label).font(SEMIBOLD).size(15),
                             row![input, apply].spacing(8).align_y(Alignment::Center)
                         ]
                         .spacing(6),
@@ -328,7 +336,7 @@ impl StudioOverlayUi {
         container(scrollable(inspector_col).spacing(4))
             .id(Id::from("studio-inspector"))
             .padding(16)
-            .width(Length::Fixed(330.0))
+            .width(Length::Fixed(INSPECTOR_WIDTH))
             .style(move |_| t_insp.surface_panel())
             .into()
     }
@@ -362,7 +370,8 @@ impl StudioOverlayUi {
                     ),
                     self.scope_button(tokens, ScopeTier::GeneratorRule, "Rule", "ai-scope-rule"),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .wrap(),
             );
         }
         let mut ai_row = row![
@@ -370,14 +379,14 @@ impl StudioOverlayUi {
                 text_input("Describe a change...", &self.authoring.ai_prompt)
                     .on_input(StudioOverlayMsg::AiPromptChanged)
                     .style(move |_, status| ta_in.text_input_style(status))
-                    .padding([9, 12])
-                    .size(14)
+                    .padding([10, 12])
+                    .size(15)
             )
             .id(Id::from("ai-prompt-input"))
             .width(Length::Fill),
             container(
-                button(text("Ask AI").font(SEMIBOLD).size(14))
-                    .padding([9, 16])
+                button(text("Ask AI").font(SEMIBOLD).size(15))
+                    .padding([10, 16])
                     .on_press(StudioOverlayMsg::AskAi)
                     .style(move |_, status| ta_ask.button_primary_style(status))
             )

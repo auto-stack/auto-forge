@@ -231,6 +231,17 @@ fn scene(id: &str, label: &str, expected: &'static str) {
         frame(&mut comp, &mut rt, "sprite-animation");
         assert!(visible(&mut comp, &rt, "anim-close-btn"));
         rt.handle_overlay_msg(Msg::CloseAnimStudio).unwrap();
+    } else {
+        rt.handle_overlay_msg(Msg::ToggleInspector).unwrap();
+        frame(&mut comp, &mut rt, "3d-transform");
+        assert!(visible(&mut comp, &rt, "studio-inspector"));
+        rt.handle_overlay_msg(Msg::ToggleInspector).unwrap();
+        rt.handle_overlay_msg(Msg::OpenGameplay3dStudio).unwrap();
+        frame(&mut comp, &mut rt, "3d-level");
+        assert!(visible(&mut comp, &rt, "gameplay3d-studio-modal"));
+        assert!(!visible(&mut comp, &rt, "studio-toolkit"));
+        rt.handle_overlay_msg(Msg::CloseGameplay3dStudio).unwrap();
+        assert_eq!(rt.selected_instance_name(), Some("beacon_pedestal"));
     }
     rt.handle_overlay_msg(Msg::SetMode(InteractionMode::Play))
         .unwrap();

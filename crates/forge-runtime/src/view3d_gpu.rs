@@ -148,6 +148,32 @@ fn world_bounds(instances: &[FrozenView3dInstance]) -> BTreeMap<String, (Vec3, V
     bounds
 }
 
+// Meshes and their bounds change together on reload. Retain the previous geometry
+// until the next frame is displayed, without copying every mesh on every render.
+#[derive(Default)]
+struct SceneGeometry {
+    instances: Vec<FrozenView3dInstance>,
+    bounds: BTreeMap<String, (Vec3, Vec3)>,
+}
+
+impl SceneGeometry {
+    fn new(instances: Vec<FrozenView3dInstance>) -> Self {
+        Self {
+            bounds: world_bounds(&instances),
+            instances,
+        }
+    }
+
+    fn center(&self, name: &str, offsets: &BTreeMap<String, Vec3>) -> Option<Vec3> {
+        let instance = self.instances.iter().find(|i| i.instance_name == name)?;
+        Some(instance.world_center + offsets.get(name).copied().unwrap_or_default())
+    }
+}
+
+fn gizmo_length(camera: &Camera3d, center: Vec3) -> f32 {
+    (camera.eye.distance(center) * 0.28).clamp(1.35, 3.8)
+}
+
 #[derive(Clone)]
 struct BasePrimitiveVisual {
     instance_name: String,
@@ -171,7 +197,7 @@ struct FrozenView3dFrame {
     height: u32,
     scale: f32,
     revision_seq: u64,
-    instances: Vec<FrozenView3dInstance>,
+    geometry: Arc<SceneGeometry>,
     preview_offsets: BTreeMap<String, Vec3>,
 }
 
@@ -225,7 +251,7 @@ fn plan044_projection_and_ray_round_trip_at_scaled_dpi() {
             height: (640.0 * scale) as u32,
             revision_seq: 1,
             scale,
-            instances: vec![],
+            geometry: Arc::default(),
             preview_offsets: BTreeMap::new(),
         };
         assert_eq!(frame.project(Vec3::ZERO), Some([480.0, 320.0]));
@@ -264,6 +290,7 @@ pub struct View3dGpuSession {
     pipeline: MeshPipeline,
     store: MeshStore,
     frame: LightingEnvFrame,
+    source_camera: Camera3d,
     camera: Camera3d,
     orbit_yaw: f32,
     orbit_pitch: f32,
@@ -284,9 +311,8 @@ pub struct View3dGpuSession {
     gizmo_enabled: bool,
     preview_offsets: BTreeMap<String, Vec3>,
     revision_seq: u64,
-    instances: Vec<FrozenView3dInstance>,
+    geometry: Arc<SceneGeometry>,
     frozen: FrozenView3dFrame,
-    selection_bounds: BTreeMap<String, (Vec3, Vec3)>,
     tracker: Option<View3dGpuOwnerTracker>,
     closed: bool,
 }
@@ -395,13 +421,14 @@ impl View3dGpuSession {
             .map_err(|e| View3dGpuError::Renderer(RendererError::ReportIo(e.to_string())))?;
 
         let target = OffscreenTarget::new_sampled(&gpu, w, h)?;
+        let geometry = Arc::new(SceneGeometry::new(projected.instances));
         let frozen = FrozenView3dFrame {
             camera: projected.camera.clone(),
             width: w,
             height: h,
             scale: 1.0,
             revision_seq,
-            instances: projected.instances.clone(),
+            geometry: Arc::clone(&geometry),
             preview_offsets: BTreeMap::new(),
         };
 
@@ -423,6 +450,7 @@ impl View3dGpuSession {
             pipeline,
             store,
             frame: projected.frame,
+            source_camera: projected.camera.clone(),
             camera: projected.camera,
             orbit_yaw,
             orbit_pitch,
@@ -443,8 +471,7 @@ impl View3dGpuSession {
             gizmo_enabled: true,
             preview_offsets: BTreeMap::new(),
             revision_seq,
-            selection_bounds: world_bounds(&projected.instances),
-            instances: projected.instances,
+            geometry,
             frozen,
             tracker: tracker.cloned(),
             closed: false,
@@ -474,7 +501,16 @@ impl View3dGpuSession {
             return Err(View3dGpuError::Closed);
         }
         let aspect = self.target.width as f32 / self.target.height.max(1) as f32;
-        let projected = build_projected_scene(files, asset_files, source_index, aspect)?;
+        let mut projected = build_projected_scene(files, asset_files, source_index, aspect)?;
+        // Object edits, undo and asset reloads keep the editor's orbit, pan and
+        // zoom. Only a changed scene camera replaces the navigated viewpoint.
+        let camera = if self.source_camera == projected.camera {
+            self.camera.clone()
+        } else {
+            projected.camera.clone()
+        };
+        projected.frame.eye_pos = camera.eye;
+        projected.frame.camera_vp = Some(camera.view_proj());
 
         let mut next_store = MeshStore::default();
         for slot in projected.models.values() {
@@ -493,7 +529,8 @@ impl View3dGpuSession {
 
         self.store = next_store;
         self.frame = projected.frame;
-        self.camera = projected.camera;
+        self.source_camera = projected.camera;
+        self.camera = camera;
         let (yaw, pitch, dist) = orbit_from_camera(&self.camera);
         self.orbit_yaw = yaw;
         self.orbit_pitch = pitch;
@@ -505,8 +542,7 @@ impl View3dGpuSession {
         self.base_points = self.frame.points.clone();
         self.base_sky = self.frame.sky;
         self.base_fog = self.frame.fog;
-        self.selection_bounds = world_bounds(&projected.instances);
-        self.instances = projected.instances;
+        self.geometry = Arc::new(SceneGeometry::new(projected.instances));
         self.revision_seq = revision_seq;
         if self.atmosphere_override.is_some() || self.dynamic_point_light.is_some() {
             self.apply_atmosphere_and_lights()?;
@@ -534,20 +570,9 @@ impl View3dGpuSession {
         let w = width.max(64);
         let h = height.max(64);
         self.target.resize(&self.gpu, w, h)?;
-        if let Projection::Perspective {
-            fov_y_deg,
-            near,
-            far,
-            ..
-        } = self.camera.projection
-        {
-            self.camera.projection = Projection::Perspective {
-                fov_y_deg,
-                aspect: w as f32 / h as f32,
-                near,
-                far,
-            };
-        }
+        let aspect = (w as f32 / h as f32).max(0.1);
+        self.camera.set_aspect(aspect);
+        self.source_camera.set_aspect(aspect);
         let vp = self.camera.view_proj();
         self.frame.eye_pos = self.camera.eye;
         self.frame.camera_vp = Some(vp);
@@ -557,7 +582,23 @@ impl View3dGpuSession {
         Ok(())
     }
 
+    pub fn set_play_camera(
+        &mut self,
+        eye: [f32; 3],
+        target: [f32; 3],
+    ) -> Result<(), View3dGpuError> {
+        if let Projection::Perspective { fov_y_deg, .. } = &mut self.camera.projection {
+            *fov_y_deg = crate::play_camera::FOV_Y_DEG;
+        }
+        self.update_eye_target(eye, target)
+    }
+
     pub fn set_camera(&mut self, eye: [f32; 3], target: [f32; 3]) -> Result<(), View3dGpuError> {
+        self.camera.projection = self.source_camera.projection;
+        self.update_eye_target(eye, target)
+    }
+
+    fn update_eye_target(&mut self, eye: [f32; 3], target: [f32; 3]) -> Result<(), View3dGpuError> {
         if self.closed {
             return Err(View3dGpuError::Closed);
         }
@@ -655,16 +696,11 @@ impl View3dGpuSession {
 
     fn gizmo_anchor_and_len(&self) -> Option<(Vec3, f32)> {
         let sel = self.highlighted_instance.as_deref()?;
-        let base_center = self
+        let center = self
             .frozen
-            .instances
-            .iter()
-            .find(|i| i.instance_name == sel)
-            .map(|i| i.world_center)?;
-        let delta = self.preview_offsets.get(sel).copied().unwrap_or(Vec3::ZERO);
-        let center = base_center + delta;
-        let len = (self.camera.eye.distance(center) * 0.28).clamp(1.35, 3.8);
-        Some((center, len))
+            .geometry
+            .center(sel, &self.frozen.preview_offsets)?;
+        Some((center, gizmo_length(&self.frozen.camera, center)))
     }
 
     pub fn gizmo_axis_screen_point(&self, axis: GizmoAxis3d) -> Option<[f32; 2]> {
@@ -777,15 +813,8 @@ impl View3dGpuSession {
 
         if self.gizmo_enabled {
             if let Some(sel) = self.highlighted_instance.as_deref() {
-                if let Some(base_center) = self
-                    .instances
-                    .iter()
-                    .find(|i| i.instance_name == sel)
-                    .map(|i| i.world_center)
-                {
-                    let delta = self.preview_offsets.get(sel).copied().unwrap_or(Vec3::ZERO);
-                    let center = base_center + delta;
-                    let len = (self.camera.eye.distance(center) * 0.28).clamp(1.35, 3.8);
+                if let Some(center) = self.geometry.center(sel, &self.preview_offsets) {
+                    let len = gizmo_length(&self.camera, center);
                     let specs = [
                         (
                             Vec3::X,
@@ -974,10 +1003,9 @@ impl View3dGpuSession {
 
     pub fn frozen_instance_center(&self, name: &str) -> Option<[f32; 3]> {
         self.frozen
-            .instances
-            .iter()
-            .find(|i| i.instance_name == name)
-            .map(|i| i.world_center.to_array())
+            .geometry
+            .center(name, &self.frozen.preview_offsets)
+            .map(|center| center.to_array())
     }
 
     fn recompute_eye_from_orbit(&mut self) -> Result<(), View3dGpuError> {
@@ -995,6 +1023,11 @@ impl View3dGpuSession {
         let vp = self.camera.view_proj();
         self.frame.eye_pos = self.camera.eye;
         self.frame.camera_vp = Some(vp);
+        // The handles have a camera-relative length. Update the drawn axes
+        // with the same camera that will be frozen for pointer hit testing.
+        if self.gizmo_enabled && self.highlighted_instance.is_some() {
+            return self.rebuild_batches();
+        }
         self.pipeline
             .set_lighting_env_frame(&self.gpu, Some(self.frame.clone()))
             .map_err(|e| View3dGpuError::Renderer(RendererError::ReportIo(e.to_string())))?;
@@ -1030,18 +1063,9 @@ impl View3dGpuSession {
             height: self.target.height,
             scale: self.scale,
             revision_seq: self.revision_seq,
-            instances: self.instances.clone(),
+            geometry: Arc::clone(&self.geometry),
             preview_offsets: self.preview_offsets.clone(),
         };
-        // Keep temporary gizmo moves on the same frame as the hit test and the selection ring.
-        if !self.frozen.preview_offsets.is_empty() {
-            for inst in &mut self.frozen.instances {
-                if let Some(&delta) = self.frozen.preview_offsets.get(&inst.instance_name) {
-                    inst.world_center += delta;
-                    inst.transform = Mat4::from_translation(delta) * inst.transform;
-                }
-            }
-        }
         Ok(())
     }
 
@@ -1065,18 +1089,17 @@ impl View3dGpuSession {
             distinct_rgb_samples: distinct.len(),
             width: self.frozen.width,
             height: self.frozen.height,
-            instance_count: self.frozen.instances.len(),
+            instance_count: self.frozen.geometry.instances.len(),
         })
     }
 
     /// Project a named instance's world center into screen coordinates of the most recent GPU frame.
     pub fn screen_point_for_instance(&self, name: &str) -> Option<[f32; 2]> {
-        let inst = self
+        let center = self
             .frozen
-            .instances
-            .iter()
-            .find(|i| i.instance_name == name)?;
-        self.frozen.project(inst.world_center)
+            .geometry
+            .center(name, &self.frozen.preview_offsets)?;
+        self.frozen.project(center)
     }
 
     /// Logical selection rectangle from the last rendered camera. Project only
@@ -1087,7 +1110,7 @@ impl View3dGpuSession {
             self.screen_point_for_instance(name)
                 .map(|[x, y]| [x, y, 1., 1.])
         };
-        let Some(&(lo, hi)) = self.selection_bounds.get(name) else {
+        let Some(&(lo, hi)) = self.frozen.geometry.bounds.get(name) else {
             return fallback();
         };
         let offset = self
@@ -1162,6 +1185,7 @@ impl View3dGpuSession {
 
         let pick_meshes: Vec<(&FrozenView3dInstance, PickMesh<'_>)> = self
             .frozen
+            .geometry
             .instances
             .iter()
             .filter(|i| i.pickable)
@@ -1174,8 +1198,12 @@ impl View3dGpuSession {
 
         let mut query = RaycastQuery::new(ray);
         for (inst, pm) in &pick_meshes {
+            let transform = match self.frozen.preview_offsets.get(&inst.instance_name) {
+                Some(&delta) => Mat4::from_translation(delta) * inst.transform,
+                None => inst.transform,
+            };
             query
-                .test_mesh(&inst.instance_name, Some(0), pm, inst.transform)
+                .test_mesh(&inst.instance_name, Some(0), pm, transform)
                 .map_err(|e| View3dGpuError::Raycast(e.to_string()))?;
         }
         let Some(hit) = query.finish() else {
@@ -1183,6 +1211,7 @@ impl View3dGpuSession {
         };
         let inst = self
             .frozen
+            .geometry
             .instances
             .iter()
             .find(|i| i.instance_name == hit.node_id);
@@ -1197,6 +1226,7 @@ impl View3dGpuSession {
 
     pub fn instance_names(&self) -> Vec<String> {
         self.frozen
+            .geometry
             .instances
             .iter()
             .map(|i| i.instance_name.clone())
@@ -1235,7 +1265,8 @@ fn build_projected_scene(
         .map_err(|d| View3dGpuError::Compile(format_diags(&d)))?;
     let VerifiedKind::View3d {
         node_name,
-        observed,
+        compilation,
+        mut observed,
         ..
     } = verified.kind
     else {
@@ -1243,6 +1274,31 @@ fn build_projected_scene(
     };
 
     let glb_bindings = crate::gltf_asset::parse_glb_bindings(files, asset_files);
+    // Older GLB insertions omit pickable. AV reports false for both omission
+    // and an explicit false, so use the checked scene rows to distinguish them.
+    if let Some(scene) = observed
+        .procedural
+        .as_mut()
+        .filter(|_| !glb_bindings.is_empty())
+    {
+        let implicit: HashSet<_> = compilation
+            .description
+            .components
+            .iter()
+            .filter(|node| node.name == node_name && node.module == scene.module)
+            .flat_map(|node| &node.scene)
+            .filter(|row| {
+                glb_bindings.contains_key(&row.name)
+                    && !row.attrs.iter().any(|(key, _)| key == "pickable")
+            })
+            .map(|row| row.name.as_str())
+            .collect();
+        for prim in &mut scene.primitives {
+            if implicit.contains(prim.name.as_str()) {
+                prim.pickable = true;
+            }
+        }
+    }
     project_observed_scene(
         &node_name,
         &observed,
@@ -1388,7 +1444,7 @@ fn project_observed_scene(
                         mesh: mesh_data.clone(),
                         transform: matrix,
                         world_center: Vec3::from_array(prim.position),
-                        pickable: !prim.view_space,
+                        pickable: prim.pickable && !prim.view_space,
                         source_key: source_key.clone(),
                     });
                 }

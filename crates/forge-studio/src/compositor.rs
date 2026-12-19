@@ -837,7 +837,10 @@ impl StudioCompositor {
             } else {
                 runtime.selected_instance_name()
             };
-            v3d.set_gizmo_enabled(runtime.session.dispatcher.mode == InteractionMode::Edit)?;
+            v3d.set_gizmo_enabled(
+                runtime.session.dispatcher.mode == InteractionMode::Edit
+                    && !runtime.overlay_ui.read_only,
+            )?;
             if v3d.highlighted_instance() != target_hl {
                 v3d.set_highlighted_instance(target_hl)?;
             }
@@ -849,7 +852,7 @@ impl StudioCompositor {
                 v3d.set_atmosphere_override(runtime.play_3d_atmosphere)?;
                 v3d.set_dynamic_point_light(runtime.play_3d_beacon_light)?;
                 if let Some((eye, target)) = runtime.play_3d_camera_override {
-                    v3d.set_camera(eye, target)?;
+                    v3d.set_play_camera(eye, target)?;
                 }
             } else {
                 v3d.clear_dynamic_visuals()?;
@@ -951,6 +954,14 @@ impl StudioCompositor {
         // Changing targets must not trigger Escape's reject-preview or exit-Edit actions.
         runtime.release_toolkit();
         if runtime.session.live.profile == ProjectProfileKind::UiWidget {
+            // A visible product menu owns its buttons and the outside dismissal click.
+            // Picking a component explicitly dismisses the menu instead.
+            if runtime.product_ui.select_menu.active.is_some() {
+                if !is_pick_gesture {
+                    return Ok(WindowClickOutcome::ProductSurface);
+                }
+                runtime.product_ui.select_menu.active = None;
+            }
             let target = crate::product_pick::at(&mut self.product_surface, runtime, logical_pt);
             if is_pick_gesture || target.as_ref().is_some_and(|hit| hit.passive()) {
                 let selected = runtime.pick_component(target);
@@ -1370,6 +1381,11 @@ impl StudioCompositor {
                 || runtime.product_ui.play_3d_banner.is_some()
                 || runtime.play_debug.enabled);
         if !has_view3d || draw_3d_play_hud {
+            if runtime.product_ui.select_menu.active.is_none() {
+                if let Some(point) = cursor.position() {
+                    runtime.product_ui.select_menu.cursor = point;
+                }
+            }
             let _ = self
                 .product_surface
                 .frame(&mut runtime.product_ui, product_events, cursor);
@@ -2230,6 +2246,7 @@ impl WindowedStudioApp {
         self.pending_studio_events.clear();
         self.last_play_tick = None;
         if let Some(rt) = self.shell.as_mut().and_then(|s| s.runtime.as_mut()) {
+            rt.product_ui.select_menu.active = None;
             rt.session.dispatcher.on_focus_lost();
             rt.product_ui.gizmo_preview_pos = None;
             for code in std::mem::take(&mut rt.input_held_codes) {
@@ -2262,6 +2279,12 @@ impl WindowedStudioApp {
         let escape = matches!(key, Key::Named(NamedKey::Escape));
         if let Some(shell) = self.shell.as_mut() {
             if let Some(rt) = shell.runtime.as_mut() {
+                if let Some(message) = rt.product_ui.select_menu.key(key) {
+                    if pressed {
+                        rt.product_ui.update(message);
+                    }
+                    return true;
+                }
                 let playing = rt.session.dispatcher.mode == InteractionMode::Play;
                 let modal = rt.modal_open();
                 if !playing && !modal && !editing && pressed && !repeat {
@@ -2497,7 +2520,9 @@ impl ApplicationHandler for WindowedStudioApp {
                                 && rt.session.live.profile == ProjectProfileKind::View3d
                             {
                                 if let Some(w) = rt.play_3d_world.as_mut() {
-                                    w.orbit_camera(dx * 0.008, dy * 0.008);
+                                    let [yaw, pitch] =
+                                        forge_runtime::play_camera::orbit_delta(dx, dy, 1.);
+                                    w.orbit_camera(yaw, pitch);
                                     rt.play_3d_camera_override =
                                         Some((w.camera_eye, w.camera_target));
                                     handled_play_orbit = true;
@@ -2544,6 +2569,7 @@ impl ApplicationHandler for WindowedStudioApp {
                         {
                             if let Some(rt) = shell.runtime.as_mut() {
                                 if rt.session.dispatcher.mode == InteractionMode::Edit
+                                    && !rt.overlay_ui.read_only
                                     && !rt.modal_open()
                                     && !comp.point_hits_overlay(rt, logical_pt)
                                 {
@@ -2638,10 +2664,16 @@ impl ApplicationHandler for WindowedStudioApp {
                             self.active_left_target = None;
                             if let Some(shell) = self.shell.as_mut() {
                                 if let Some(rt) = shell.runtime.as_mut() {
-                                    let _ = rt.commit_2d_gizmo_position(
+                                    rt.product_ui.gizmo_preview_pos = None;
+                                    if g2d.current_pos == g2d.orig_pos {
+                                        return;
+                                    }
+                                    if let Err(error) = rt.commit_2d_gizmo_position(
                                         &g2d.instance_name,
                                         g2d.current_pos,
-                                    );
+                                    ) {
+                                        rt.report_surface_error(error.to_string());
+                                    }
                                 }
                             }
                             return;
@@ -2655,12 +2687,19 @@ impl ApplicationHandler for WindowedStudioApp {
                                     let _ = v3d.clear_preview_offsets();
                                 }
                                 if let Some(rt) = shell.runtime.as_mut() {
-                                    let _ = rt.commit_3d_gizmo_position(
+                                    // Pressing an axis without moving must not create an undo step.
+                                    if g3d.last_delta.iter().all(|n| n.abs() < 1e-4) {
+                                        return;
+                                    }
+                                    if let Err(error) = rt.commit_3d_gizmo_position(
                                         &g3d.instance_name,
                                         g3d.orig_center,
                                         g3d.last_delta,
-                                    );
-                                    let _ = comp.sync_view3d(rt);
+                                    ) {
+                                        rt.report_surface_error(error.to_string());
+                                    } else if let Err(error) = comp.sync_view3d(rt) {
+                                        rt.report_surface_error(error.to_string());
+                                    }
                                 }
                             }
                             return;

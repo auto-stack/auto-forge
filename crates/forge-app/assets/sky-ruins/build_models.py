@@ -36,7 +36,7 @@ class Model:
     def arch(self, stone, height, inner, outer, depth):
         for sign in (-1, 1):
             x = sign * (inner + outer) / 2
-            self.box(stone, x, -2, height, outer - inner, depth)
+            self.box(stone, x, -3, height, outer - inner, depth)
             self.box(stone, x, height - .16, height, outer - inner + .14, depth + .12)
             self.box(stone, x, -.5, .34, outer - inner + .28, depth + .25)
 
@@ -91,6 +91,34 @@ def ruins():
     tower.save("tower")
 
 
+def skyline():
+    """Two staggered rows of faceted rock behind the walkable platform."""
+    model = Model()
+    for row, heights in enumerate([
+        [2.6, 2.3, 1.8, .75, .35, .15, .8, 2.45, 1.6, 2.75, 2.3],
+        [1.9, .9, .5, .15, -.45, -.8, -.2, .5, .65, .25, 1.25],
+    ]):
+        shade = [(.31, .19, .42), (.15, .10, .24)][row]
+        stone = shade, (.025, .012, .04)
+        for index, y in enumerate(heights):
+            x = 3.3 * (index - 5) + row * .65
+            z = -8.5 + row * 7 + math.cos(index * 8)
+            angle = .32 * math.sin(index + row)
+
+            def ring(radius, height, dx):
+                return [(x + dx + radius * math.cos(angle + k * math.pi / 3), height,
+                         z + radius * math.sin(angle + k * math.pi / 3)) for k in range(6)]
+
+            foot = ring(2.9, -9, 0)
+            shoulder = ring(2.15, y - .7, -.27)
+            crown = ring(1.35, y, .18)
+            for i in range(6):
+                for bottom, top in [(foot, shoulder), (shoulder, crown)]:
+                    model.face(stone, bottom[i], bottom[i-1], top[i-1], top[i])
+                model.face(stone, crown[i], crown[i-1], (x + .18, y, z))
+    model.save("skyline")
+
+
 def beacon():
     light = Model()
     gold = (1, .72, .38), (1, .72, .45)
@@ -107,13 +135,20 @@ def beacon():
         light.face(gold, d, c, (0, 1.78, 0))
         light.face(gold, a, b, (0, -.8, 0))
         light.face(gold, b, a, point(i, .84, -.75), point(i + 1, .84, -.75))
-        # Thin luminous strips across the four vertical edges.
-        low = [point(i + delta, .865, -.8) for delta in (-.016, .016)]
-        high = [point(i + delta, .402, shoulder) for delta in (-.036, .036)]
-        light.face(gold, low[1], low[0], high[0], high[1])
+        # Wrap the luminous seam around each corner to avoid edge-on gaps.
+        for sign in (-1, 1):
+            def edge(radius, y):
+                corner = point(i, radius, y)
+                adjacent = point(i + sign, radius, y)
+                return tuple(v + .035 * (w - v) for v, w in zip(corner, adjacent))
+
+            strip = [point(i, .848, -.8), edge(.848, -.8),
+                     edge(.388, shoulder), point(i, .388, shoulder)]
+            light.face(gold, *(strip[::-1] if sign > 0 else strip))
     light.save("beacon")
 
 
 if __name__ == "__main__":
     ruins()
+    skyline()
     beacon()

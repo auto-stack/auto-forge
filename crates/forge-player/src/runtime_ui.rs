@@ -108,6 +108,8 @@ pub enum PlayerUiMsg {
     ToggleBool(String, bool),
     SliderChanged(String, f32),
     SelectChanged(String, String),
+    ShowSelect(String, Vec<String>, usize),
+    CloseSelect,
 }
 
 pub struct PlayerIcedUi {
@@ -130,6 +132,7 @@ pub struct PlayerIcedUi {
     pub(crate) camera_pan: Option<[f32; 2]>,
     pub(crate) app_data: ColdAppDataStore,
     app_checkpoint: AppDataCheckpoint,
+    select_menu: app_widgets::SelectMenu,
 }
 
 impl PlayerIcedUi {
@@ -666,7 +669,11 @@ impl SurfaceUi for PlayerIcedUi {
                 ..Default::default()
             })
             .into();
-        themer(Some(tokens.iced_theme()), content).into()
+        themer(
+            Some(tokens.iced_theme()),
+            self.select_menu.layer(content, &tokens),
+        )
+        .into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -692,8 +699,17 @@ impl SurfaceUi for PlayerIcedUi {
                 true
             }
             PlayerUiMsg::SelectChanged(field, val) => {
+                self.select_menu.active = None;
                 self.app_data.set_str(&field, &val);
                 true
+            }
+            PlayerUiMsg::ShowSelect(field, options, index) => {
+                self.select_menu.active = Some((field, options, index));
+                false
+            }
+            PlayerUiMsg::CloseSelect => {
+                self.select_menu.active = None;
+                false
             }
         };
         if changed {
@@ -1503,6 +1519,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 camera_pan: None,
                 app_data,
                 app_checkpoint,
+                select_menu: Default::default(),
             };
             ui.app_data.apply_app_script(
                 &mut ui.app_checkpoint,
@@ -1570,6 +1587,7 @@ pub(crate) fn run_offscreen_smoke_frames(
                 camera_pan: initial_pan,
                 app_data,
                 app_checkpoint,
+                select_menu: Default::default(),
             };
             let mut replay = ReplayKeys::default();
             for f in 0..n {
@@ -2059,6 +2077,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                     camera_pan: None,
                     app_data,
                     app_checkpoint,
+                    select_menu: Default::default(),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -2110,6 +2129,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                         .then(|| topdown.scout_world().unwrap_or([0.0, 0.0])),
                     app_data,
                     app_checkpoint,
+                    select_menu: Default::default(),
                 };
                 WindowGfx::Iced {
                     gpu: Box::new(gpu),
@@ -2131,6 +2151,23 @@ impl ApplicationHandler for WindowedPlayerApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if matches!(self.runtime.as_ref(), Some(ColdRuntime::Widget(_))) {
+            if let Some(WindowGfx::Iced { ui, .. }) = self.gfx.as_mut() {
+                match &event {
+                    WindowEvent::KeyboardInput {
+                        event,
+                        is_synthetic: false,
+                        ..
+                    } if event.state == ElementState::Pressed => {
+                        if let Some(message) = ui.select_menu.key(&event.logical_key) {
+                            ui.update(message);
+                            self.widget_redraw.invalidate();
+                            return;
+                        }
+                    }
+                    WindowEvent::Focused(false) => ui.select_menu.active = None,
+                    _ => {}
+                }
+            }
             match &event {
                 WindowEvent::Resized(_)
                 | WindowEvent::ScaleFactorChanged { .. }
@@ -2225,13 +2262,30 @@ impl ApplicationHandler for WindowedPlayerApp {
                 if self.right_dragging {
                     if let Some(ColdRuntime::Scene3d(scene)) = self.runtime.as_mut() {
                         if let Some(pw) = scene.play_world.as_mut() {
-                            pw.orbit_camera(-dx * 0.008, dy * 0.006);
+                            let scale =
+                                self.window.as_ref().map_or(1., |w| w.scale_factor() as f32);
+                            let [yaw, pitch] = crate::play_camera::orbit_delta(dx, dy, scale);
+                            pw.orbit_camera(yaw, pitch);
                             return;
                         }
                     }
                     self.cam_yaw += dx * 0.01;
                     self.cam_pitch = (self.cam_pitch + dy * 0.01).clamp(-1.40, 1.40);
                     self.cam_dirty = true;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(ColdRuntime::Scene3d(scene)) = self.runtime.as_mut() {
+                    if let Some(world) = scene.play_world.as_mut() {
+                        let scale = self.window.as_ref().map_or(1., |w| w.scale_factor() as f32);
+                        let lines = match delta {
+                            winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                            winit::event::MouseScrollDelta::PixelDelta(p) => {
+                                p.y as f32 / scale / 32.
+                            }
+                        };
+                        world.zoom_camera(lines);
+                    }
                 }
             }
             WindowEvent::MouseInput {
@@ -2486,6 +2540,11 @@ impl ApplicationHandler for WindowedPlayerApp {
                     ) => {
                         let start = Instant::now();
                         ui.advance_timers(&mut self.last_tick, start);
+                        if ui.select_menu.active.is_none() {
+                            if let Some(point) = logical_cursor.position() {
+                                ui.select_menu.cursor = point;
+                            }
+                        }
                         surface.frame_into(ui.as_mut(), &events, logical_cursor, offscreen);
                         // Start the clock at the action, never charge a pause to the next run.
                         if ui.app_data.has_running_timers() {
