@@ -26,6 +26,8 @@ fn spawn_8mb<F: FnOnce() + Send + 'static>(f: F) {
         .unwrap();
 }
 
+#[path = "common/actor_capture.rs"]
+mod actor_capture;
 mod common;
 use common::ensure_player_exe;
 
@@ -551,6 +553,7 @@ fn v_real_character_and_wardrobe_screenshots() {
                 dt: 1.0 / 60.0,
             },
         );
+        actor_capture::show_play_telemetry(&mut comp, &mut rt, "Char ");
         comp.render_frame(&mut rt, &[], &[], mouse::Cursor::Unavailable);
         let (b3, _, _) = comp.capture_png_and_stats().unwrap();
         assert_png_rich("03-studio-play-paperdoll", &b3, 14);
