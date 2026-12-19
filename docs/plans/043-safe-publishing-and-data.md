@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-043
-status: execution_done
+status: reviewed
 feature_name: 导出安全、数据保护与 AI 授权
 author: [Codex]
 created_at: 2026-12-19
@@ -113,6 +113,12 @@ SD-SAFE-01 → docs/specs/safe-publishing-and-data.md（新增，AC-01 至 AC-03
 - plan043_ai_scope / scoped_context_rejects_wrong_identity_unknown_targets_and_unrelated_edits　0.41412 秒
 - plan043_ai_ui / late_launcher_cancel_does_not_clear_the_next_request　0.13557 秒
 - plan043_ai_ui / offline_and_scope_checks_precede_provider_dispatch　0.2956 秒
+
+### 2026-12-19 · 终审与回归
+
+- stage: review · PLAN-043 r1 · 初审 needs_fix · 基线 d1ee055。问题与回放见[联合终审](../reviews/043-047-final.md)。
+- stage: review · review_scope: final · outcome: pass · 审批基线 7b3742d · reviewed_commit: `6613291e5f1255f9c4637f061412a7d832d6787b`。独立静态复核 fresh_delivery。T-01 至 T-04 及 AC-01 至 AC-04 全部通过，适用 SD-SAFE-01。下一步核验主线合入与归档。
+- stage: regress · outcome: pass · [批次清单、逐项耗时和限制](../reports/043-047-regression.md)。同一联合批次共 259 项本地与 11 项真实模型通过，新增项最长 3.64538 秒。
 
 ## 10. 待澄清事项
 

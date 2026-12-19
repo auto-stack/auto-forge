@@ -126,12 +126,10 @@
 
 | 计划 | 交付 | 状态 |
 |---|---|---|
-| [PLAN-043](../plans/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | execution_done 4/4 |
-| [PLAN-044](../plans/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | execution_done 4/4 |
-| [PLAN-045](../plans/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | execution_done 4/4 |
-| [PLAN-046](../plans/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | execution_done 4/4 |
-| [PLAN-047](../plans/047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | execution_done 4/4 |
+| [PLAN-043](../plans/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | reviewed 4/4 |
+| [PLAN-044](../plans/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | reviewed 4/4 |
+| [PLAN-045](../plans/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | reviewed 4/4 |
+| [PLAN-046](../plans/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | reviewed 4/4 |
+| [PLAN-047](../plans/047-incremental-render-and-modules.md) | 增量渲染、性能优化与模块拆分 | reviewed 4/4 |
 
-第六波实施规范包括[发布与数据保护](../specs/safe-publishing-and-data.md)、[点选与输入](../specs/component-picking-and-input.md)、[按需工具](../specs/product-only-context-toolkit.md)、[独立产品画面](../specs/clean-product-surfaces.md)和[增量渲染](../specs/incremental-render-and-modules.md)。表中 execution_done 表示分支实现与定向验证通过，独立复审、主线合入和归档另行记录。
-
-> **远期候选（未排期）**：Web / WASM 导出与浏览器运行、Linux / macOS / Mobile 原生平台后端、签名安装包及插件/协作生态扩展；继续保持具名 `NOT_RUN`。
+第六波实施规范包括[发布与数据保护](../specs/safe-publishing-and-data.md)、[点选与输入](../specs/component-picking-and-input.md)、[按需工具](../specs/product-only-context-toolkit.md)、[独立产品画面](../specs/clean-product-surfaces.md)和[增量渲染](../specs/incremental-render-and-modules.md)。五项已完成[独立终审](../reviews/043-047-final.md)和[全量回归](../reports/043-047-regression.md)，下一步为主线合入及归档。

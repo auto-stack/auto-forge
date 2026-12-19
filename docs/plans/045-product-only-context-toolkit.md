@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-045
-status: execution_done
+status: reviewed
 feature_name: 纯产品默认界面与按需 Toolkit
 author: [Codex]
 created_at: 2026-12-19
@@ -115,6 +115,12 @@ SD-TOOLKIT-01 → docs/specs/product-only-context-toolkit.md（新增，AC-01 �
 - plan045_toolkit_scope / plan045_collection_preserves_the_unselected_middle_sibling　0.0742 秒
 - plan045_toolkit_scope / plan045_computed_text_is_readonly_and_model_edits_are_local　0.08035 秒
 - plan045_toolkit_scope / plan045_generated_json_has_no_invented_license　0.05698 秒
+
+### 2026-12-19 · 终审与回归
+
+- stage: review · PLAN-045 r1 · 初审 needs_fix · 基线 d1ee055。问题与回放见[联合终审](../reviews/043-047-final.md)。
+- stage: review · review_scope: final · outcome: pass · 审批基线 7b3742d · reviewed_commit: `6613291e5f1255f9c4637f061412a7d832d6787b`。独立静态复核 fresh_delivery。T-01 至 T-04 及 AC-01 至 AC-04 全部通过，适用 SD-TOOLKIT-01。下一步核验主线合入与归档。
+- stage: regress · outcome: pass · [批次清单、逐项耗时和限制](../reports/043-047-regression.md)。同一联合批次共 259 项本地与 11 项真实模型通过，新增项最长 3.64538 秒。
 
 ## 10. 待澄清事项
 

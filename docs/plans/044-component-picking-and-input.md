@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-044
-status: execution_done
+status: reviewed
 feature_name: 真实组件拾取与统一输入路由
 author: [Codex]
 created_at: 2026-12-19
@@ -104,6 +104,12 @@ SD-PICK-01 → docs/specs/component-picking-and-input.md（新增，AC-01 至 AC
 - plan044_source_keys / opposite_conditional_branches_with_the_same_label_have_different_keys　0.06906 秒
 - plan044_source_keys / plain_and_styled_text_use_av_leaf_indices_and_dynamic_text_is_read_only　0.10596 秒
 - plan044_component_pick / real_layout_distinguishes_duplicate_buttons_and_blank_space　0.98762 秒
+
+### 2026-12-19 · 终审与回归
+
+- stage: review · PLAN-044 r1 · 初审 needs_fix · 基线 d1ee055。问题与回放见[联合终审](../reviews/043-047-final.md)。
+- stage: review · review_scope: final · outcome: pass · 审批基线 7b3742d · reviewed_commit: `6613291e5f1255f9c4637f061412a7d832d6787b`。独立静态复核 fresh_delivery。T-01 至 T-04 及 AC-01 至 AC-04 全部通过，适用 SD-PICK-01。下一步核验主线合入与归档。
+- stage: regress · outcome: pass · [批次清单、逐项耗时和限制](../reports/043-047-regression.md)。同一联合批次共 259 项本地与 11 项真实模型通过，新增项最长 3.64538 秒。
 
 ## 10. 待澄清事项
 
