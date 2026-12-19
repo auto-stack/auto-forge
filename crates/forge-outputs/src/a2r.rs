@@ -198,6 +198,7 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                 Ok(OutputManifest {
                     format: "forge.output-product/1".into(),
                     project_id: pkg_manifest.project_id.clone(),
+                    publisher_id: pkg_manifest.publisher_id.clone(),
                     revision_seq: pkg_manifest.revision_seq,
                     backend: OutputBackend::A2r,
                     shape,
@@ -293,6 +294,7 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                 Ok(OutputManifest {
                     format: "forge.output-product/1".into(),
                     project_id: pkg_manifest.project_id.clone(),
+                    publisher_id: pkg_manifest.publisher_id.clone(),
                     revision_seq: pkg_manifest.revision_seq,
                     backend: OutputBackend::A2r,
                     shape,
@@ -355,6 +357,7 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
                 Ok(OutputManifest {
                     format: "forge.output-product/1".into(),
                     project_id: pkg_manifest.project_id.clone(),
+                    publisher_id: pkg_manifest.publisher_id.clone(),
                     revision_seq: pkg_manifest.revision_seq,
                     backend: OutputBackend::A2r,
                     shape,

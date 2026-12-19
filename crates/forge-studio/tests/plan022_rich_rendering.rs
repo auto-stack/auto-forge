@@ -6,9 +6,8 @@ use iced_wgpu::core::mouse;
 use iced_wgpu::core::widget::Id;
 use image::{ImageBuffer, Rgba};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
 use tempfile::TempDir;
 
 fn run_on_big_stack<F>(name: &str, f: F)
@@ -24,40 +23,8 @@ where
         .expect("test thread panicked");
 }
 
-fn forge_player_exe() -> &'static Path {
-    static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
-    PLAYER_BIN
-        .get_or_init(|| {
-            if let Some(candidate) = std::env::current_exe()
-                .ok()
-                .and_then(|p| {
-                    p.parent()
-                        .and_then(|d| d.parent())
-                        .map(|d| d.join("forge-player.exe"))
-                })
-                .filter(|p| p.is_file())
-            {
-                return candidate;
-            }
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap();
-            let status = Command::new("cargo")
-                .current_dir(&root)
-                .args(["build", "-p", "forge-player"])
-                .status()
-                .expect("build forge-player");
-            assert!(status.success(), "cargo build -p forge-player failed");
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join("target"));
-            let bin = target_dir.join("debug/forge-player.exe");
-            assert!(bin.is_file(), "forge-player.exe missing");
-            bin
-        })
-        .as_path()
-}
+mod common;
+use common::ensure_player_exe;
 
 fn write_multi_controls_widget(dir: &Path) {
     fs::create_dir_all(dir.join("src")).unwrap();
@@ -263,7 +230,7 @@ fn generate_sine_wav_bytes(sample_rate: u32, duration_ms: u32) -> Vec<u8> {
 #[test]
 fn v_rich_widget_multi_controls_and_inputs() {
     run_on_big_stack("v_rich_widget_multi_controls_and_inputs", || {
-        let player_bin = forge_player_exe().to_path_buf();
+        let player_bin = ensure_player_exe();
         let tmp = TempDir::new().unwrap();
         let proj_dir = tmp.path().join("rich_ui");
         write_multi_controls_widget(&proj_dir);
@@ -372,7 +339,7 @@ fn v_rich_widget_multi_controls_and_inputs() {
 #[test]
 fn v_rich_2d_sprite_and_generic_node_names() {
     run_on_big_stack("v_rich_2d_sprite_and_generic_node_names", || {
-        let player_bin = forge_player_exe().to_path_buf();
+        let player_bin = ensure_player_exe();
         let tmp = TempDir::new().unwrap();
         let proj_dir = tmp.path().join("hero_gem_2d");
         write_custom_hero_gem_2d(&proj_dir);

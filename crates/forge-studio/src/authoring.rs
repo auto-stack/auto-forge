@@ -6,7 +6,7 @@ use forge_app::{
     resolve_slot_binding, CreationSlot, ForgeAppSession, ProjectMemoryStore, ScopePreview,
     ScopeTier, SlotBindingState, SlotQuestion,
 };
-use forge_project::{FileEditKind, ForgeProject, SourceEntryKind, SourceKey};
+use forge_project::{Changeset, EditKind, ForgeProject, SourceEntryKind, SourceKey};
 
 /// Editable inspector field row synced from `InspectorState` with live draft text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +16,70 @@ pub struct InspectorFieldEntry {
     pub value_text: String,
     pub draft: String,
     pub editable: bool,
+    pub error: Option<String>,
+}
+
+/// Determine the edit from the source literal, never from the user's draft.
+/// Tuple edits splice source fragments, so only finite decimal literals may
+/// cross this boundary. A computed attribute stays visible but read-only.
+impl InspectorFieldEntry {
+    pub(crate) fn edit_kind(&self, project: &ForgeProject) -> Result<EditKind, &'static str> {
+        let original = project
+            .source_index
+            .get(&self.key)
+            .and_then(|entry| entry.value_span.as_ref())
+            .and_then(|span| {
+                project
+                    .source_files
+                    .get(&span.rel_path)?
+                    .get(span.start..span.end)
+            })
+            .ok_or("This property has no editable source.")?
+            .trim();
+        let draft = self.draft.trim();
+        if original.starts_with('"') && serde_json::from_str::<String>(original).is_ok() {
+            return Ok(EditKind::SetLiteralString(self.draft.clone()));
+        }
+        if matches!(original, "true" | "false") {
+            return draft
+                .parse()
+                .map(EditKind::SetLiteralBool)
+                .map_err(|_| "Enter true or false.");
+        }
+        if decimal(original) {
+            return decimal(draft)
+                .then(|| EditKind::SetLiteralNumber(draft.into()))
+                .ok_or("Enter a finite number.");
+        }
+        match (tuple(original).as_slice(), tuple(draft).as_slice()) {
+            ([_, _], [x, y]) => Ok(EditKind::SetTuple2((*x).into(), (*y).into())),
+            ([_, _, _], [x, y, z]) => {
+                Ok(EditKind::SetTuple3((*x).into(), (*y).into(), (*z).into()))
+            }
+            ([_, _], _) => Err("Enter two numbers, such as (12.0, 24.0)."),
+            ([_, _, _], _) => Err("Enter three numbers, such as (1.0, 2.0, 3.0)."),
+            _ => Err("This property is not a literal."),
+        }
+    }
+}
+
+fn decimal(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-' | b'+'))
+        && value.parse::<f32>().is_ok_and(f32::is_finite)
+}
+
+fn tuple(value: &str) -> Vec<&str> {
+    let Some(body) = value.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return Vec::new();
+    };
+    let values: Vec<_> = body.split(',').map(str::trim).collect();
+    if values.iter().all(|v| decimal(v)) {
+        values
+    } else {
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,34 +202,17 @@ impl AuthoringUiState {
         session: &ForgeAppSession,
         memory: Option<&ProjectMemoryStore>,
     ) {
-        let prev_drafts: Vec<(SourceKey, String)> = self
-            .fields
-            .iter()
-            .map(|f| (f.key.clone(), f.draft.clone()))
-            .collect();
-
-        self.fields = session
-            .inspector
-            .as_ref()
-            .map(|ins| {
-                ins.properties
-                    .iter()
-                    .map(|p| {
-                        let existing_draft = prev_drafts
-                            .iter()
-                            .find(|(k, _)| k == &p.key)
-                            .map(|(_, d)| d.clone());
-                        InspectorFieldEntry {
-                            key: p.key.clone(),
-                            label: p.label.clone(),
-                            value_text: p.value_text.clone(),
-                            draft: existing_draft.unwrap_or_else(|| p.value_text.clone()),
-                            editable: p.editable,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let previous = std::mem::take(&mut self.fields);
+        self.force_refresh_inspector_drafts(session);
+        for field in &mut self.fields {
+            if let Some(prev) = previous
+                .iter()
+                .find(|f| f.key == field.key && f.value_text == field.value_text)
+            {
+                field.draft.clone_from(&prev.draft);
+                field.error.clone_from(&prev.error);
+            }
+        }
 
         if let Some(mem) = memory {
             self.preferences = mem.list().iter().map(|p| p.text.clone()).collect();
@@ -179,12 +226,18 @@ impl AuthoringUiState {
             .map(|ins| {
                 ins.properties
                     .iter()
-                    .map(|p| InspectorFieldEntry {
-                        key: p.key.clone(),
-                        label: p.label.clone(),
-                        value_text: p.value_text.clone(),
-                        draft: p.value_text.clone(),
-                        editable: p.editable,
+                    .map(|p| {
+                        let mut field = InspectorFieldEntry {
+                            key: p.key.clone(),
+                            label: p.label.clone(),
+                            value_text: p.value_text.clone(),
+                            draft: p.value_text.clone(),
+                            editable: p.editable,
+                            error: None,
+                        };
+                        field.editable =
+                            field.editable && field.edit_kind(&session.project).is_ok();
+                        field
                     })
                     .collect()
             })
@@ -199,64 +252,77 @@ pub fn build_proposal_diffs(
 ) -> Vec<ProposalFileDiff> {
     patches
         .iter()
-        .map(|patch| {
-            let asset_text = project
-                .asset_files
-                .get(&patch.rel_path)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok());
-            let old_text = project
-                .source_files
-                .get(&patch.rel_path)
-                .map(String::as_str)
-                .or(asset_text)
-                .unwrap_or("");
-            let mut lines = Vec::new();
-            match patch.kind {
-                FileEditKind::Create | FileEditKind::Modify => {
-                    let old_lines: Vec<&str> = old_text.lines().collect();
-                    let new_lines: Vec<&str> = patch.new_content.lines().collect();
-                    let max_len = old_lines.len().max(new_lines.len());
-                    for idx in 0..max_len {
-                        match (old_lines.get(idx), new_lines.get(idx)) {
-                            (Some(o), Some(n)) if o == n => {}
-                            (Some(o), Some(n)) => {
-                                lines.push(ProposalDiffLine {
-                                    prefix: '-',
-                                    text: (*o).to_string(),
-                                });
-                                lines.push(ProposalDiffLine {
-                                    prefix: '+',
-                                    text: (*n).to_string(),
-                                });
-                            }
-                            (Some(o), None) => lines.push(ProposalDiffLine {
-                                prefix: '-',
-                                text: (*o).to_string(),
-                            }),
-                            (None, Some(n)) => lines.push(ProposalDiffLine {
-                                prefix: '+',
-                                text: (*n).to_string(),
-                            }),
-                            (None, None) => {}
-                        }
-                        if lines.len() >= 12 {
-                            break;
-                        }
-                    }
-                    if lines.is_empty() && !new_lines.is_empty() {
-                        lines.push(ProposalDiffLine {
-                            prefix: '=',
-                            text: "(no text delta)".to_string(),
-                        });
-                    }
+        .map(|p| file_diff(project, &p.rel_path, p.new_content.as_bytes()))
+        .collect()
+}
+
+/// Review exactly what the validator staged. JSON patches and explicit asset
+/// declarations both end up in the asset list.
+pub(crate) fn build_changeset_diffs(
+    project: &ForgeProject,
+    changeset: &Changeset,
+) -> Vec<ProposalFileDiff> {
+    let mut diffs: Vec<_> = changeset
+        .edits
+        .iter()
+        .map(|e| file_diff(project, &e.rel_path, &e.new_bytes))
+        .chain(
+            changeset
+                .assets
+                .iter()
+                .map(|a| file_diff(project, &a.rel_path, &a.new_bytes)),
+        )
+        .collect();
+    // The compact AI bar shows only the first two diffs. Keep a replacement
+    // of live data visible even alongside several source files.
+    diffs.sort_by_key(|diff| diff.rel_path != forge_runtime::DEFAULT_APP_DATA_REL);
+    diffs
+}
+
+fn file_diff(project: &ForgeProject, path: &str, bytes: &[u8]) -> ProposalFileDiff {
+    let old = project
+        .source_files
+        .get(path)
+        .map(|s| s.as_bytes())
+        .or_else(|| project.asset_files.get(path).map(Vec::as_slice))
+        .unwrap_or_default();
+    let mut lines = Vec::new();
+    if let (Ok(old_text), Ok(new_text)) = (std::str::from_utf8(old), std::str::from_utf8(bytes)) {
+        let mut before = old_text.lines();
+        let mut after = new_text.lines();
+        while lines.len() < 12 {
+            let pair = (before.next(), after.next());
+            if pair == (None, None) {
+                break;
+            }
+            if pair.0 == pair.1 {
+                continue;
+            }
+            for (prefix, line) in [('-', pair.0), ('+', pair.1)] {
+                if let Some(text) = line {
+                    lines.push(ProposalDiffLine {
+                        prefix,
+                        text: text.into(),
+                    });
                 }
             }
-            ProposalFileDiff {
-                rel_path: patch.rel_path.clone(),
-                lines,
-            }
-        })
-        .collect()
+        }
+        if lines.is_empty() && !new_text.is_empty() {
+            lines.push(ProposalDiffLine {
+                prefix: '=',
+                text: "(no text delta)".into(),
+            });
+        }
+    } else {
+        lines.push(ProposalDiffLine {
+            prefix: '~',
+            text: format!("Binary asset ({} bytes → {} bytes)", old.len(), bytes.len()),
+        });
+    }
+    ProposalFileDiff {
+        rel_path: path.into(),
+        lines,
+    }
 }
 
 /// Discover interactive `CreationSlot` hooks present in a project's sources/handlers.
@@ -267,7 +333,10 @@ pub fn discover_project_slots(project: &ForgeProject) -> Vec<CreationSlot> {
 
     for entry in &project.source_index.entries {
         if let SourceEntryKind::Handler { msg } = &entry.kind {
-            if msg == "EnterGame" || msg == "FilterByFavorites" {
+            if matches!(
+                msg.as_str(),
+                "EnterGame" | "FilterByFavorites" | "FilterFavorites"
+            ) {
                 let target_kind = if msg == "EnterGame" {
                     "scene".to_string()
                 } else {

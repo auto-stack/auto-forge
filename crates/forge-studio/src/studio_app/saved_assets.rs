@@ -8,8 +8,7 @@ impl StudioRuntime {
         if project.asset_files.get(&rel) == Some(&bytes) {
             return;
         }
-        self.workbench
-            .note_asset_write(&project.revision, &rel, &bytes);
+        self.workbench.note_asset_write(project, &rel, &bytes);
         if rel.to_ascii_lowercase().ends_with(".png") {
             self.product_ui.sprite_cache_rev = u64::MAX;
         }

@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use tempfile::TempDir;
 
 const TOPDOWN_MAIN: &str = include_str!("../../../fixtures/plan003/topdown-2d/src/main.at");
@@ -38,41 +37,9 @@ fn text_runtime_lib() -> PathBuf {
     panic!("ac_text_runtime.lib not found");
 }
 
-fn forge_player_exe() -> &'static Path {
-    static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
-    PLAYER_BIN
-        .get_or_init(|| {
-            let exe_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().and_then(|d| d.parent()).map(Path::to_path_buf));
-            if let Some(debug_dir) = exe_dir {
-                let candidate = debug_dir.join("forge-player.exe");
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
-            let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let workspace_root = manifest_dir.join("../..").canonicalize().unwrap();
-            let status = Command::new("cargo")
-                .current_dir(&workspace_root)
-                .args(["build", "-p", "forge-player"])
-                .status()
-                .expect("spawn cargo build -p forge-player");
-            assert!(status.success(), "cargo build -p forge-player failed");
-
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| workspace_root.join("target"));
-            let bin = target_dir.join("debug/forge-player.exe");
-            assert!(
-                bin.is_file(),
-                "forge-player.exe missing at {}",
-                bin.display()
-            );
-            bin
-        })
-        .as_path()
-}
+#[path = "../../forge-studio/tests/common/mod.rs"]
+mod common;
+use common::ensure_player_exe;
 
 fn counter_addtwo_src() -> &'static str {
     r#"// Counter with AddTwo
@@ -260,7 +227,7 @@ fn walk_has_ext(dir: &Path, ext: &str) -> bool {
 #[test]
 fn v_bundle_ac_exe() {
     let tmp = TempDir::new().unwrap();
-    let player_bin = forge_player_exe().to_path_buf();
+    let player_bin = ensure_player_exe();
 
     // 1. Notes Favorites AC standalone .exe bundle
     let notes_pkg = export_widget_pkg(tmp.path(), "notes_ac", notes_bound_src());
@@ -346,7 +313,7 @@ fn v_bundle_ac_exe() {
 #[test]
 fn v_bundle_a2r_exe() {
     let tmp = TempDir::new().unwrap();
-    let player_bin = forge_player_exe().to_path_buf();
+    let player_bin = ensure_player_exe();
 
     // 1. Counter AddTwo A2R standalone .exe bundle
     let cnt_pkg = export_widget_pkg(tmp.path(), "counter_a2r", counter_addtwo_src());
@@ -429,7 +396,7 @@ fn v_bundle_a2r_exe() {
 #[test]
 fn v_bundle_cold_isolated() {
     let tmp = TempDir::new().unwrap();
-    let player_bin = forge_player_exe().to_path_buf();
+    let player_bin = ensure_player_exe();
 
     let td_pkg = export_topdown_pkg(tmp.path(), "isolated_td");
     let orig_bundle = tmp.path().join("orig_bundle");
@@ -479,7 +446,7 @@ fn v_bundle_cold_isolated() {
 #[test]
 fn v_bundle_gate_fault() {
     let tmp = TempDir::new().unwrap();
-    let player_bin = forge_player_exe().to_path_buf();
+    let player_bin = ensure_player_exe();
 
     // 1. Establish a working standalone bundle first.
     let valid_pkg = export_widget_pkg(tmp.path(), "valid_vill", village_bound_src());

@@ -124,6 +124,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                 Ok(OutputManifest {
                     format: "forge.output-product/1".into(),
                     project_id: pkg_manifest.project_id.clone(),
+                    publisher_id: pkg_manifest.publisher_id.clone(),
                     revision_seq: pkg_manifest.revision_seq,
                     backend: OutputBackend::Ac,
                     shape,
@@ -233,6 +234,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                 Ok(OutputManifest {
                     format: "forge.output-product/1".into(),
                     project_id: pkg_manifest.project_id.clone(),
+                    publisher_id: pkg_manifest.publisher_id.clone(),
                     revision_seq: pkg_manifest.revision_seq,
                     backend: OutputBackend::Ac,
                     shape,
@@ -294,6 +296,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
                 Ok(OutputManifest {
                     format: "forge.output-product/1".into(),
                     project_id: pkg_manifest.project_id.clone(),
+                    publisher_id: pkg_manifest.publisher_id.clone(),
                     revision_seq: pkg_manifest.revision_seq,
                     backend: OutputBackend::Ac,
                     shape,

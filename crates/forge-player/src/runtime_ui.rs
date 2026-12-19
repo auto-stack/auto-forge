@@ -6,11 +6,11 @@ mod input;
 use crate::autoui_theme::{contrast_fg_on, PlayerBoxStyle, PlayerThemeTokens};
 use crate::AppDataCheckpoint;
 use crate::{
-    check_non_blank_png, is_player_cell_solid, parse_player_cell_key, seed_app_data_path,
-    BundleUiPresentation, BundleWidgetNode, ColdAppDataStore, ColdCollectibleKind,
-    ColdDebugDrawState, ColdFxDrawState, ColdGameplay2dDrawState, ColdGameplay2dOutcome,
-    ColdRuntime, OutputBackend, PlayerError, PlayerSmokeReport, PlayerTileMapDoc, ProductShape,
-    SCENE3D_DEFAULT_EYE, SCENE3D_DEFAULT_PIXELS,
+    check_non_blank_png, is_player_cell_solid, parse_player_cell_key, BundleUiPresentation,
+    BundleWidgetNode, ColdAppDataStore, ColdCollectibleKind, ColdDebugDrawState, ColdFxDrawState,
+    ColdGameplay2dDrawState, ColdGameplay2dOutcome, ColdRuntime, OutputBackend, PlayerAppData,
+    PlayerError, PlayerSmokeReport, PlayerTileMapDoc, ProductShape, SCENE3D_DEFAULT_EYE,
+    SCENE3D_DEFAULT_PIXELS,
 };
 use agp::audio::AudioEngine;
 use agp::host::iced_surface::{IcedSurface, SurfaceChange, SurfaceElement, SurfaceUi};
@@ -1400,7 +1400,7 @@ pub(crate) struct OffscreenSmokeSpec {
     pub asset_licenses: BTreeMap<String, String>,
     pub ui_presentation: Option<BundleUiPresentation>,
     pub bundle_dir: PathBuf,
-    pub data_file: Option<PathBuf>,
+    pub app_data: PlayerAppData,
     pub send_messages: Vec<String>,
     pub app_actions: Vec<String>,
     pub input_script: Vec<(u32, u32, String)>,
@@ -1423,7 +1423,7 @@ pub(crate) fn run_offscreen_smoke_frames(
         asset_licenses,
         ui_presentation,
         bundle_dir,
-        data_file,
+        app_data: (app_data, app_checkpoint),
         send_messages,
         app_actions,
         input_script,
@@ -1433,8 +1433,6 @@ pub(crate) fn run_offscreen_smoke_frames(
         width,
         height,
     } = spec;
-    let app_data_path = seed_app_data_path(&bundle_dir, data_file.as_deref());
-    let (app_data, app_checkpoint) = AppDataCheckpoint::load(&app_data_path);
     let n = frames.max(1);
     let (sprite_handles, mut _audio) = load_bundle_media(&bundle_dir);
     let mut events_dispatched = Vec::new();
@@ -1755,7 +1753,7 @@ pub fn run_windowed(
     backend: OutputBackend,
     ui_presentation: Option<BundleUiPresentation>,
     bundle_dir: PathBuf,
-    data_file: Option<PathBuf>,
+    app_data: PlayerAppData,
     runtime: ColdRuntime,
     width: u32,
     height: u32,
@@ -1768,7 +1766,7 @@ pub fn run_windowed(
         backend,
         ui_presentation,
         bundle_dir,
-        data_file,
+        app_data,
         runtime,
         width,
         height,
@@ -1793,6 +1791,14 @@ struct Scene3dHudOverlay {
     gameplay_hud: Option<String>,
     gameplay_banner: Option<(String, bool)>,
     debug_hud: Option<String>,
+}
+
+// Play3dClock applies the shared catch-up limit after measuring the entire frame.
+fn scene_frame_dt(last_tick: &mut Option<Instant>, now: Instant) -> f32 {
+    last_tick
+        .replace(now)
+        .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+        .unwrap_or(crate::gameplay3d_cold::COLD_FIXED_PLAY3D_DT)
 }
 
 fn scene_debug(
@@ -1992,7 +1998,7 @@ struct WindowedPlayerApp {
     cam_target: Vec3,
     cam_dirty: bool,
     sprite_handles: BTreeMap<String, ImageHandle>,
-    app_data_path: PathBuf,
+    initial_app_data: Option<PlayerAppData>,
     _audio: AudioEngine,
     widget_input: input::WidgetInput,
     widget_redraw: WidgetRedraw,
@@ -2010,14 +2016,13 @@ impl WindowedPlayerApp {
         backend: OutputBackend,
         ui_presentation: Option<BundleUiPresentation>,
         bundle_dir: PathBuf,
-        data_file: Option<PathBuf>,
+        app_data: PlayerAppData,
         runtime: ColdRuntime,
         width: u32,
         height: u32,
         debug_overlay: bool,
     ) -> Self {
         let (sprite_handles, audio) = load_bundle_media(&bundle_dir);
-        let app_data_path = seed_app_data_path(&bundle_dir, data_file.as_deref());
         let default_eye = Vec3::from_array(SCENE3D_DEFAULT_EYE);
         let cam_dist = default_eye.length().max(1.0);
         let cam_pitch = (default_eye.y / cam_dist).asin();
@@ -2040,7 +2045,7 @@ impl WindowedPlayerApp {
             cam_target: Vec3::ZERO,
             cam_dirty: false,
             sprite_handles,
-            app_data_path,
+            initial_app_data: Some(app_data),
             _audio: audio,
             widget_input: input::WidgetInput::default(),
             widget_redraw: WidgetRedraw::default(),
@@ -2093,7 +2098,10 @@ impl ApplicationHandler for WindowedPlayerApp {
             return;
         };
 
-        let (app_data, app_checkpoint) = AppDataCheckpoint::load(&self.app_data_path);
+        let Some((app_data, app_checkpoint)) = self.initial_app_data.take() else {
+            event_loop.exit();
+            return;
+        };
         let gfx = match rt {
             ColdRuntime::Scene3d(scene) => {
                 let Ok(target) = WindowTarget::new(scene.runtime.gpu(), win.clone(), pw, ph) else {
@@ -2476,12 +2484,7 @@ impl ApplicationHandler for WindowedPlayerApp {
                         },
                         ColdRuntime::Scene3d(scene),
                     ) => {
-                        let now = Instant::now();
-                        let dt = self
-                            .last_tick
-                            .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05))
-                            .unwrap_or(1.0 / 60.0);
-                        self.last_tick = Some(now);
+                        let dt = scene_frame_dt(&mut self.last_tick, Instant::now());
                         if scene.has_gameplay() {
                             let _ = scene.step_gameplay(&self.pressed_keys, dt);
                         } else {
@@ -2769,6 +2772,31 @@ mod plan047_player {
 #[cfg(test)]
 mod plan046_player {
     use super::*;
+
+    #[test]
+    fn plan046_window_3d_uses_elapsed_time_and_six_step_limit() {
+        use crate::gameplay3d_cold::{ColdGameplay3dRuntime, ColdPlay3dWorld};
+        let mut world = ColdPlay3dWorld::new(Default::default(), Vec::new());
+        let mut game = ColdGameplay3dRuntime::from_doc(
+            serde_json::from_str(
+                r#"{"schema":"forge.gameplay3d.v1","title":"Clock","objective":"Wait"}"#,
+            )
+            .unwrap(),
+        );
+        let start = Instant::now();
+        let mut last = Some(start);
+        for frame in 1..=10 {
+            let dt = scene_frame_dt(&mut last, start + Duration::from_millis(frame * 100));
+            world.step_fixed(dt, [0.0; 2], false, &mut game);
+            assert_eq!(world.steps_total, frame * 6);
+        }
+        // Tiny redraw intervals must not be rounded up into an extra step.
+        for frame in 1..=20 {
+            let now = start + Duration::from_micros(1_000_000 + frame * 500);
+            world.step_fixed(scene_frame_dt(&mut last, now), [0.0; 2], false, &mut game);
+        }
+        assert_eq!(world.steps_total, 60);
+    }
 
     #[test]
     fn plan046_false_if_renders_else_and_live_text() {

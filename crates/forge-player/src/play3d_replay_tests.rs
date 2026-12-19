@@ -49,9 +49,33 @@ fn plan046_same_replay_at_different_refresh_rates() {
         )
     };
     let baseline = replay(60);
-    for hz in [30, 90, 120, 144] {
+    for hz in [10, 30, 90, 120, 144] {
         assert_eq!(replay(hz), baseline, "at {hz} Hz");
     }
+}
+
+#[test]
+fn plan046_held_jump_stays_grounded_after_landing_until_a_new_press() {
+    let (mut world, mut game) = replay_world();
+    let dt = 1.0 / 60.0;
+    advance(&mut world, &mut game, dt, [0.0; 2], true);
+    assert!(world.velocity[1] > 0.0);
+    let mut landed = false;
+    for _ in 1..120 {
+        advance(&mut world, &mut game, dt, [0.0; 2], true);
+        if landed {
+            assert!(world.grounded, "holding jump caused a second takeoff");
+        }
+        landed |= world.grounded;
+    }
+    assert!(landed);
+
+    // Release, then tap across a render frame with no physics tick.
+    advance(&mut world, &mut game, dt, [0.0; 2], false);
+    advance(&mut world, &mut game, dt / 2.0, [0.0; 2], true);
+    assert!(world.grounded);
+    advance(&mut world, &mut game, dt / 2.0, [0.0; 2], false);
+    assert!(world.velocity[1] > 0.0);
 }
 
 #[test]

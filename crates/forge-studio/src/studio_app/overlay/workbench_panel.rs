@@ -136,6 +136,7 @@ impl StudioOverlayUi {
                                     .padding([4, 2]),
                                 container(
                                     text_editor(&self.source_editor.0)
+                                        .id(Id::from("source-editor-focus"))
                                         .highlight_with::<AtSyntaxHighlighter>(
                                             (),
                                             at_highlight_format

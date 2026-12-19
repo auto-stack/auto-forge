@@ -239,6 +239,31 @@ fn acquire_writer(root: &Path) -> Result<fs::File, ProjectError> {
     Ok(lock)
 }
 
+/// The display name may be shared by independent projects. Issue a stable,
+/// opaque publisher ID on first export, outside source history and undo.
+pub(crate) fn publisher_id(root: &Path) -> Result<String, ProjectError> {
+    let _lock = acquire_writer(root)?;
+    if has_pending_journal(root) {
+        return Err(ProjectError::RecoveryRequired);
+    }
+    let path = forge_dir(root).join("publisher-id");
+    if is_reparse_or_symlink(&path)? {
+        return Err(ProjectError::SymlinkEscape(path.display().to_string()));
+    }
+    let mut seed = [0u8; 32];
+    if path.try_exists()? {
+        seed = fs::read(&path)?
+            .try_into()
+            .map_err(|_| ProjectError::ExternalModification {
+                rel_path: ".forge/publisher-id".into(),
+            })?;
+    } else {
+        getrandom::fill(&mut seed).map_err(|e| std::io::Error::other(e.to_string()))?;
+        write_atomic(&path, &seed)?;
+    }
+    Ok(sha256_hex(&seed))
+}
+
 fn check_fault(fault: Option<PublishFault>, index: usize, path: &str) -> Result<(), ProjectError> {
     if fault == Some(PublishFault::FailAtFile(index)) {
         return Err(ProjectError::PublishFailed {

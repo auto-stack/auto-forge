@@ -226,6 +226,7 @@ pub struct StudioOverlayUi {
     pub source_editor: SourceEditorContent,
     pub export_modal: ExportModalState,
     pub export_status: String,
+    pub surface_error: Option<String>,
     pub inspector_open: bool,
     pub settings_open: bool,
     pub studios_menu_open: bool,
@@ -264,6 +265,7 @@ impl Default for StudioOverlayUi {
             source_editor: SourceEditorContent::default(),
             export_modal: ExportModalState::default(),
             export_status: String::new(),
+            surface_error: None,
             inspector_open: false,
             settings_open: false,
             studios_menu_open: false,
@@ -513,6 +515,16 @@ impl SurfaceUi for StudioOverlayUi {
         };
 
         let mut root = column![].width(Length::Fill).height(Length::Fill);
+        if let Some(error) = self.surface_error.as_deref() {
+            let t = tokens.clone();
+            root = root.push(
+                container(text(error).size(14).color(tokens.error))
+                    .padding(10)
+                    .width(Length::Fill)
+                    .id(Id::from("studio-error"))
+                    .style(move |_| t.surface_panel()),
+            );
+        }
         if self.command_open || self.has_pending_preview {
             root = root.push(self.commands(&tokens));
         }

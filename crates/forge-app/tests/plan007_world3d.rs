@@ -1,4 +1,7 @@
-use forge_agent::{CancelToken, ProviderReply, RealHttpProvider, ReplayProvider, ReplayStep};
+use forge_agent::{
+    AgentError, CancelToken, Proposal, ProposalFilePatch, ProviderReply, RealHttpProvider,
+    ReplayProvider, ReplayStep, TargetScope,
+};
 use forge_app::world3d::{
     init_dusk_island_project, reopen_world3d_project, World3dAppError, World3dCoordinator,
 };
@@ -6,7 +9,7 @@ use forge_app::{
     CreationRequest, InteractionMode, ProjectMemoryStore, PrototypeCoordinator, PrototypeKind,
     RecentProjectsStore, TemplateRegistry,
 };
-use forge_project::{ForgeProject, PublishFault, SourceKey};
+use forge_project::{FileEditKind, ForgeProject, PublishFault, SourceKey};
 use forge_runtime::world3d::{
     CameraControlInput, UiOverlayRect, World3dError, World3dInstance, World3dOwnerTracker,
     World3dPickOutcome, World3dSession, LIGHTHOUSE_MESH_ASSET_REL,
@@ -435,6 +438,123 @@ fn v_world_edit() {
 
     assert_eq!(tracker.snapshot().active_viewports, 0);
     assert_eq!(tracker.snapshot().active_assets, 0);
+}
+
+#[test]
+fn lighting_edit_only_authorizes_the_two_scene_model_fields() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("private.at"), "// unrelated source").unwrap();
+    let tracker = World3dOwnerTracker::new();
+    let (mut session, world) = init_dusk_island_project(tmp.path(), false, &tracker).unwrap();
+    session.set_mode(InteractionMode::Edit);
+    assert!(session.project.source_files.contains_key("private.at"));
+    let mut coord = World3dCoordinator::new();
+    coord.max_repair_attempts = 0;
+    let propose = |content: String| {
+        let provider = ReplayProvider::new(vec![ReplayStep::Dynamic(Box::new(
+            move |job_id, ctx, _| {
+                let TargetScope::ExplicitCollection {
+                    keys,
+                    confirmed: true,
+                } = &ctx.scope
+                else {
+                    panic!("expected explicit light fields")
+                };
+                assert_eq!(keys.len(), 2);
+                assert_eq!(ctx.authorized_files.len(), 1);
+                assert!(ctx.authorized_files.contains_key("src/front/app.at"));
+                Ok(ProviderReply::Proposed(Proposal {
+                    job_id: job_id.into(),
+                    base_revision: ctx.base_revision.clone(),
+                    context_hash: ctx.context_hash.clone(),
+                    scope: ctx.scope.clone(),
+                    edits: vec![ProposalFilePatch {
+                        rel_path: "src/front/app.at".into(),
+                        kind: FileEditKind::Modify,
+                        new_content: content.clone(),
+                    }],
+                    assets: vec![],
+                    explanation: "Warm the sunset".into(),
+                    requested_tools: vec![],
+                    requested_grants: vec![],
+                }))
+            },
+        ))]);
+        coord.propose_lighting_edit(
+            &session,
+            &provider,
+            "将夕阳调暖",
+            &tracker,
+            &CancelToken::new(),
+        )
+    };
+    let original = &session.project.source_files["src/front/app.at"];
+    let warmer = original
+        .replace("255,165,110", "255,140,75")
+        .replace("sunset_sun_warmth int = 60", "sunset_sun_warmth int = 100");
+    for invalid in [
+        warmer.replace("dusk-horizon", "other-sky"),
+        warmer.replace("lighthouse_b_height int = 2", "lighthouse_b_height int = 5"),
+    ] {
+        assert!(matches!(
+            propose(invalid),
+            Err(World3dAppError::Agent(AgentError::ScopeViolation(_)))
+        ));
+    }
+    let pending = propose(warmer).unwrap();
+    assert_eq!(pending.diff.target_instance.as_deref(), Some("sunset_sun"));
+    assert_eq!(pending.diff.field_diffs.len(), 2);
+    let sun = &pending.candidate_world.scene.sunset_sun;
+    assert_eq!(sun.color_rgb, [255, 140, 75]);
+    assert_eq!(sun.warmth, 100);
+    pending.cancel();
+    assert_eq!(world.scene.sunset_sun.warmth, 60);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("src/front/app.at")).unwrap(),
+        *original
+    );
+    assert_eq!(tracker.snapshot().active_viewports, 1);
+}
+
+#[test]
+fn lighting_edit_rejects_invalid_bindings_before_provider_dispatch() {
+    let tmp = TempDir::new().unwrap();
+    let tracker = World3dOwnerTracker::new();
+    let (mut session, _world) = init_dusk_island_project(tmp.path(), false, &tracker).unwrap();
+    session.set_mode(InteractionMode::Edit);
+    let coord = World3dCoordinator::new();
+    let provider = ReplayProvider::new(vec![]);
+    let index = session.project.source_index.clone();
+    let color = index
+        .entries
+        .iter()
+        .position(|entry| entry.key.member_path == ["model", "sunset_sun_color"])
+        .unwrap();
+    for invalid in ["missing", "ambiguous", "read-only"] {
+        let mut bad = index.clone();
+        match invalid {
+            "missing" => {
+                bad.entries.remove(color);
+            }
+            "ambiguous" => bad.entries.push(index.entries[color].clone()),
+            _ => bad.entries[color].readonly_reason = Some("read-only light".into()),
+        }
+        session.project.source_index = bad;
+        assert!(
+            matches!(
+                coord.propose_lighting_edit(
+                    &session,
+                    &provider,
+                    "将夕阳调暖",
+                    &tracker,
+                    &CancelToken::new()
+                ),
+                Err(World3dAppError::Agent(AgentError::ScopeViolation(_)))
+            ),
+            "{invalid}"
+        );
+    }
+    assert!(provider.recorded_prompts.lock().unwrap().is_empty());
 }
 
 #[test]

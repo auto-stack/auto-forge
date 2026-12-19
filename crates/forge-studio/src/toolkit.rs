@@ -105,7 +105,8 @@ impl StudioOverlayUi {
     }
     pub fn visible(&self) -> bool {
         self.mode != InteractionMode::Play
-            && (self.command_open
+            && (self.surface_error.is_some()
+                || self.command_open
                 || self.has_selection
                 || self.has_pending_preview
                 || self.workbench.open
@@ -114,6 +115,7 @@ impl StudioOverlayUi {
     }
     pub fn compact_tools(&self) -> bool {
         self.has_selection
+            && self.surface_error.is_none()
             && !self.command_open
             && !self.inspector_visible()
             && !self.ai_visible()

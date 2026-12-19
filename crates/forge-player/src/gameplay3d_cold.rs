@@ -165,12 +165,7 @@ impl ColdPlay3dWorld {
                 gp.step(COLD_FIXED_PLAY3D_DT, self.pos);
                 continue;
             }
-            self.step_one_tick(
-                COLD_FIXED_PLAY3D_DT,
-                move_input,
-                jump_pressed,
-                gp.active_checkpoint,
-            );
+            self.step_one_tick(COLD_FIXED_PLAY3D_DT, move_input, gp.active_checkpoint);
             self.steps_total += 1;
             self.update_camera_follow(0.18);
             let ev = gp.step(COLD_FIXED_PLAY3D_DT, self.pos);
@@ -318,13 +313,7 @@ impl ColdPlay3dWorld {
         })
     }
 
-    fn step_one_tick(
-        &mut self,
-        dt: f32,
-        move_input: [f32; 2],
-        jump_pressed: bool,
-        respawn_pos: [f32; 3],
-    ) {
+    fn step_one_tick(&mut self, dt: f32, move_input: [f32; 2], respawn_pos: [f32; 3]) {
         let mut in_len = (move_input[0] * move_input[0] + move_input[1] * move_input[1]).sqrt();
         let (mx, my) = if in_len > 1e-4 {
             if in_len < 1.0 {
@@ -359,8 +348,7 @@ impl ColdPlay3dWorld {
             self.coyote_timer = (self.coyote_timer - dt).max(0.0);
         }
 
-        let jump_trigger = self.clock.take_jump();
-        if (jump_trigger || (jump_pressed && self.grounded)) && self.coyote_timer > 0.0 {
+        if self.clock.take_jump() && (self.grounded || self.coyote_timer > 0.0) {
             self.velocity[1] = self.config.jump_speed;
             self.grounded = false;
             self.coyote_timer = 0.0;

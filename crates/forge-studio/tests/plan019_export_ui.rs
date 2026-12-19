@@ -2,9 +2,8 @@ use forge_studio::{StudioCompositor, StudioRuntime, StudioScriptAction};
 use iced_wgpu::core::mouse;
 use iced_wgpu::core::widget::Id;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
 use tempfile::TempDir;
 
 fn counter_src() -> &'static str {
@@ -52,40 +51,8 @@ fn unbound_slot_src() -> &'static str {
 "#
 }
 
-fn forge_player_exe() -> &'static Path {
-    static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
-    PLAYER_BIN
-        .get_or_init(|| {
-            if let Some(candidate) = std::env::current_exe()
-                .ok()
-                .and_then(|p| {
-                    p.parent()
-                        .and_then(|d| d.parent())
-                        .map(|d| d.join("forge-player.exe"))
-                })
-                .filter(|p| p.is_file())
-            {
-                return candidate;
-            }
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap();
-            let status = Command::new("cargo")
-                .current_dir(&root)
-                .args(["build", "-p", "forge-player"])
-                .status()
-                .expect("build forge-player");
-            assert!(status.success(), "cargo build -p forge-player failed");
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join("target"));
-            let bin = target_dir.join("debug/forge-player.exe");
-            assert!(bin.is_file(), "forge-player.exe missing");
-            bin
-        })
-        .as_path()
-}
+mod common;
+use common::ensure_player_exe;
 
 fn assert_png_non_blank(png_path: &Path) {
     let bytes = fs::read(png_path).expect("read smoke PNG");
@@ -104,7 +71,7 @@ fn assert_png_non_blank(png_path: &Path) {
 
 #[test]
 fn v_studio_one_click_bundle_ui() {
-    let player_bin = forge_player_exe().to_path_buf();
+    let player_bin = ensure_player_exe();
 
     // Part A: Unbound CreationSlot blocks export in UI with clear diagnostic & zero writes.
     {

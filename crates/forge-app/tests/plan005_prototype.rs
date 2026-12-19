@@ -96,6 +96,49 @@ fn replay_proposal_for(
 }
 
 #[test]
+fn plan043_prototype_only_unchanged_assets_inherit_the_template_license() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("workspace");
+    fs::create_dir(&ws).unwrap();
+    let req = CreationRequest {
+        request_id: "license-provenance".into(),
+        kind: PrototypeKind::App,
+        prompt_draft: "Create a notes app".into(),
+        target_root: ws.join("notes"),
+        authorized_workspace_root: ws,
+        template_id: TemplateRegistry::launcher_default_id_for(PrototypeKind::App).into(),
+    };
+    let provider = ReplayProvider::new(vec![ReplayStep::Dynamic(Box::new(|id, ctx, _| {
+        let mut proposal = replay_proposal_for(id, ctx, "My notes", "ocean");
+        proposal.edits.push(ProposalFilePatch {
+            rel_path: "app_data.json".into(),
+            kind: FileEditKind::Modify,
+            new_content: r#"{"schema":"forge.app_data.v1","kv":{"theme":"ocean"}}"#.into(),
+        });
+        proposal.assets.push(ProposalAssetDecl {
+            rel_path: "assets/extra.json".into(),
+            bytes: b"{}".to_vec(),
+            license: "BSD-3-Clause".into(),
+        });
+        Ok(ProviderReply::Proposed(proposal))
+    }))]);
+    let mut coordinator = PrototypeCoordinator::default();
+    coordinator
+        .submit_prototype(&req, &provider, &CancelToken::new())
+        .unwrap();
+    let mut recents = RecentProjectsStore::open(tmp.path().join("recent.json")).unwrap();
+    coordinator
+        .accept_prototype(&req.request_id, None, &mut recents)
+        .unwrap()
+        .close();
+    let reopened = reopen_ordinary_project(&req.target_root).unwrap();
+    let licenses = reopened.asset_licenses().unwrap();
+    assert_eq!(licenses["assets/logo.png"], "MIT");
+    assert_eq!(licenses["app_data.json"], "NOASSERTION");
+    assert_eq!(licenses["assets/extra.json"], "BSD-3-Clause");
+}
+
+#[test]
 fn v_start_app() {
     // Verify updated Studio Shell + New Project launcher (`apps/forge/src/front/app.at`) compiles.
     let shell_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

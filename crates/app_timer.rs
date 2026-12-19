@@ -123,6 +123,25 @@ pub struct AppDataCheckpoint {
 }
 
 impl AppDataCheckpoint {
+    /// App startup must surface invalid data before the first action or timer tick.
+    /// A separate data file inherits a validated seed only when it does not exist.
+    pub fn load_for_app(path: &Path, seed: Option<&Path>) -> Result<(AppDataStore, Self), String> {
+        let (data, mut checkpoint) = Self::load(path);
+        let missing = checkpoint
+            .baseline
+            .as_ref()
+            .map_err(Clone::clone)?
+            .is_none();
+        if let Some(seed) = seed.filter(|s| missing && *s != path) {
+            let (initial, source) = Self::load(seed);
+            if let Some(bytes) = source.baseline? {
+                checkpoint.baseline = Ok(Some(save_atomic(path, None, bytes)?));
+                return Ok((initial, checkpoint));
+            }
+        }
+        Ok((data, checkpoint))
+    }
+
     pub fn load(path: &Path) -> (AppDataStore, Self) {
         let mut baseline = read_existing(path);
         let data = match &baseline {
@@ -177,7 +196,9 @@ impl AppDataCheckpoint {
             return Ok(());
         }
         let baseline = self.baseline.as_ref().map_err(Clone::clone)?;
-        let bytes = save_atomic(&self.path, baseline.as_deref(), data)?;
+        let bytes =
+            serde_json::to_vec_pretty(data).map_err(|e| format!("Serialize app data: {e}"))?;
+        let bytes = save_atomic(&self.path, baseline.as_deref(), bytes)?;
         self.baseline = Ok(Some(bytes));
         self.dirty = false;
         self.elapsed = 0.0;
@@ -193,13 +214,8 @@ fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-fn save_atomic(
-    path: &Path,
-    expected: Option<&[u8]>,
-    data: &AppDataStore,
-) -> Result<Vec<u8>, String> {
+fn save_atomic(path: &Path, expected: Option<&[u8]>, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let bytes = serde_json::to_vec_pretty(data).map_err(|e| format!("Serialize app data: {e}"))?;
     let current = read_existing(path)?;
     if current.as_deref() == Some(bytes.as_slice()) {
         return Ok(bytes);
@@ -316,6 +332,37 @@ mod tests {
         checkpoint.flush(&data).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"newer data");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn plan047_app_startup_validates_data_before_seeding_or_saving() {
+        let seed = test_file("seed");
+        let path = test_file("copy");
+        let (defaults, _) = AppDataCheckpoint::load_for_app(&path, Some(&seed)).unwrap();
+        assert_eq!(defaults, AppDataStore::default());
+        assert!(!path.exists());
+        fs::write(&seed, b"invalid").unwrap();
+        let error = AppDataCheckpoint::load_for_app(&path, Some(&seed)).unwrap_err();
+        assert!(error.contains(&seed.display().to_string()));
+        assert!(!path.exists());
+
+        let bytes = br#"{"schema":"forge.app_data.v1","kv":{"search":"seed"}}"#;
+        fs::write(&seed, bytes).unwrap();
+        let (mut data, mut checkpoint) =
+            AppDataCheckpoint::load_for_app(&path, Some(&seed)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        data.set_str("search", "local");
+        checkpoint.save_changes(&data).unwrap();
+        fs::write(&seed, b"bad seed").unwrap();
+        let (local, _) = AppDataCheckpoint::load_for_app(&path, Some(&seed)).unwrap();
+        assert_eq!(local, data);
+        let newer = br#"{"schema":"forge.app_data.v2"}"#;
+        fs::write(&path, newer).unwrap();
+        let error = AppDataCheckpoint::load_for_app(&path, Some(&seed)).unwrap_err();
+        assert!(error.contains(&path.display().to_string()));
+        assert_eq!(fs::read(&path).unwrap(), newer);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(seed).unwrap();
     }
 
     #[test]

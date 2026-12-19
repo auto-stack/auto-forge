@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use tempfile::TempDir;
 
 const TOPDOWN_MAIN: &str = include_str!("../../../fixtures/plan003/topdown-2d/src/main.at");
@@ -165,42 +164,9 @@ fn workspace_root() -> PathBuf {
         .unwrap()
 }
 
-fn forge_player_exe() -> &'static Path {
-    static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
-    PLAYER_BIN
-        .get_or_init(|| {
-            if let Some(candidate) = std::env::current_exe()
-                .ok()
-                .and_then(|p| {
-                    p.parent()
-                        .and_then(|d| d.parent())
-                        .map(|d| d.join("forge-player.exe"))
-                })
-                .filter(|p| p.is_file())
-            {
-                return candidate;
-            }
-            let root = workspace_root();
-            let status = Command::new("cargo")
-                .current_dir(&root)
-                .args(["build", "-p", "forge-player"])
-                .status()
-                .expect("spawn cargo build -p forge-player");
-            assert!(status.success(), "cargo build -p forge-player failed");
-
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join("target"));
-            let bin = target_dir.join("debug/forge-player.exe");
-            assert!(
-                bin.is_file(),
-                "forge-player.exe missing at {}",
-                bin.display()
-            );
-            bin
-        })
-        .as_path()
-}
+#[path = "../../forge-studio/tests/common/mod.rs"]
+mod common;
+use common::ensure_player_exe;
 
 fn assert_png_non_blank(png_path: &Path) {
     let bytes = fs::read(png_path).expect("read smoke PNG");
@@ -284,7 +250,7 @@ fn v_player_windowed_widget_smoke() {
             simulate_publish_fault: false,
         },
         product_name: "CounterApp".into(),
-        player_exe_path: forge_player_exe().to_path_buf(),
+        player_exe_path: ensure_player_exe(),
         bundle_root: bundle_dir.clone(),
     })
     .unwrap();
@@ -388,7 +354,7 @@ fn v_player_windowed_topdown_smoke() {
                 simulate_publish_fault: false,
             },
             product_name: name.into(),
-            player_exe_path: forge_player_exe().to_path_buf(),
+            player_exe_path: ensure_player_exe(),
             bundle_root: bundle_dir.clone(),
         })
         .unwrap();
@@ -467,7 +433,7 @@ fn v_player_windowed_scene3d_smoke() {
             simulate_publish_fault: false,
         },
         product_name: "DualBeacon3D".into(),
-        player_exe_path: forge_player_exe().to_path_buf(),
+        player_exe_path: ensure_player_exe(),
         bundle_root: bundle_dir.clone(),
     })
     .unwrap();

@@ -167,7 +167,7 @@ impl StudioOverlayUi {
                 inspector_col = inspector_col.push(text(format!("{k} = {v}")).size(12));
             }
         } else {
-            for (idx, field) in self.authoring.fields.iter().take(6).enumerate() {
+            for (idx, field) in self.authoring.fields.iter().enumerate() {
                 if field.editable {
                     let ti = tokens.clone();
                     let tb = tokens.clone();
@@ -200,6 +200,12 @@ impl StudioOverlayUi {
                 } else {
                     inspector_col = inspector_col
                         .push(text(format!("{} = {}", field.label, field.value_text)).size(12));
+                }
+                if let Some(error) = &field.error {
+                    inspector_col = inspector_col.push(
+                        container(text(error).size(12).color(tokens.error))
+                            .id(Id::from(format!("inspector-error-{idx}"))),
+                    );
                 }
             }
         }

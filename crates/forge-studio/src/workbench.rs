@@ -84,6 +84,7 @@ pub struct WorkbenchAssetEntry {
 #[derive(Debug)]
 struct ProjectSnapshot {
     root: PathBuf,
+    load_generation: u64,
     revision: ProjectRevision,
     asset_count: usize,
     generations: BTreeMap<String, u64>,
@@ -93,7 +94,7 @@ struct ProjectSnapshot {
 /// This display-only digest must never change the revision used for licensing.
 #[derive(Clone, Debug)]
 struct AssetWrite {
-    project_id: String,
+    load_generation: u64,
     seq: u64,
     base_digest: Option<String>,
     digest: String,
@@ -113,10 +114,30 @@ struct WorkbenchCache {
     asset_hashes: usize,
 }
 
+/// The editor may outlive several refreshes of the file list. Keep the
+/// source identity that produced its buffer until the draft is resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditorBase {
+    root: PathBuf,
+    rel_path: String,
+    sha256: String,
+}
+
+impl EditorBase {
+    fn capture(project: &ForgeProject, rel_path: &str) -> Option<Self> {
+        Some(Self {
+            root: project.roots.root.clone(),
+            rel_path: rel_path.to_owned(),
+            sha256: project.revision.files.get(rel_path)?.clone(),
+        })
+    }
+}
+
 /// Complete state of the collapsible left Workbench drawer.
 #[derive(Clone, Debug)]
 pub struct WorkbenchUiState {
     cache: WorkbenchCache,
+    editor_base: Option<EditorBase>,
     pub open: bool,
     pub tab: WorkbenchTab,
     pub files: Vec<WorkbenchFileEntry>,
@@ -155,6 +176,7 @@ impl Default for WorkbenchUiState {
     fn default() -> Self {
         Self {
             cache: WorkbenchCache::default(),
+            editor_base: None,
             open: false,
             tab: WorkbenchTab::Files,
             files: Vec::new(),
@@ -247,7 +269,8 @@ fn collect_widget_hierarchy(
 }
 
 impl WorkbenchUiState {
-    pub fn note_asset_write(&mut self, revision: &ProjectRevision, rel: &str, bytes: &[u8]) {
+    pub fn note_asset_write(&mut self, project: &ForgeProject, rel: &str, bytes: &[u8]) {
+        let revision = &project.revision;
         #[cfg(test)]
         {
             self.cache.asset_hashes += 1;
@@ -260,7 +283,7 @@ impl WorkbenchUiState {
             writes.insert(
                 rel.to_owned(),
                 AssetWrite {
-                    project_id: revision.project_id.clone(),
+                    load_generation: project.load_generation,
                     seq: revision.seq,
                     base_digest: revision.assets.get(rel).cloned(),
                     digest,
@@ -280,17 +303,18 @@ impl WorkbenchUiState {
                 && p.revision.schema_id == rev.schema_id
         });
         if previous.is_some() && same_project.is_none() {
-            self.cache.writes = Arc::default();
             self.tracked_generations.clear();
             self.last_imported_rel = None;
         }
         // Reopening after an external edit can change digests without advancing seq.
         let same_files = same_project.is_some_and(|p| p.revision.files == rev.files);
         let same_seq = same_project.is_some_and(|p| p.revision.seq == rev.seq);
+        let same_load = same_project.is_some_and(|p| p.load_generation == project.load_generation);
         let same_generations =
             same_project.is_some_and(|p| p.generations == self.tracked_generations);
         let same_assets = !self.cache.assets_dirty
-            && (same_seq || self.cache.writes.is_empty())
+            // A reload can restore the original bytes at the very same revision.
+            && ((same_seq && same_load) || self.cache.writes.is_empty())
             && same_project.is_some_and(|p| {
                 p.asset_count == project.asset_files.len() && p.revision.assets == rev.assets
             });
@@ -300,7 +324,7 @@ impl WorkbenchUiState {
         if !same_files {
             self.rebuild_files(project);
         } else if !same_seq && !self.editor_dirty {
-            // Undo/redo may discard an editor draft even on an asset-only revision.
+            // Keep a clean editor synchronized across asset-only revisions.
             if let Some(source) = self
                 .editor_rel_path
                 .as_ref()
@@ -321,6 +345,7 @@ impl WorkbenchUiState {
         }
         self.cache.snapshot = Some(Arc::new(ProjectSnapshot {
             root: project.roots.root.clone(),
+            load_generation: project.load_generation,
             revision: rev.clone(),
             asset_count: project.asset_files.len(),
             generations: self.tracked_generations.clone(),
@@ -364,6 +389,7 @@ impl WorkbenchUiState {
             self.selected_file_idx = 0;
             if !self.editor_dirty {
                 self.editor_rel_path = None;
+                self.editor_base = None;
                 self.editor_buffer.clear();
             }
         } else {
@@ -378,10 +404,7 @@ impl WorkbenchUiState {
             }
             if !self.editor_dirty {
                 let target_rel = files[self.selected_file_idx].rel_path.clone();
-                if let Some(text) = project.source_files.get(&target_rel) {
-                    self.editor_rel_path = Some(target_rel);
-                    self.editor_buffer = text.clone();
-                }
+                self.load_editor_source(project, target_rel);
             }
         }
         self.files = files;
@@ -395,7 +418,7 @@ impl WorkbenchUiState {
         let rev = &project.revision;
         let writes = Arc::make_mut(&mut self.cache.writes);
         writes.retain(|rel, w| {
-            w.project_id == rev.project_id
+            w.load_generation == project.load_generation
                 && w.seq == rev.seq
                 && w.base_digest.as_ref() == rev.assets.get(rel)
                 && project.asset_files.contains_key(rel)
@@ -418,7 +441,7 @@ impl WorkbenchUiState {
                 &writes
                     .entry(rel.clone())
                     .or_insert_with(|| AssetWrite {
-                        project_id: rev.project_id.clone(),
+                        load_generation: project.load_generation,
                         seq: rev.seq,
                         base_digest: None,
                         digest: sha256_bytes_hex(bytes),
@@ -666,6 +689,17 @@ impl WorkbenchUiState {
             .collect();
     }
 
+    fn load_editor_source(&mut self, project: &ForgeProject, rel_path: String) {
+        self.editor_base = EditorBase::capture(project, &rel_path);
+        self.editor_buffer = project
+            .source_files
+            .get(&rel_path)
+            .cloned()
+            .unwrap_or_default();
+        self.editor_rel_path = Some(rel_path);
+        self.editor_dirty = false;
+    }
+
     pub fn select_file(&mut self, project: &ForgeProject, idx: usize) {
         self.sync_from_project(project);
         if self.editor_dirty {
@@ -676,10 +710,7 @@ impl WorkbenchUiState {
             return;
         };
         self.selected_file_idx = idx;
-        let rel = entry.rel_path.clone();
-        self.editor_rel_path = Some(rel.clone());
-        self.editor_buffer = project.source_files.get(&rel).cloned().unwrap_or_default();
-        self.editor_dirty = false;
+        self.load_editor_source(project, entry.rel_path.clone());
         self.editor_focus_line = None;
         self.editor_error = None;
     }
@@ -690,10 +721,8 @@ impl WorkbenchUiState {
     }
 
     pub fn revert_editor(&mut self, project: &ForgeProject) {
-        if let Some(rel) = self.editor_rel_path.as_deref() {
-            if let Some(orig) = project.source_files.get(rel) {
-                self.editor_buffer = orig.clone();
-            }
+        if let Some(rel) = self.editor_rel_path.clone() {
+            self.load_editor_source(project, rel);
         }
         self.editor_dirty = false;
         self.editor_error = None;
@@ -708,13 +737,20 @@ impl WorkbenchUiState {
         if session.dispatcher.mode == InteractionMode::Play {
             return Err(ForgeAppError::DisallowedInPlayMode);
         }
+        if !self.editor_dirty {
+            return Ok(false);
+        }
         // A scripted edit can precede the first layout of the drawer.
-        if self.editor_dirty && self.editor_rel_path.is_none() && self.cache.snapshot.is_none() {
+        if self.editor_rel_path.is_none() && self.cache.snapshot.is_none() {
             self.sync_from_project(&session.project);
             self.editor_rel_path = self
                 .files
                 .get(self.selected_file_idx)
                 .map(|file| file.rel_path.clone());
+            self.editor_base = self
+                .editor_rel_path
+                .as_deref()
+                .and_then(|rel| EditorBase::capture(&session.project, rel));
         }
         let Some(rel_path) = self.editor_rel_path.clone() else {
             self.editor_error = Some("No source file selected.".to_string());
@@ -726,6 +762,17 @@ impl WorkbenchUiState {
                 reason: ".forge metadata files are never editable as source".into(),
             }));
         }
+        let Some(base) = self.editor_base.as_ref().filter(|base| {
+            base.root == session.project.roots.root
+                && base.rel_path == rel_path
+                && session.project.revision.files.get(&rel_path) == Some(&base.sha256)
+        }) else {
+            self.editor_status.clear();
+            self.editor_error = Some(format!(
+                "{rel_path} changed since editing began. Your draft is preserved. Copy it before reverting to the current source."
+            ));
+            return Ok(false);
+        };
 
         let mut candidate_files = session.project.source_files.clone();
         candidate_files.insert(rel_path.clone(), self.editor_buffer.clone());
@@ -805,24 +852,14 @@ impl WorkbenchUiState {
             }
         }
 
-        let expected_base_sha = session
-            .project
-            .source_files
-            .get(&rel_path)
-            .map(|s| sha256_bytes_hex(s.as_bytes()));
-        let kind = if expected_base_sha.is_some() {
-            FileEditKind::Modify
-        } else {
-            FileEditKind::Create
-        };
         let new_bytes = self.editor_buffer.as_bytes().to_vec();
         let cs = Changeset {
             base_revision: session.project.revision.clone(),
             edits: vec![FileEdit {
                 rel_path: rel_path.clone(),
-                kind,
+                kind: FileEditKind::Modify,
                 new_bytes,
-                expected_base_sha,
+                expected_base_sha: Some(base.sha256.clone()),
             }],
             assets: Vec::new(),
             description: format!("Manual source edit `{rel_path}`"),
@@ -869,13 +906,7 @@ impl WorkbenchUiState {
         let same_unsaved_file =
             self.editor_dirty && self.editor_rel_path.as_deref() == Some(diag.rel_path.as_str());
         if !same_unsaved_file {
-            self.editor_rel_path = Some(diag.rel_path.clone());
-            self.editor_buffer = project
-                .source_files
-                .get(&diag.rel_path)
-                .cloned()
-                .unwrap_or_default();
-            self.editor_dirty = false;
+            self.load_editor_source(project, diag.rel_path.clone());
         }
         self.editor_focus_line = Some(diag.line.max(1));
         self.editor_status = format!(
@@ -1247,7 +1278,6 @@ impl WorkbenchUiState {
         match session.project.apply_changeset(&cs, None) {
             Ok(rev) => {
                 let _ = session.restart_live_session_public();
-                self.editor_dirty = false;
                 self.asset_status =
                     format!("Inserted `{inst_name}` from `{asset_rel}` (r{})", rev.seq);
                 self.sync_from_project(&session.project);
@@ -1308,6 +1338,45 @@ mod tests {
         fs::create_dir_all(root.join("assets")).unwrap();
         fs::write(root.join(FILE), APP).unwrap();
         fs::write(root.join(ASSET), b"icon").unwrap();
+    }
+
+    #[test]
+    fn plan044_hidden_editor_cannot_overwrite_a_changed_source_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        project_dir(dir.path());
+        let file = dir.path().join(FILE);
+        let mut session = ForgeAppSession::open(dir.path()).unwrap();
+        let mut ui = WorkbenchUiState::default();
+        ui.open = true;
+        ui.sync_visible_panels(&mut session, None);
+        let mut clean = ui.clone();
+        let draft = APP.replace("Counter:", "Draft:");
+        ui.set_editor_buffer(draft.clone());
+        ui.open = false;
+        let seq = session.project.revision.seq;
+        let current = APP.replace("Counter:", "New:");
+        fs::write(&file, &current).unwrap();
+        session.project.reload_from_disk().unwrap();
+        assert_eq!(session.project.revision.seq, seq);
+        assert!(!clean.save_source_editor(&mut session).unwrap());
+        assert!(!ui.save_source_editor(&mut session).unwrap());
+        ui.open = true;
+        ui.sync_visible_panels(&mut session, None);
+        assert!(!ui.save_source_editor(&mut session).unwrap());
+        assert!(ui.editor_error.as_deref().unwrap().contains("changed"));
+        assert!(ui.editor_dirty);
+        assert_eq!(ui.editor_buffer, draft);
+        assert_eq!(fs::read_to_string(&file).unwrap(), current);
+        assert_eq!(session.project.revision.seq, seq);
+
+        ui.revert_editor(&session.project);
+        assert_eq!(ui.editor_buffer, current);
+        let updated = current.replace("New:", "Saved:");
+        ui.set_editor_buffer(updated.clone());
+        assert!(ui.save_source_editor(&mut session).unwrap());
+        assert_eq!(fs::read_to_string(file).unwrap(), updated);
+        assert!(!ui.editor_dirty);
+        session.close();
     }
 
     #[test]
@@ -1372,7 +1441,7 @@ mod tests {
         assert_eq!(ui.cache.asset_hashes, 0);
         assert_eq!(ui.cache.file_builds, 1);
         let changed = b"hero";
-        ui.note_asset_write(&project.revision, ASSET, changed);
+        ui.note_asset_write(&project, ASSET, changed);
         project.asset_files.insert(ASSET.into(), changed.to_vec());
         ui.sync_from_project(&project);
         assert_eq!(ui.assets[0].sha256_prefix, &sha256_bytes_hex(changed)[..12]);
@@ -1397,6 +1466,49 @@ mod tests {
     }
 
     #[test]
+    fn plan047_reload_discards_tool_digests_even_when_revision_is_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        project_dir(dir.path());
+        let mut project = ForgeProject::open(dir.path()).unwrap();
+        let original = project.revision.clone();
+        let mut ui = WorkbenchUiState::default();
+        ui.sync_from_project(&project);
+
+        // A tool saved another four-byte value, then an external restore put
+        // the original file back. Neither the revision nor file sizes differ.
+        for reopen in [false, true] {
+            ui.note_asset_write(&project, ASSET, b"hero");
+            project.asset_files.insert(ASSET.into(), b"hero".to_vec());
+            ui.sync_from_project(&project);
+            assert_eq!(ui.assets[0].sha256_prefix, &sha256_bytes_hex(b"hero")[..12]);
+            if reopen {
+                project = ForgeProject::open(dir.path()).unwrap();
+            } else {
+                project.reload_from_disk().unwrap();
+            }
+            assert_eq!(project.revision, original);
+            ui.sync_from_project(&project);
+            assert_eq!(ui.assets[0].sha256_prefix, &original.assets[ASSET][..12]);
+            assert!(ui.cache.writes.is_empty());
+            let builds = ui.cache.asset_builds;
+            ui.sync_from_project(&project);
+            assert_eq!(ui.cache.asset_builds, builds);
+        }
+        // A hidden drawer may not have built a single snapshot before reload.
+        let mut hidden = WorkbenchUiState::default();
+        hidden.note_asset_write(&project, ASSET, b"hero");
+        project.asset_files.insert(ASSET.into(), b"hero".to_vec());
+        project.reload_from_disk().unwrap();
+        hidden.sync_from_project(&project);
+        assert_eq!(
+            hidden.assets[0].sha256_prefix,
+            &original.assets[ASSET][..12]
+        );
+        assert_eq!(hidden.cache.asset_hashes, 1);
+        assert_eq!(ui.cache.asset_hashes, 2);
+    }
+
+    #[test]
     fn plan047_project_switch_isolates_equal_ids_and_revisions() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a/game");
@@ -1408,7 +1520,7 @@ mod tests {
         assert_eq!(first.revision, second.revision);
         let mut ui = WorkbenchUiState::default();
         ui.sync_from_project(&first);
-        ui.note_asset_write(&first.revision, ASSET, b"mine");
+        ui.note_asset_write(&first, ASSET, b"mine");
         first.asset_files.insert(ASSET.into(), b"mine".to_vec());
         ui.tracked_generations.insert(ASSET.into(), 4);
         ui.sync_from_project(&first);

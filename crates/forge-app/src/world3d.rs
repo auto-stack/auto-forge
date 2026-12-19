@@ -549,22 +549,20 @@ impl World3dCoordinator {
             &project.source_files,
             &project.source_index,
         )?;
-        let sun_key = orig_cfg.sunset_sun.source_key.clone().unwrap_or_else(|| {
-            SourceKey::new(
-                &project.revision.project_id,
-                "app",
-                "App",
-                vec![],
-                vec!["sunset_sun_color".into()],
-            )
-        });
-        let warmth_key = SourceKey::new(
-            &project.revision.project_id,
-            "app",
-            "App",
-            vec![],
-            vec!["sunset_sun_warmth".into()],
-        );
+        // The runtime can display a light with defaults or a single fallback
+        // binding. Editing requires both exact model members of the scene.
+        let light_keys = ["sunset_sun_color", "sunset_sun_warmth"]
+            .into_iter()
+            .map(|field| {
+                SourceKey::new(
+                    &project.revision.project_id,
+                    "app",
+                    "App",
+                    vec![],
+                    vec!["model".into(), field.into()],
+                )
+            })
+            .collect();
         let prompt = format!(
             "Scene-level lighting request for named light `sunset_sun` (current color `{},{},{}`, current warmth `{}`): {user_prompt}\n\
              STRICT RULE: ONLY modify `var sunset_sun_color str` (warmer orange/amber RGB) and/or `var sunset_sun_warmth int` (higher warmth integer, e.g. 90). Do NOT alter lighthouse heights or positions.",
@@ -578,7 +576,7 @@ impl World3dCoordinator {
             session,
             provider,
             TargetScope::ExplicitCollection {
-                keys: vec![sun_key, warmth_key],
+                keys: light_keys,
                 confirmed: true,
             },
             "DuskIsland/sunset_sun",
@@ -696,18 +694,28 @@ impl World3dCoordinator {
     {
         let project = &session.project;
         let base_rev = project.revision.clone();
+        // Reject missing, ambiguous or read-only targets before calling the
+        // provider. Validation below still checks the patch against the full project.
+        let paths = forge_agent::context_paths(project, &scope)?;
+        let authorized_files = project
+            .source_files
+            .iter()
+            .filter(|(path, _)| paths.contains(*path))
+            .map(|(path, src)| (path.clone(), src.clone()))
+            .collect();
         let mut diagnostics: Vec<SourceDiagnostic> = Vec::new();
         let mut attempt = 0;
 
+        let request_id = crate::progressive::creation_id("w3d", base_rev.seq);
         loop {
             let ctx = ContextSnapshot::build(
                 &base_rev.project_id,
                 base_rev.clone(),
-                format!("w3d-rev{}-att{attempt}", base_rev.seq),
+                format!("{request_id}-att{attempt}"),
                 page_or_scene,
                 session.selection.clone(),
                 scope.clone(),
-                &project.source_files,
+                &authorized_files,
                 diagnostics.clone(),
                 confirmed_prefs.clone(),
             );
@@ -719,7 +727,7 @@ impl World3dCoordinator {
             if cancel.is_cancelled() {
                 return Err(World3dAppError::Cancelled(ctx.request_id));
             }
-            let mut prop: Proposal = match reply {
+            let prop: Proposal = match reply {
                 ProviderReply::Cancelled => return Err(World3dAppError::Cancelled(ctx.request_id)),
                 ProviderReply::Clarify(q) => {
                     return Err(World3dAppError::Agent(AgentError::ClarificationRequired(
@@ -728,10 +736,6 @@ impl World3dCoordinator {
                 }
                 ProviderReply::Proposed(p) => p,
             };
-            if prop.base_revision.seq == 0 && prop.context_hash.is_empty() {
-                prop.base_revision = base_rev.clone();
-                prop.context_hash = ctx.context_hash.clone();
-            }
 
             let changeset = match validate_proposal(
                 &project.roots.root,

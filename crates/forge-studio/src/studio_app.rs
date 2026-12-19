@@ -2,7 +2,7 @@
 
 use crate::anim_studio::{sampled_frame_handle, AnimPreviewCanvas, SpriteAnimStudioState};
 use crate::authoring::{
-    build_proposal_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
+    build_changeset_diffs, AuthoringUiState, PendingAiProposal, PendingScopeModal,
 };
 use crate::canvas2d::{
     decode_png_sprites, fit_2d_viewport, hit_test_gizmo_2d, pick_shape_at_logical,
@@ -109,6 +109,12 @@ pub(crate) fn dark_editor_style(
     ResolvedThemeTokens::studio_default().text_editor_style(status)
 }
 
+struct DiagnosticFix {
+    job_id: Option<String>,
+    path: String,
+    draft_hash: String,
+}
+
 /// Top-level application coordinator backing both windowed and headless Studio execution.
 pub struct StudioRuntime {
     pub session: ForgeAppSession,
@@ -127,6 +133,7 @@ pub struct StudioRuntime {
     pub product_keys_received: Vec<String>,
     pub authoring: AuthoringUiState,
     pending_scope_revision: Option<forge_project::ProjectRevision>,
+    diagnostic_fix: Option<DiagnosticFix>,
     pub workbench: WorkbenchUiState,
     pub export_modal: ExportModalState,
     pub tilemap: TileMapEditorState,
@@ -202,13 +209,6 @@ impl StudioRuntime {
             None
         };
 
-        let topdown = if session.live.profile == ProjectProfileKind::Scene2D {
-            TopdownAvSession::start(&session.project.source_files, &session.project.asset_files)
-                .ok()
-        } else {
-            None
-        };
-
         let asset_generations = AssetGenerationManager::new(&session.project.revision.project_id);
         let mut audio = AudioEngine::new_default();
         for (rel, bytes) in &session.project.asset_files {
@@ -228,16 +228,20 @@ impl StudioRuntime {
         let play_3d_atmosphere = (session.live.profile == ProjectProfileKind::View3d
             && gameplay3d_studio.has_persisted_doc)
             .then_some(gameplay3d_studio.doc.atmosphere);
-        let (app_data, app_checkpoint) = forge_runtime::app_data::AppDataCheckpoint::load(
-            &project_root.join(DEFAULT_APP_DATA_REL),
-        );
+        let data_path = project_root.join(DEFAULT_APP_DATA_REL);
+        let (app_data, app_checkpoint) = if session.live.profile == ProjectProfileKind::UiWidget {
+            forge_runtime::app_data::AppDataCheckpoint::load_for_app(&data_path, None)
+                .map_err(ForgeAppError::AssetWorkbench)?
+        } else {
+            forge_runtime::app_data::AppDataCheckpoint::load(&data_path)
+        };
         let gameplay_doc = (session.live.profile == ProjectProfileKind::Scene2D)
             .then(|| load_gameplay2d_doc(project_root))
             .flatten();
         let input_state = InputState2D::new(fx_studio.input_doc.clone());
         let mut rt = Self {
             session,
-            topdown,
+            topdown: None,
             asset_generations,
             product_ui: ProductSurfaceUi::default(),
             overlay_ui: StudioOverlayUi::default(),
@@ -252,6 +256,7 @@ impl StudioRuntime {
             product_keys_received: Vec::new(),
             authoring: AuthoringUiState::default(),
             pending_scope_revision: None,
+            diagnostic_fix: None,
             workbench: WorkbenchUiState::default(),
             export_modal: ExportModalState::default(),
             tilemap,
@@ -289,44 +294,53 @@ impl StudioRuntime {
         Ok(rt)
     }
 
-    pub fn handle_play_key(&mut self, key: &str) {
-        if self.session.live.profile == ProjectProfileKind::UiWidget {
-            let _ = dispatch_play_key(
-                &mut self.session,
-                key,
-                self.product_ui.primary_event.as_deref(),
-            );
-        } else {
-            // A scripted SendKey is one tap. Advance the same world that the
-            // window and StepPlay render, then release without a second tick.
-            let dt = if self.session.live.profile == ProjectProfileKind::Scene2D {
-                forge_runtime::FIXED_PLAY_DT
-            } else {
-                forge_runtime::FIXED_PLAY3D_DT
-            };
-            let token = match key.to_ascii_lowercase().as_str() {
-                "arrowup" => "ArrowUp",
-                "arrowdown" => "ArrowDown",
-                "arrowleft" => "ArrowLeft",
-                "arrowright" => "ArrowRight",
-                " " => "Space",
-                _ => key,
-            };
-            self.step_play_frame(dt, &BTreeSet::from([token.to_owned()]));
-            for code in &self.input_held_codes {
-                self.input_state.set_key(code, false);
-            }
-            self.input_held_codes.clear();
-            self.input_state.step(0.0);
+    pub(crate) fn try_widget_play_key(&mut self, key: &str) -> bool {
+        if !dispatch_play_key(&mut self.session, key) {
+            return false;
         }
         self.product_events_dispatched += 1;
+        true
+    }
+
+    pub fn handle_play_key(&mut self, key: &str) {
+        if self.session.live.profile == ProjectProfileKind::UiWidget {
+            self.try_widget_play_key(key);
+            return;
+        }
+        // A scripted SendKey is one tap. Advance the same world that the
+        // window and StepPlay render, then release without a second tick.
+        let dt = if self.session.live.profile == ProjectProfileKind::Scene2D {
+            forge_runtime::FIXED_PLAY_DT
+        } else {
+            forge_runtime::FIXED_PLAY3D_DT
+        };
+        let token = match key.to_ascii_lowercase().as_str() {
+            "arrowup" => "ArrowUp",
+            "arrowdown" => "ArrowDown",
+            "arrowleft" => "ArrowLeft",
+            "arrowright" => "ArrowRight",
+            " " => "Space",
+            _ => key,
+        };
+        self.step_play_frame(dt, &BTreeSet::from([token.to_owned()]));
+        for code in &self.input_held_codes {
+            self.input_state.set_key(code, false);
+        }
+        self.input_held_codes.clear();
+        self.input_state.step(0.0);
+        self.product_events_dispatched += 1;
+    }
+
+    pub(crate) fn report_surface_error(&mut self, message: String) {
+        eprintln!("Studio: {message}");
+        self.overlay_ui.surface_error = Some(message);
     }
 
     pub fn tick_app_timers(&mut self, dt: f32) -> Vec<String> {
         let (finished, due) = self.app_checkpoint.tick(&mut self.app_data, dt);
         if due {
             if let Err(err) = self.flush_app_timers() {
-                eprintln!("App timer checkpoint failed: {err}");
+                self.report_surface_error(format!("App timer checkpoint failed: {err}"));
             }
         }
         if !finished.is_empty() {
@@ -453,6 +467,7 @@ impl StudioRuntime {
     }
 
     pub fn dismiss_active_modals(&mut self) {
+        self.overlay_ui.surface_error = None;
         self.clear_selection();
         self.overlay_ui.command_open = false;
         self.overlay_ui.ai_open = false;
@@ -1122,14 +1137,6 @@ impl StudioRuntime {
         })?;
         let _ = self.session.project.apply_changeset(&cs, None)?;
         self.session.restart_live_session_public()?;
-        if self.session.live.profile == ProjectProfileKind::Scene2D {
-            self.topdown = TopdownAvSession::start(
-                &self.session.project.source_files,
-                &self.session.project.asset_files,
-            )
-            .ok();
-        }
-        self.workbench.editor_dirty = false;
         self.restore_selection_after_edit();
         self.sync_surfaces();
         Ok(())
@@ -1209,7 +1216,6 @@ impl StudioRuntime {
         })?;
         let _ = self.session.project.apply_changeset(&cs, None)?;
         self.session.restart_live_session_public()?;
-        self.workbench.editor_dirty = false;
         self.restore_selection_after_edit();
         self.sync_surfaces();
         Ok(target_pos)
@@ -1224,6 +1230,19 @@ impl StudioRuntime {
         self.product_ui.interaction_count = self.product_events_dispatched;
         self.product_ui.hud_visible = self.session.dispatcher.mode != InteractionMode::Play;
         self.product_ui.workbench_open = self.workbench.open;
+        // Rebind the AV scene on every live session replacement, including
+        // undo/redo. A draft change or a sprite cache refresh needs no rebind.
+        if self.product_ui.tree_session != Some(self.session.live.session_id) {
+            self.topdown = if self.session.live.profile == ProjectProfileKind::Scene2D {
+                TopdownAvSession::start(
+                    &self.session.project.source_files,
+                    &self.session.project.asset_files,
+                )
+                .ok()
+            } else {
+                None
+            };
+        }
         let revision_changed = self.product_ui.sync_from_session(&mut self.session);
         if self.session.dispatcher.mode != InteractionMode::Play {
             self.play_2d_world = None;
@@ -1241,6 +1260,7 @@ impl StudioRuntime {
                 self.session.viewport = vp;
             }
         }
+        // Outside Play the verified scene owns every instance's position.
         if let Some(world) = &self.play_2d_world {
             let [sx, sy] = world.player_pos;
             let actor_idx = self
@@ -1251,18 +1271,6 @@ impl StudioRuntime {
                     let lower = s.instance_name.to_ascii_lowercase();
                     lower == "scout" || lower == "player" || lower == "hero"
                 })
-                .or_else(|| (self.product_ui.scene_shapes.len() > 1).then_some(1));
-            if let Some(actor) = actor_idx.and_then(|i| self.product_ui.scene_shapes.get_mut(i)) {
-                actor.x = sx;
-                actor.y = sy;
-            }
-        } else if let Some(td) = &self.topdown {
-            let [sx, sy] = td.player_pos();
-            let actor_idx = self
-                .product_ui
-                .scene_shapes
-                .iter()
-                .position(|s| s.instance_name == "scout")
                 .or_else(|| (self.product_ui.scene_shapes.len() > 1).then_some(1));
             if let Some(actor) = actor_idx.and_then(|i| self.product_ui.scene_shapes.get_mut(i)) {
                 actor.x = sx;
@@ -1436,6 +1444,9 @@ impl StudioRuntime {
             .zip(self.overlay_ui.authoring.fields.iter())
         {
             if dst.key == src.key {
+                if dst.draft != src.draft {
+                    dst.error = None;
+                }
                 dst.draft = src.draft.clone();
             }
         }
@@ -1768,18 +1779,32 @@ impl StudioRuntime {
                         self.workbench.editor_status =
                             "Draft changed. Save again to review the reset.".into();
                     } else {
+                        let ai_reset = pending
+                            .changeset
+                            .commit_token
+                            .strip_prefix("agent-")
+                            .map(|id| (id.to_owned(), Self::changed_paths(&pending.changeset)));
                         self.session.confirm_incompatible_reset(None, !is_editor)?;
                         if is_editor {
-                            self.workbench.editor_dirty = false;
+                            self.workbench.revert_editor(&self.session.project);
                             self.workbench.diagnostics.clear();
-                            self.workbench.editor_error = None;
                             self.workbench.editor_status = "Saved and restarted.".into();
+                        } else if let Some((job_id, paths)) = ai_reset {
+                            self.finish_ai_proposal(&job_id, &paths)?;
                         }
                         self.restore_selection_after_edit();
                     }
                 }
             }
             StudioOverlayMsg::CancelReset => {
+                if self
+                    .session
+                    .pending_reset
+                    .as_ref()
+                    .is_some_and(|pending| pending.changeset.commit_token.starts_with("agent-"))
+                {
+                    self.authoring.ai_status = "Reset cancelled. Proposal not applied.".into();
+                }
                 self.session.cancel_incompatible_reset();
                 if self.workbench.editor_dirty {
                     self.workbench.editor_status = "Reset cancelled. Draft preserved.".into();
@@ -1797,10 +1822,17 @@ impl StudioRuntime {
             StudioOverlayMsg::InspectorDraftChanged(idx, val) => {
                 if let Some(f) = self.authoring.fields.get_mut(idx) {
                     f.draft = val;
+                    f.error = None;
                 }
             }
             StudioOverlayMsg::ApplyInspectorField(idx) => {
-                self.apply_inspector_field(idx)?;
+                if let Err(err) = self.apply_inspector_field(idx) {
+                    if let Some(field) = self.authoring.fields.get_mut(idx) {
+                        field.error = Some(err.to_string());
+                    }
+                    self.sync_surfaces();
+                    return Err(err);
+                }
             }
             StudioOverlayMsg::AiPromptChanged(val) => {
                 self.authoring.ai_prompt = val;
@@ -1861,15 +1893,9 @@ impl StudioRuntime {
             }
             StudioOverlayMsg::SourceEditorAction(_) => {}
             StudioOverlayMsg::SourceEditorSave => {
-                let _ = self.workbench.save_source_editor(&mut self.session)?;
-                if self.session.live.profile == ProjectProfileKind::Scene2D {
-                    self.topdown = TopdownAvSession::start(
-                        &self.session.project.source_files,
-                        &self.session.project.asset_files,
-                    )
-                    .ok();
+                if self.workbench.save_source_editor(&mut self.session)? {
+                    self.restore_selection_after_edit();
                 }
-                self.restore_selection_after_edit();
             }
             StudioOverlayMsg::SourceEditorRevert => {
                 if self
@@ -2681,9 +2707,10 @@ impl StudioRuntime {
             }
         };
         if ok {
-            self.workbench.editor_dirty = false;
-            self.workbench.editor_error = None;
-            self.workbench.diagnostics.clear();
+            if !self.workbench.editor_dirty {
+                self.workbench.editor_error = None;
+                self.workbench.diagnostics.clear();
+            }
             self.restore_selection_after_edit();
         }
         Ok(ok)
@@ -2723,7 +2750,6 @@ impl StudioRuntime {
             }
         };
         if ok {
-            self.workbench.editor_dirty = false;
             self.restore_selection_after_edit();
         }
         Ok(ok)
@@ -2733,41 +2759,23 @@ impl StudioRuntime {
         if self.session.dispatcher.mode == InteractionMode::Play {
             return Err(ForgeAppError::DisallowedInPlayMode);
         }
-        let Some(field) = self.authoring.fields.get(idx).cloned() else {
+        let Some(field) = self.authoring.fields.get_mut(idx) else {
             return Ok(());
         };
         if !field.editable {
-            self.authoring.ai_status = "Selected field is read-only.".into();
+            field.error = Some("Selected field is read-only.".into());
             return Ok(());
         }
-        let trimmed = field.draft.trim().to_string();
-        let original = self
-            .session
-            .project
-            .source_index
-            .get(&field.key)
-            .and_then(|e| e.value_span.as_ref())
-            .and_then(|span| {
-                self.session
-                    .project
-                    .source_files
-                    .get(&span.rel_path)?
-                    .get(span.start..span.end)
-            })
-            .unwrap_or_default()
-            .trim();
-        let kind = if matches!(original, "true" | "false") {
-            let Ok(value) = trimmed.parse::<bool>() else {
-                self.authoring.ai_status = "Enter true or false.".into();
+        field.error = None;
+        if field.draft == field.value_text {
+            return Ok(());
+        }
+        let kind = match field.edit_kind(&self.session.project) {
+            Ok(kind) => kind,
+            Err(reason) => {
+                field.error = Some(reason.into());
                 return Ok(());
-            };
-            EditKind::SetLiteralBool(value)
-        } else if !original.starts_with('"')
-            && (trimmed.parse::<i64>().is_ok() || trimmed.parse::<f64>().is_ok())
-        {
-            EditKind::SetLiteralNumber(trimmed)
-        } else {
-            EditKind::SetLiteralString(field.draft.clone())
+            }
         };
         self.last_selected_key = self
             .session
@@ -2778,14 +2786,21 @@ impl StudioRuntime {
         let token = format!("inspector-{}-r{}", idx, self.session.project.revision.seq);
         self.session.prepare_and_preview(EditIntent {
             base_revision: self.session.project.revision.clone(),
-            target: field.key,
+            target: field.key.clone(),
             kind,
             commit_token: token,
         })?;
+        // Scene previews use the AGE session and its verified instance data.
+        if self.session.live.profile != ProjectProfileKind::UiWidget {
+            self.session.accept_preview(None)?;
+            self.restore_selection_after_edit();
+            return Ok(());
+        }
+        let label = field.label.clone();
         match self.session.accept_preview_live(None)? {
             LiveAcceptOutcome::Swapped { .. } => {
                 self.restore_selection_after_edit();
-                self.authoring.ai_status = format!("Applied `{}` cleanly.", field.label);
+                self.authoring.ai_status = format!("Applied `{label}` cleanly.");
             }
             LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
                 self.authoring.ai_status = format!(
@@ -2832,6 +2847,13 @@ impl StudioRuntime {
         targets: Vec<String>,
         rule_summary: Option<String>,
     ) {
+        if self
+            .diagnostic_fix
+            .as_ref()
+            .is_some_and(|fix| fix.job_id.is_none())
+        {
+            self.diagnostic_fix = None;
+        }
         self.authoring.scope_modal = None;
         self.pending_scope_revision = None;
         if self.session.dispatcher.mode == InteractionMode::Play {
@@ -2958,6 +2980,15 @@ impl StudioRuntime {
             other => other,
         };
         self.submit_ai_request(confirmed_scope, modal.prompt);
+        if self.authoring.ai_in_flight {
+            if let Some(fix) = self
+                .diagnostic_fix
+                .as_mut()
+                .filter(|fix| fix.job_id.is_none())
+            {
+                fix.job_id.clone_from(&self.authoring.active_job_id);
+            }
+        }
     }
 
     fn fallback_single_scope_modal(&mut self) {
@@ -3042,16 +3073,11 @@ impl StudioRuntime {
                                 if let Some(cand) =
                                     self.orchestrator.active_candidates.get(&sub.job_id)
                                 {
-                                    let diffs = build_proposal_diffs(
+                                    let diffs = build_changeset_diffs(
                                         &self.session.project,
-                                        &cand.proposal.edits,
+                                        &cand.changeset,
                                     );
-                                    let affected_files: Vec<String> = cand
-                                        .proposal
-                                        .edits
-                                        .iter()
-                                        .map(|e| e.rel_path.clone())
-                                        .collect();
+                                    let affected_files = Self::changed_paths(&cand.changeset);
                                     self.authoring.pending_proposal = Some(PendingAiProposal {
                                         job_id: sub.job_id.clone(),
                                         prompt: self.orchestrator.jobs[&sub.job_id].prompt.clone(),
@@ -3193,6 +3219,15 @@ impl StudioRuntime {
             self.workbench.editor_buffer
         );
         self.request_scoped_ai(prompt, "project", Vec::new(), None);
+        if self.authoring.scope_modal.is_some() {
+            self.diagnostic_fix = Some(DiagnosticFix {
+                job_id: None,
+                path: primary.rel_path,
+                draft_hash: forge_project::model::sha256_hex(
+                    self.workbench.editor_buffer.as_bytes(),
+                ),
+            });
+        }
     }
 
     pub fn submit_ai_request(&mut self, scope: TargetScope, prompt: String) {
@@ -3291,6 +3326,67 @@ impl StudioRuntime {
         }
     }
 
+    fn changed_paths(changeset: &forge_project::Changeset) -> Vec<String> {
+        changeset
+            .edits
+            .iter()
+            .map(|edit| edit.rel_path.clone())
+            .chain(changeset.assets.iter().map(|asset| asset.rel_path.clone()))
+            .collect()
+    }
+
+    // Run only after the changeset has been committed, including when the
+    // user had to confirm an incompatible schema first.
+    fn finish_ai_proposal(&mut self, job_id: &str, paths: &[String]) -> Result<(), ForgeAppError> {
+        let root = &self.session.project.roots.root;
+        if paths.iter().any(|p| p == DEFAULT_APP_DATA_REL) {
+            (self.app_data, self.app_checkpoint) =
+                forge_runtime::app_data::AppDataCheckpoint::load_for_app(
+                    &root.join(DEFAULT_APP_DATA_REL),
+                    None,
+                )
+                .map_err(ForgeAppError::AssetWorkbench)?;
+        }
+        if paths
+            .iter()
+            .any(|p| p.contains("tilemap") || p.contains("tileset"))
+        {
+            self.tilemap = TileMapEditorState::load_for_project(root);
+        }
+        if paths
+            .iter()
+            .any(|p| p.contains("fx2d") || p.contains("inputmap") || p.contains("sfx"))
+        {
+            self.fx_studio = FxInputStudioState::load_for_project(root);
+        }
+        if paths.iter().any(|p| p.contains("gameplay2d")) {
+            self.gameplay_doc = load_gameplay2d_doc(root);
+        }
+        if paths.iter().any(|p| p.contains("gameplay3d")) {
+            self.gameplay3d_studio = Gameplay3dStudioState::load_for_project(root);
+            self.play_3d_atmosphere = Some(self.gameplay3d_studio.doc.atmosphere);
+            if self.session.dispatcher.mode == InteractionMode::Play {
+                self.play_gameplay_3d = Some(Gameplay3dRuntime::from_doc(
+                    self.gameplay3d_studio.doc.clone(),
+                ));
+            }
+        }
+        // A general AI proposal must not discard an unrelated or newer draft.
+        if self.diagnostic_fix.as_ref().is_some_and(|fix| {
+            fix.job_id.as_deref() == Some(job_id)
+                && paths.contains(&fix.path)
+                && self.workbench.editor_rel_path.as_ref() == Some(&fix.path)
+                && fix.draft_hash
+                    == forge_project::model::sha256_hex(self.workbench.editor_buffer.as_bytes())
+        }) {
+            self.workbench.revert_editor(&self.session.project);
+            self.workbench.diagnostics.clear();
+            self.workbench.editor_status = "Applied diagnostic fix.".into();
+        }
+        self.authoring.ai_status = format!("Accepted proposal `{job_id}` cleanly.");
+        Ok(())
+    }
+
     fn accept_ai_proposal(&mut self) -> Result<(), ForgeAppError> {
         let Some(prop) = self.authoring.pending_proposal.take() else {
             return Ok(());
@@ -3299,50 +3395,10 @@ impl StudioRuntime {
             self.session
                 .accept_agent_job_live(&mut self.orchestrator, &prop.job_id, None)?;
         self.authoring.active_job_id = None;
-        self.workbench.diagnostics.clear();
-        self.workbench.editor_error = None;
-        self.workbench.editor_dirty = false;
         match outcome {
             LiveAcceptOutcome::Swapped { .. } => {
-                let root = self.session.project.roots.root.clone();
-                if prop
-                    .affected_files
-                    .iter()
-                    .any(|p| p == DEFAULT_APP_DATA_REL)
-                {
-                    (self.app_data, self.app_checkpoint) =
-                        forge_runtime::app_data::AppDataCheckpoint::load(
-                            &root.join(DEFAULT_APP_DATA_REL),
-                        );
-                }
-                if prop
-                    .affected_files
-                    .iter()
-                    .any(|p| p.contains("tilemap") || p.contains("tileset"))
-                {
-                    self.tilemap = TileMapEditorState::load_for_project(&root);
-                }
-                if prop
-                    .affected_files
-                    .iter()
-                    .any(|p| p.contains("fx2d") || p.contains("inputmap") || p.contains("sfx"))
-                {
-                    self.fx_studio = FxInputStudioState::load_for_project(&root);
-                }
-                if prop.affected_files.iter().any(|p| p.contains("gameplay2d")) {
-                    self.gameplay_doc = load_gameplay2d_doc(&root);
-                }
-                if prop.affected_files.iter().any(|p| p.contains("gameplay3d")) {
-                    self.gameplay3d_studio = Gameplay3dStudioState::load_for_project(&root);
-                    self.play_3d_atmosphere = Some(self.gameplay3d_studio.doc.atmosphere);
-                    if self.session.dispatcher.mode == InteractionMode::Play {
-                        self.play_gameplay_3d = Some(Gameplay3dRuntime::from_doc(
-                            self.gameplay3d_studio.doc.clone(),
-                        ));
-                    }
-                }
+                self.finish_ai_proposal(&prop.job_id, &prop.affected_files)?;
                 self.restore_selection_after_edit();
-                self.authoring.ai_status = format!("Accepted proposal `{}` cleanly.", prop.job_id);
             }
             LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
                 self.authoring.ai_status = format!(
@@ -4032,11 +4088,7 @@ impl StudioRuntime {
     }
 }
 
-fn dispatch_play_key(
-    session: &mut ForgeAppSession,
-    key: &str,
-    primary_event: Option<&str>,
-) -> bool {
+fn dispatch_play_key(session: &mut ForgeAppSession, key: &str) -> bool {
     let aliases: &[&str] = match key.to_ascii_lowercase().as_str() {
         "w" | "arrowup" => &["MoveUp", "Up", "w", "W"],
         "s" | "arrowdown" => &["MoveDown", "Down", "s", "S"],
@@ -4053,9 +4105,8 @@ fn dispatch_play_key(
             return true;
         }
     }
-    primary_event
-        .map(|ev| dispatch_product_both(session, ev))
-        .unwrap_or(false)
+    // Unbound keys, including Tab and Shift, must never run an unrelated handler.
+    false
 }
 
 fn dispatch_product_both(session: &mut ForgeAppSession, evt: &str) -> bool {

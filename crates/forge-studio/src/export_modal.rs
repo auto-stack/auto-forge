@@ -90,6 +90,7 @@ fn stage_project(project: &ForgeProject, grants: &[String], pkg: &Path) -> Resul
     // Only pass the product source and selected assets to the package builder.
     let product = ForgeProject {
         roots: project.roots.clone(),
+        load_generation: project.load_generation,
         revision: project.revision.clone(),
         source_index: Default::default(),
         source_files: project

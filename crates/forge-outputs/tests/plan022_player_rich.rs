@@ -6,38 +6,12 @@ use forge_project::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use tempfile::TempDir;
 
-fn forge_player_exe() -> &'static Path {
-    static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
-    PLAYER_BIN
-        .get_or_init(|| {
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap();
-            let status = Command::new("cargo")
-                .current_dir(&root)
-                .args(["build", "-p", "forge-player"])
-                .status()
-                .expect("build forge-player");
-            assert!(status.success(), "cargo build -p forge-player failed");
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join("target"));
-            let bin = target_dir.join("debug/forge-player.exe");
-            assert!(
-                bin.is_file(),
-                "forge-player.exe missing at {}",
-                bin.display()
-            );
-            bin
-        })
-        .as_path()
-}
+#[path = "../../forge-studio/tests/common/mod.rs"]
+mod common;
+use common::ensure_player_exe;
 
 const SCENE3D_DUAL_BEACON_SRC: &str = r#"use std.age_math3d.Mat4
 use std.age_math3d.Vec3
@@ -138,7 +112,7 @@ node DualBeaconScene {
 
 #[test]
 fn v_player_scene3d_send_and_camera_diff() {
-    let player_bin = forge_player_exe().to_path_buf();
+    let player_bin = ensure_player_exe();
     let tmp = TempDir::new().unwrap();
     let proj_dir = tmp.path().join("scene3d_proj");
     fs::create_dir_all(proj_dir.join("src")).unwrap();

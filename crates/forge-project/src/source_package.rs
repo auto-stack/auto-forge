@@ -34,6 +34,9 @@ pub struct AssetPackageEntry {
 pub struct SourcePackageManifest {
     pub format: String,
     pub project_id: String,
+    /// Legacy packages can build to a fresh destination but cannot claim an existing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_id: Option<String>,
     pub revision_seq: u64,
     pub schema_id: String,
     pub sdk_version: String,
@@ -153,6 +156,7 @@ pub fn export_source_package(
     let manifest = SourcePackageManifest {
         format: SOURCE_PACKAGE_FORMAT.into(),
         project_id: project.revision.project_id.clone(),
+        publisher_id: Some(crate::journal::publisher_id(&project.roots.root)?),
         revision_seq: project.revision.seq,
         schema_id: if project.revision.schema_id.is_empty() {
             DEFAULT_SCHEMA_ID.into()
@@ -194,6 +198,15 @@ pub fn verify_source_package(pkg_dir: &Path) -> Result<SourcePackageManifest, So
 
     if manifest.format != SOURCE_PACKAGE_FORMAT {
         return Err(SourcePackageError::UnsupportedFormat(manifest.format));
+    }
+    if manifest
+        .publisher_id
+        .as_ref()
+        .is_some_and(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(SourcePackageError::InvalidManifest(
+            "invalid publisher ID".into(),
+        ));
     }
     if manifest.sdk_version != SUPPORTED_SDK_VERSION {
         return Err(SourcePackageError::UnsupportedSdk(manifest.sdk_version));

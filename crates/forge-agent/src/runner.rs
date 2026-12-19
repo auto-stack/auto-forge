@@ -56,7 +56,14 @@ pub fn context_paths(
                 paths.extend(refs.into_iter().map(|reference| reference.rel_path));
             }
         }
-        TargetScope::ProjectWide { .. } | TargetScope::EmptyBaseline { .. } => {
+        TargetScope::EmptyBaseline { .. } => {
+            if !project.source_files.is_empty() || !project.asset_files.is_empty() {
+                return Err(AgentError::ScopeViolation(
+                    "An existing project requires an explicit edit scope.".into(),
+                ));
+            }
+        }
+        TargetScope::ProjectWide { .. } => {
             paths.extend(
                 project
                     .source_files
@@ -471,6 +478,34 @@ impl AgentOrchestrator {
             || q.context_hash != record.context_hash
         {
             return Err(AgentError::StaleClarification);
+        }
+        // A matching (possibly empty) set identifies the question. It does
+        // not grant permission if the user cancelled or left the answer blank.
+        let response = answer.response_text.trim().to_ascii_lowercase();
+        let confirmation = match record.pending_scope.as_ref() {
+            Some(TargetScope::ProjectWide { confirmed: false }) => {
+                Some("confirm project-wide edit")
+            }
+            Some(TargetScope::GeneratorRule {
+                confirmed: false, ..
+            }) => Some("confirm generator rule"),
+            Some(TargetScope::ExplicitCollection {
+                confirmed: false, ..
+            }) => Some("confirm all listed targets"),
+            _ => None,
+        };
+        if let Some(expected) = confirmation {
+            let positive = response == expected
+                || matches!(response.as_str(), "yes" | "confirm" | "确认" | "同意")
+                || (expected == "confirm generator rule" && response == "confirm rule")
+                || (expected == "confirm all listed targets"
+                    && q.affected_keys.len() == 2
+                    && response == "confirmed both");
+            if !positive {
+                return Err(AgentError::ScopeViolation(
+                    "Explicit confirmation required.".into(),
+                ));
+            }
         }
         let agreed: BTreeSet<_> = answer.confirmed_keys.iter().collect();
         if agreed != q.affected_keys.iter().collect::<BTreeSet<_>>() {

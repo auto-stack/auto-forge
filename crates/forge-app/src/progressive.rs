@@ -5,7 +5,8 @@ use forge_agent::protocol::{AgentError, ContextSnapshot, TargetScope};
 use forge_agent::provider::{AgentPort, CancelToken, ProviderReply};
 use forge_agent::secret::{redact_secrets, SecretString};
 use forge_project::{
-    Changeset, ForgeProject, ProjectError, ProjectRevision, PublishFault, SourceIndex, SourceKey,
+    Changeset, ForgeProject, ProjectError, ProjectRevision, PublishFault, SourceEntryKind,
+    SourceIndex, SourceKey,
 };
 use forge_runtime::{
     LanguagePort, Observation, PreviewGrants, PreviewRequest, PreviewSession, RuntimeError,
@@ -20,6 +21,17 @@ use thiserror::Error;
 
 static NEXT_SLOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
+// History keeps accepted job tokens across process restarts and Undo. The
+// process-local sequence is only a tie-breaker within one clock tick.
+pub(crate) fn creation_id(kind: &str, revision: u64) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = NEXT_SLOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{kind}-r{revision}-{stamp:x}-{}-{seq}", std::process::id())
+}
+
 pub const MEMORY_REL_PATH: &str = ".forge/memory.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -29,6 +41,144 @@ pub struct CreationSlot {
     pub owner_key: SourceKey,
     pub action: String,
     pub target_kind: String,
+}
+
+impl CreationSlot {
+    /// A user answering a creation question authorizes its handler and binding
+    /// state. Resolve each member from that handler's component, never from the
+    /// current editor selection or a file or key supplied by the provider.
+    fn binding_scope(&self, project: &ForgeProject) -> Result<TargetScope, ProgressiveError> {
+        if self.project_id != project.revision.project_id
+            || self.revision_seq != project.revision.seq
+        {
+            return Err(ProgressiveError::StaleOrClosedProject(
+                self.project_id.clone(),
+            ));
+        }
+        let invalid =
+            || AgentError::ScopeViolation(format!("Invalid slot owner `{}`.", self.owner_key));
+        let index = &project.source_index;
+        let owner = index.get(&self.owner_key).ok_or_else(invalid)?;
+        if !matches!(&owner.kind, SourceEntryKind::Handler { msg } if msg == &self.action) {
+            return Err(invalid().into());
+        }
+        let fields: &[&str] = match (self.action.as_str(), self.target_kind.as_str()) {
+            ("EnterGame", "game-2d" | "game-3d" | "scene") => &[
+                "slot_bound",
+                "capability_status",
+                "scene_name",
+                "status_text",
+            ],
+            ("FilterFavorites" | "FilterByFavorites", "app-filter" | "filter") => {
+                &["filter_bound", "status_text", "filter_mode"]
+            }
+            _ => return Err(invalid().into()),
+        };
+        // New members do not have keys in this revision. Authorize their
+        // component only for the creation transaction, then verify its
+        // protected source against the original before allowing a preview.
+        let mut component = self.owner_key.clone();
+        component.member_path.clear();
+        let mut keys = vec![self.owner_key.clone(), component];
+        for &name in fields {
+            let mut key = self.owner_key.clone();
+            key.member_path = vec!["model".into(), name.into()];
+            let Some(field) = index.get(&key) else {
+                continue;
+            };
+            if field.span.rel_path != owner.span.rel_path
+                || !matches!(field.kind, SourceEntryKind::ModelField { .. })
+            {
+                return Err(invalid().into());
+            }
+            keys.push(key);
+        }
+        // Older game homes have a capability status before a binding flag
+        // exists. A handler name alone cannot authorize adding members.
+        if !keys.iter().any(|key| {
+            key.member_path.last().is_some_and(|name| {
+                name == fields[0] || (self.action == "EnterGame" && name == "capability_status")
+            })
+        }) {
+            return Err(invalid().into());
+        }
+        Ok(TargetScope::ExplicitCollection {
+            keys,
+            confirmed: true,
+        })
+    }
+
+    /// Remove only the permitted edits from both parsed versions. Everything
+    /// else (including other handlers, model declarations, views, comments
+    /// and code outside the component) must still match the original source.
+    fn check_binding_edit(
+        &self,
+        project: &ForgeProject,
+        scope: &TargetScope,
+        files: &BTreeMap<String, String>,
+        candidate: &SourceIndex,
+    ) -> Result<(), AgentError> {
+        let denied = || {
+            AgentError::ScopeViolation(format!(
+                "The `{}` binding cannot change unrelated source.",
+                self.action
+            ))
+        };
+        let TargetScope::ExplicitCollection { keys, .. } = scope else {
+            return Err(denied());
+        };
+        let original = &project.source_index;
+        let path = &original
+            .get(&self.owner_key)
+            .ok_or_else(denied)?
+            .span
+            .rel_path;
+        let protected = |source: &str, index: &SourceIndex| -> Result<String, AgentError> {
+            let mut spans = Vec::new();
+            for entry in &index.entries {
+                if entry.span.rel_path != *path
+                    || entry.key.module != self.owner_key.module
+                    || entry.key.decl != self.owner_key.decl
+                {
+                    continue;
+                }
+                if entry.key == self.owner_key {
+                    spans.push(&entry.span);
+                } else if original.get(&entry.key).is_none() {
+                    if !matches!(
+                        entry.kind,
+                        SourceEntryKind::ModelField { .. }
+                            | SourceEntryKind::MsgVariant { .. }
+                            | SourceEntryKind::Handler { .. }
+                    ) {
+                        return Err(denied());
+                    }
+                    spans.push(&entry.span);
+                } else if keys.contains(&entry.key)
+                    && matches!(entry.kind, SourceEntryKind::ModelField { .. })
+                {
+                    spans.push(entry.value_span.as_ref().ok_or_else(denied)?);
+                }
+            }
+            spans.sort_by_key(|span| span.start);
+            let mut unchanged = String::new();
+            let mut end = 0;
+            for span in spans {
+                // Inserting a member also inserts its preceding indentation.
+                unchanged.push_str(source.get(end..span.start).ok_or_else(denied)?.trim_end());
+                end = span.end;
+            }
+            unchanged.push_str(source.get(end..).ok_or_else(denied)?.trim_end());
+            Ok(unchanged)
+        };
+        if keys.iter().any(|key| candidate.get(key).is_none())
+            || protected(project.source_files.get(path).ok_or_else(denied)?, original)?
+                != protected(files.get(path).ok_or_else(denied)?, candidate)?
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +351,8 @@ impl ProjectMemoryStore {
             return Err(ProgressiveError::EmptyPreference);
         }
 
-        let seq = NEXT_SLOT_SEQ.fetch_add(1, Ordering::Relaxed);
         let entry = ConfirmedPreference {
-            id: format!("pref-{seq}"),
+            id: creation_id("pref", project.revision.seq),
             project_id: project.revision.project_id.clone(),
             text: clean,
             confirmed_at_seq: project.revision.seq,
@@ -474,10 +623,9 @@ impl ProgressiveCoordinator {
             });
         }
 
-        let seq = NEXT_SLOT_SEQ.fetch_add(1, Ordering::Relaxed);
         let (prompt, recommendation) = default_slot_prompt(&slot);
         let q = SlotQuestion {
-            question_id: format!("slot-q-{seq}"),
+            question_id: creation_id("slot-q", slot.revision_seq),
             slot,
             prompt,
             recommendation,
@@ -587,9 +735,18 @@ impl ProgressiveCoordinator {
         cancel: &CancelToken,
     ) -> Result<(String, Observation), ProgressiveError> {
         let pid = session.project.revision.project_id.clone();
-        let job_id = format!("slot-job-{}", NEXT_SLOT_SEQ.fetch_add(1, Ordering::Relaxed));
+        let job_id = creation_id("slot-job", session.project.revision.seq);
         let base_rev = session.project.revision.clone();
         let confirmed_prefs = memory.valid_preferences_for_context(&session.project);
+        let scope = slot.binding_scope(&session.project)?;
+        let paths = forge_agent::context_paths(&session.project, &scope)?;
+        let authorized_files = session
+            .project
+            .source_files
+            .iter()
+            .filter(|(path, _)| paths.contains(*path))
+            .map(|(path, src)| (path.clone(), src.clone()))
+            .collect();
         let mut diagnostics: Vec<SourceDiagnostic> = Vec::new();
         let mut attempt = 0_u32;
 
@@ -599,20 +756,14 @@ impl ProgressiveCoordinator {
                 return Err(ProgressiveError::Cancelled(job_id));
             }
 
-            // ExplicitCollection { confirmed: true } authorizes modifying the source file owning
-            // `slot` AND creating an associated target module if needed in one atomic changeset.
-            let scope = TargetScope::ExplicitCollection {
-                keys: vec![slot.owner_key.clone()],
-                confirmed: true,
-            };
             let ctx = ContextSnapshot::build(
                 &pid,
                 base_rev.clone(),
                 &job_id,
                 &slot.action,
-                session.selection.clone(),
-                scope,
-                &session.project.source_files,
+                None,
+                scope.clone(),
+                &authorized_files,
                 diagnostics.clone(),
                 confirmed_prefs.clone(),
             );
@@ -635,7 +786,7 @@ impl ProgressiveCoordinator {
                 return Err(ProgressiveError::StaleOrClosedProject(pid));
             }
 
-            let mut prop = match reply {
+            let prop = match reply {
                 ProviderReply::Cancelled => return Err(ProgressiveError::Cancelled(job_id)),
                 ProviderReply::Clarify(q) => {
                     return Err(ProgressiveError::Agent(AgentError::ClarificationRequired(
@@ -644,11 +795,6 @@ impl ProgressiveCoordinator {
                 }
                 ProviderReply::Proposed(p) => p,
             };
-
-            if prop.base_revision.seq == 0 && prop.context_hash.is_empty() {
-                prop.base_revision = base_rev.clone();
-                prop.context_hash = ctx.context_hash.clone();
-            }
 
             let changeset = validate_proposal(
                 &session.project.roots.root,
@@ -662,6 +808,7 @@ impl ProgressiveCoordinator {
 
             let candidate_files = session.project.preview_files_for_changeset(&changeset)?;
             let candidate_index = SourceIndex::build(&pid, base_rev.seq + 1, &candidate_files)?;
+            slot.check_binding_edit(&session.project, &scope, &candidate_files, &candidate_index)?;
 
             if matches!(
                 resolve_slot_binding_in_files(&candidate_files, &candidate_index, slot),
@@ -756,7 +903,7 @@ fn build_slot_model_prompt(
          Requirements:\n\
          1. Update ordinary `.at` source file(s) so `.{}` implements the requested feature directly in Auto `widget App` model/view/on.\n\
          2. IMPORTANT binding marker rule: replace `var slot_bound bool = false` with `var slot_bound bool = true` (or `var filter_bound bool = false` with `var filter_bound bool = true`) and remove any `pending 006` / `Awaiting first` placeholder text.\n\
-         3. Keep all existing messages/handlers valid and ensure `widget App` compiles cleanly.",
+         3. Change only the slot's on-handler and the initial values of its model fields listed in Scope. You can add new model fields, messages and handlers in that component to implement the feature (add the binding flag if missing). Preserve all other source bytes exactly, including comments, title, spacing, blank lines, the whole view, and the final newline. Do not reformat the file, edit other handlers or include assets. Return the complete file.",
         slot.action, slot.target_kind, description, slot.action
     );
     if !confirmed_preferences.is_empty() {

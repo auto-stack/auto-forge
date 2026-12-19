@@ -5,7 +5,7 @@ use forge_studio::{
 use iced_wgpu::core::{mouse, widget::Id};
 use std::{fs, path::PathBuf};
 
-fn workspace(id: &str) -> (tempfile::TempDir, StudioRuntime, StudioCompositor) {
+fn template_dir(id: &str) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let template = TemplateRegistry::with_builtins()
         .verify_template(id)
@@ -20,9 +20,35 @@ fn workspace(id: &str) -> (tempfile::TempDir, StudioRuntime, StudioCompositor) {
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(dest, bytes).unwrap();
     }
+    tmp
+}
+
+fn workspace(id: &str) -> (tempfile::TempDir, StudioRuntime, StudioCompositor) {
+    let tmp = template_dir(id);
     let rt = StudioRuntime::open(tmp.path(), 1024, 700).unwrap();
     let comp = StudioCompositor::new(1024, 700, 1.).unwrap();
     (tmp, rt, comp)
+}
+
+#[test]
+fn plan047_invalid_app_data_blocks_only_app_startup_and_preserves_the_file() {
+    for id in [
+        "app-workbench-mit",
+        "game-2d-adventure-mit",
+        "game-3d-adventure-mit",
+    ] {
+        let tmp = template_dir(id);
+        let path = tmp.path().join("app_data.json");
+        fs::write(&path, b"broken").unwrap();
+        let opened = StudioRuntime::open(tmp.path(), 1024, 700);
+        if id == "app-workbench-mit" {
+            let error = opened.err().expect("invalid data must be reported on open");
+            assert!(error.to_string().contains("app_data.json"), "{error}");
+        } else {
+            opened.unwrap().session.close();
+        }
+        assert_eq!(fs::read(path).unwrap(), b"broken");
+    }
 }
 
 fn frame(comp: &mut StudioCompositor, rt: &mut StudioRuntime, name: &str) {

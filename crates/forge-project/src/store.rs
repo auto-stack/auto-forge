@@ -12,6 +12,12 @@ use crate::source_map::{plan_changeset_from_intent, SourceIndex};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_load_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct UndoOutcome {
@@ -24,6 +30,8 @@ pub struct UndoOutcome {
 #[derive(Debug)]
 pub struct ForgeProject {
     pub roots: ProjectRoots,
+    /// Process-local identity of this disk load. Never used for revision or license checks.
+    pub load_generation: u64,
     pub revision: ProjectRevision,
     pub source_files: BTreeMap<String, String>,
     pub asset_files: BTreeMap<String, Vec<u8>>,
@@ -132,6 +140,7 @@ impl ForgeProject {
 
         Ok(Self {
             roots,
+            load_generation: next_load_generation(),
             revision,
             source_files,
             asset_files,
@@ -164,6 +173,7 @@ impl ForgeProject {
             schema_id: self.revision.schema_id.clone(),
         };
         let index = SourceIndex::build(&self.revision.project_id, revision.seq, &source_files)?;
+        self.load_generation = next_load_generation();
         self.revision = revision;
         self.source_files = source_files;
         self.asset_files = asset_files;

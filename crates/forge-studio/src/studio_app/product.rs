@@ -33,7 +33,7 @@ pub struct ProductSurfaceUi {
     pub input_drafts: BTreeMap<String, String>,
     pub sprite_handles: BTreeMap<String, ImageHandle>,
     pub sprite_cache_rev: u64,
-    tree_session: Option<u64>,
+    pub(super) tree_session: Option<u64>,
     fallback_accent: String,
     pub tilemap: Option<ForgeTileMapDoc>,
     pub tileset: Option<TileSetV2>,

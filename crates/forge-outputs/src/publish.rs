@@ -13,6 +13,8 @@ const DATA: &str = "app_data.json";
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 struct Receipt {
     project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publisher_id: Option<String>,
     product: Option<String>,
     shape: ProductShape,
     // Directory entries are included so that even an added empty folder blocks replacement.
@@ -121,6 +123,7 @@ pub(crate) fn publish(
     let mutable_data = product.is_some() && manifest.shape == ProductShape::WidgetApp;
     let receipt = Receipt {
         project: manifest.project_id.clone(),
+        publisher_id: manifest.publisher_id.clone(),
         product: product.map(str::to_owned),
         shape: manifest.shape,
         files: inventory(stage, mutable_data)?,
@@ -138,7 +141,9 @@ pub(crate) fn publish(
         } else {
             "output-manifest.json"
         };
-        if prior.project != receipt.project
+        if prior.publisher_id.is_none()
+            || prior.publisher_id != receipt.publisher_id
+            || prior.project != receipt.project
             || prior.product != receipt.product
             || prior.shape != receipt.shape
             || !dest.join(required).is_file()
@@ -210,6 +215,7 @@ mod tests {
         OutputManifest {
             format: "forge.output-product/1".into(),
             project_id: "widget".into(),
+            publisher_id: Some("a".repeat(64)),
             revision_seq: 1,
             backend: OutputBackend::Ac,
             shape: ProductShape::WidgetApp,
@@ -240,6 +246,67 @@ mod tests {
             Err(OutputError::UnsafeTarget(_))
         ));
         assert_eq!(fs::read(out.join("notes")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn plan043_only_the_same_publisher_can_update_a_same_named_product() {
+        use forge_project::{export_source_package, verify_source_package, ForgeProject};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("published");
+        let pack = |parent: &str, stage: &str| {
+            let root = tmp.path().join(parent).join("widget");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("app.at"), "widget App { view { text \"Hi\" } }").unwrap();
+            let project = ForgeProject::open(&root).unwrap();
+            let pkg = tmp.path().join(stage);
+            export_source_package(&project, &BTreeMap::new(), &[], &pkg).unwrap();
+            let package = verify_source_package(&pkg).unwrap();
+            assert!(!pkg.join(".forge").exists());
+            assert!(package.publisher_id.is_some());
+            OutputManifest {
+                project_id: package.project_id,
+                publisher_id: package.publisher_id,
+                ..manifest()
+            }
+        };
+        let first = pack("a", "pkg1");
+        let unrelated = pack("b", "pkg2");
+        let reopened = pack("a", "pkg3");
+        assert_eq!(first.project_id, unrelated.project_id);
+        assert_ne!(first.publisher_id, unrelated.publisher_id);
+        assert_eq!(first.publisher_id, reopened.publisher_id);
+
+        let old = build_fixture(tmp.path(), "old");
+        let new = build_fixture(tmp.path(), "new");
+        publish(&old, &dest, &first, Some("app"), || false).unwrap();
+        fs::write(dest.join(DATA), "private").unwrap();
+        assert!(matches!(
+            publish(&new, &dest, &unrelated, Some("app"), || false),
+            Err(OutputError::UnsafeTarget(_))
+        ));
+        assert_eq!(fs::read(dest.join("bundle-manifest.json")).unwrap(), b"old");
+        publish(&new, &dest, &reopened, Some("app"), || false).unwrap();
+        assert_eq!(fs::read(dest.join(DATA)).unwrap(), b"private");
+        assert_eq!(fs::read(dest.join("bundle-manifest.json")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn plan043_legacy_packages_and_receipts_cannot_claim_existing_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut legacy = manifest();
+        legacy.publisher_id = None;
+        let dest = tmp.path().join("published");
+        let old = build_fixture(tmp.path(), "old");
+        let new = build_fixture(tmp.path(), "new");
+        publish(&old, &dest, &legacy, Some("app"), || false).unwrap();
+        for candidate in [legacy, manifest()] {
+            assert!(matches!(
+                publish(&new, &dest, &candidate, Some("app"), || false),
+                Err(OutputError::UnsafeTarget(_))
+            ));
+        }
+        assert_eq!(fs::read(dest.join("bundle-manifest.json")).unwrap(), b"old");
     }
 
     #[test]

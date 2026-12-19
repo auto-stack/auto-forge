@@ -280,7 +280,7 @@ impl BackgroundJobManager {
                         break;
                     }
 
-                    let mut prop = match reply {
+                    let prop = match reply {
                         Ok(ProviderReply::Proposed(p)) => p,
                         Ok(other) => {
                             final_reply = Ok(other);
@@ -307,11 +307,6 @@ impl BackgroundJobManager {
                             break;
                         }
                     };
-
-                    if attempt > 0 {
-                        prop.base_revision = base_revision.clone();
-                        prop.context_hash = attempt_ctx.context_hash.clone();
-                    }
 
                     let Some(ref idx) = base_index else {
                         final_reply = Ok(ProviderReply::Proposed(prop));

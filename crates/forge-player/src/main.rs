@@ -675,21 +675,44 @@ fn load_cold_gameplay2d(bundle_dir: &Path) -> Option<ColdGameplay2dRuntime> {
     Some(ColdGameplay2dRuntime::from_doc(doc))
 }
 
-#[allow(clippy::type_complexity)]
-fn load_cold_gameplay3d(
-    bundle_dir: &Path,
-) -> Option<(
+type LoadedGameplay3d = (
     gameplay3d_cold::ColdGameplay3dRuntime,
     Vec<gameplay3d_cold::ColdColliderBox3d>,
-)> {
-    let bm = fs::read_to_string(bundle_dir.join("bundle-manifest.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<StandaloneBundleManifest>(&s).ok())?;
-    let gp3d = bm.gameplay_3d?;
-    let raw = fs::read_to_string(bundle_dir.join(&gp3d.gameplay_path)).ok()?;
-    let doc = serde_json::from_str::<gameplay3d_cold::ColdGameplay3dDoc>(&raw).ok()?;
+);
+
+fn load_cold_gameplay3d(bundle_dir: &Path) -> Result<Option<LoadedGameplay3d>, PlayerError> {
+    // Standalone packages can declare gameplay. Bare scene outputs and
+    // presentation-only packages intentionally have no gameplay document.
+    let path = bundle_dir.join("bundle-manifest.json");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    #[derive(Deserialize)]
+    struct GameplaySection {
+        gameplay_3d: Option<BundleGameplay3d>,
+    }
+    let manifest: GameplaySection = serde_json::from_slice(&fs::read(path)?)?;
+    let Some(gp3d) = manifest.gameplay_3d else {
+        return Ok(None);
+    };
+    let rel = Path::new(&gp3d.gameplay_path);
+    if !rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(PlayerError::Runtime(format!(
+            "Invalid 3D gameplay path {}",
+            rel.display()
+        )));
+    }
+    let fail = |why: String| {
+        PlayerError::Runtime(format!("Cannot load 3D gameplay {}: {why}", rel.display()))
+    };
+    let raw = fs::read(bundle_dir.join(rel)).map_err(|err| fail(err.to_string()))?;
+    let doc: gameplay3d_cold::ColdGameplay3dDoc =
+        serde_json::from_slice(&raw).map_err(|err| fail(err.to_string()))?;
     if doc.schema != gameplay3d_cold::COLD_GAMEPLAY3D_SCHEMA {
-        return None;
+        return Err(fail(format!("unsupported schema {}", doc.schema)));
     }
     let colliders = gp3d
         .colliders
@@ -701,10 +724,36 @@ fn load_cold_gameplay3d(
             is_solid: c.is_solid,
         })
         .collect();
-    Some((
+    Ok(Some((
         gameplay3d_cold::ColdGameplay3dRuntime::from_doc(doc),
         colliders,
-    ))
+    )))
+}
+
+#[test]
+fn plan046_missing_declared_gameplay_does_not_become_a_static_scene() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("forge-gameplay-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let manifest = root.join("bundle-manifest.json");
+    let data = root.join("scene.json");
+    assert!(load_cold_gameplay3d(&root).unwrap().is_none());
+    fs::write(&manifest, b"{}").unwrap();
+    assert!(load_cold_gameplay3d(&root).unwrap().is_none());
+    fs::write(
+        &manifest,
+        br#"{"gameplay_3d":{"gameplay_path":"scene.json"}}"#,
+    )
+    .unwrap();
+    assert!(load_cold_gameplay3d(&root).is_err());
+    fs::write(&data, b"broken").unwrap();
+    assert!(load_cold_gameplay3d(&root).is_err());
+    fs::remove_file(data).unwrap();
+    fs::remove_file(manifest).unwrap();
+    fs::remove_dir(root).unwrap();
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2957,7 +3006,7 @@ impl Scene3dBackend {
             }
         }
 
-        let loaded_gp = load_cold_gameplay3d(bundle_dir);
+        let loaded_gp = load_cold_gameplay3d(bundle_dir)?;
         let mut dynamic_mesh_keys = BTreeMap::new();
         let (play_world, gameplay) = if let Some((gp, colliders)) = loaded_gp {
             let surf_id = session.surface();
@@ -3017,26 +3066,38 @@ impl ColdRuntime {
 fn open_cold_runtime(
     bundle_dir: &Path,
     manifest: &OutputManifest,
+    data_file: Option<&Path>,
     width: u32,
     height: u32,
-) -> Result<ColdRuntime, PlayerError> {
-    match (manifest.backend, manifest.shape) {
+) -> Result<(ColdRuntime, PlayerAppData), PlayerError> {
+    // Verify, smoke and windowed launches share the same validated snapshot.
+    let seed = bundle_dir.join("app_data.json");
+    let app_data = if manifest.shape == ProductShape::WidgetApp {
+        AppDataCheckpoint::load_for_app(data_file.unwrap_or(&seed), Some(&seed))
+            .map_err(PlayerError::Runtime)?
+    } else {
+        AppDataCheckpoint::load(&seed)
+    };
+    let runtime = match (manifest.backend, manifest.shape) {
         (OutputBackend::Ac, ProductShape::WidgetApp) => {
-            Ok(ColdRuntime::Widget(WidgetBackend::open_ac(bundle_dir)?))
+            ColdRuntime::Widget(WidgetBackend::open_ac(bundle_dir)?)
         }
         (OutputBackend::A2r, ProductShape::WidgetApp) => {
-            Ok(ColdRuntime::Widget(WidgetBackend::open_a2r(bundle_dir)?))
+            ColdRuntime::Widget(WidgetBackend::open_a2r(bundle_dir)?)
         }
-        (_, ProductShape::Topdown2d) => Ok(ColdRuntime::Topdown(Box::new(TopdownBackend::open(
-            bundle_dir, manifest,
-        )?))),
-        (_, ProductShape::Scene3d) => Ok(ColdRuntime::Scene3d(Box::new(Scene3dBackend::open(
+        (_, ProductShape::Topdown2d) => {
+            ColdRuntime::Topdown(Box::new(TopdownBackend::open(bundle_dir, manifest)?))
+        }
+        (_, ProductShape::Scene3d) => ColdRuntime::Scene3d(Box::new(Scene3dBackend::open(
             bundle_dir, manifest, width, height,
-        )?))),
-        (OutputBackend::Av, _) => Err(PlayerError::Runtime(
-            "standalone player only supports compiled AC or A2R artifacts".into(),
-        )),
-    }
+        )?)),
+        (OutputBackend::Av, _) => {
+            return Err(PlayerError::Runtime(
+                "standalone player only supports compiled AC or A2R artifacts".into(),
+            ))
+        }
+    };
+    Ok((runtime, app_data))
 }
 
 pub fn check_non_blank_png(label: &str, png: &[u8]) -> Result<(), PlayerError> {
@@ -3118,23 +3179,7 @@ impl Default for ColdAppDataStore {
     }
 }
 
-pub(crate) fn seed_app_data_path(bundle_dir: &Path, data_file: Option<&Path>) -> PathBuf {
-    let target = data_file
-        .map(PathBuf::from)
-        .unwrap_or_else(|| bundle_dir.join("app_data.json"));
-    if !target.exists() {
-        let seed = bundle_dir.join("app_data.json");
-        if seed.is_file() && seed != target {
-            if let Some(parent) = target.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            let _ = fs::copy(&seed, &target);
-        }
-    }
-    target
-}
+type PlayerAppData = (ColdAppDataStore, AppDataCheckpoint);
 
 impl ColdAppDataStore {
     /// Keep --verify and offscreen smoke scripts on the same single-save path.
@@ -3545,9 +3590,10 @@ fn run_verify_bundle(
     tick_secs: f32,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, _ui_presentation) = load_bundle_metadata(bundle_dir)?;
-    let mut rt = open_cold_runtime(
+    let (mut rt, (mut store, mut checkpoint)) = open_cold_runtime(
         bundle_dir,
         &manifest,
+        data_file,
         SCENE3D_DEFAULT_PIXELS[0] as u32,
         SCENE3D_DEFAULT_PIXELS[1] as u32,
     )?;
@@ -3567,8 +3613,6 @@ fn run_verify_bundle(
                 }
             }
             if !app_actions.is_empty() || tick_secs > 0.0 {
-                let df_path = seed_app_data_path(bundle_dir, data_file);
-                let (mut store, mut checkpoint) = AppDataCheckpoint::load(&df_path);
                 store.apply_app_script(
                     &mut checkpoint,
                     &mut BTreeMap::new(),
@@ -3630,10 +3674,7 @@ fn run_verify_bundle(
         ColdRuntime::Scene3d(scene) => scene.gameplay_hud(),
         _ => None,
     };
-    let app_summary = matches!(&rt, ColdRuntime::Widget(_)).then(|| {
-        let df_path = seed_app_data_path(bundle_dir, data_file);
-        ColdAppDataStore::load_or_default(&df_path).summary_line()
-    });
+    let app_summary = matches!(&rt, ColdRuntime::Widget(_)).then(|| store.summary_line());
     rt.close();
 
     Ok(PlayerSmokeReport {
@@ -3667,7 +3708,8 @@ fn run_smoke_frames_on_dir(
     smoke_out: &Path,
 ) -> Result<PlayerSmokeReport, PlayerError> {
     let (product_name, manifest, ui_presentation) = load_bundle_metadata(bundle_dir)?;
-    let rt = open_cold_runtime(bundle_dir, &manifest, width, height)?;
+    let (rt, app_data) =
+        open_cold_runtime(bundle_dir, &manifest, data_file.as_deref(), width, height)?;
     runtime_ui::run_offscreen_smoke_frames(
         runtime_ui::OffscreenSmokeSpec {
             product_name,
@@ -3676,7 +3718,7 @@ fn run_smoke_frames_on_dir(
             asset_licenses: manifest.asset_licenses,
             ui_presentation,
             bundle_dir: bundle_dir.to_path_buf(),
-            data_file,
+            app_data,
             send_messages,
             app_actions,
             input_script,
@@ -3702,6 +3744,53 @@ fn write_report_if_requested(
         fs::write(path, serde_json::to_string_pretty(rep).unwrap_or_default())?;
     }
     Ok(())
+}
+
+#[test]
+fn plan047_verify_and_smoke_reject_invalid_app_data_without_actions() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("forge-player-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let manifest = root.join("output-manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::json!({
+            "format": "forge.output-product/1", "project_id": "app", "revision_seq": 1,
+            "backend": "ac", "shape": "widget_app", "abi": "ac.mod/1",
+            "uses_av_fallback": false, "sdk_version": "", "runtime_precondition": "",
+            "source_hashes": {}, "asset_licenses": {}, "entry_module": "src/main.at"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let data = root.join("app_data.json");
+    fs::write(&data, b"broken").unwrap();
+    let png = root.join("smoke.png");
+    let verify = run_verify_bundle(&root, &[], None, &[], 0.0);
+    let smoke = run_smoke_frames_on_dir(
+        &root,
+        1,
+        320,
+        240,
+        vec![],
+        false,
+        None,
+        vec![],
+        vec![],
+        0.0,
+        &png,
+    );
+    for error in [verify.unwrap_err(), smoke.unwrap_err()] {
+        assert!(error.to_string().contains("app_data.json"), "{error}");
+    }
+    assert_eq!(fs::read(&data).unwrap(), b"broken");
+    assert!(!png.exists());
+    fs::remove_file(data).unwrap();
+    fs::remove_file(manifest).unwrap();
+    fs::remove_dir(root).unwrap();
 }
 
 fn run_spawned<T, F>(name: &str, f: F) -> Result<T, PlayerError>
@@ -3811,7 +3900,13 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let rt = match open_cold_runtime(&dir, &manifest, args.width, args.height) {
+    let (rt, app_data) = match open_cold_runtime(
+        &dir,
+        &manifest,
+        args.data_file.as_deref(),
+        args.width,
+        args.height,
+    ) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("forge-player failed opening cold runtime: {e}");
@@ -3824,7 +3919,7 @@ fn main() -> ExitCode {
         manifest.backend,
         ui_presentation,
         dir,
-        args.data_file,
+        app_data,
         rt,
         args.width,
         args.height,

@@ -2,6 +2,8 @@
 //! [`StudioShell`] (`Launcher` <-> `Workspace`), and headless / windowed runners for `auto-forge.exe`.
 
 mod redraw;
+#[cfg(all(test, target_os = "windows"))]
+mod window_tests;
 
 use crate::canvas2d::{apply_gizmo_2d_drag, world_to_canvas, Gizmo2dDrag};
 use crate::cli::StudioCliArgs;
@@ -493,7 +495,10 @@ impl StudioShell {
     pub fn process_pending_commands(&mut self, compositor: &mut StudioCompositor) {
         let _ = self.poll_background_jobs();
         if let Some(rt) = self.runtime.as_mut() {
-            let _ = rt.apply_surface_messages();
+            if let Err(err) = rt.apply_surface_messages() {
+                rt.report_surface_error(err.to_string());
+                rt.sync_surfaces();
+            }
             if rt.settings.theme_family != self.settings.theme_family
                 || rt.settings.theme_mode != self.settings.theme_mode
             {
@@ -874,6 +879,7 @@ impl StudioCompositor {
             return vec![[0., 0., size.width, size.height]];
         }
         let ids = [
+            "studio-error",
             "studio-toolkit",
             "studio-commands",
             "studio-toolbar",
@@ -1823,34 +1829,7 @@ fn write_report(path: &Path, report: &SmokeReport) -> Result<(), StudioError> {
 
 /// Interactive desktop `winit` host for `auto-forge.exe`.
 pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
-    let shell = StudioShell::open_from_args(args)?;
-    let mut app = WindowedStudioApp {
-        width: args.width,
-        height: args.height,
-        shell: Some(shell),
-        window: None,
-        target: None,
-        blit: None,
-        compositor: None,
-        cursor: [0.0, 0.0],
-        last_cursor: [0.0, 0.0],
-        right_dragging: false,
-        right_pick_start: None,
-        middle_dragging: false,
-        active_gizmo_2d: None,
-        active_gizmo_3d: None,
-        modifiers: keyboard::Modifiers::default(),
-        active_left_target: None,
-        keyboard_target: None,
-        ime: WindowIme::default(),
-        pending_product_events: Vec::new(),
-        pending_studio_events: Vec::new(),
-        pressed_keys: BTreeSet::new(),
-        last_play_tick: None,
-        schedule: redraw::FrameSchedule::default(),
-        cursor_inside: false,
-        left_painting_tiles: false,
-    };
+    let mut app = WindowedStudioApp::new(args)?;
     let event_loop = EventLoop::new().map_err(|e| StudioError::EventLoop(e.to_string()))?;
     let result = event_loop.run_app(&mut app);
     app.close_shell();
@@ -1970,6 +1949,7 @@ impl StudioShell {
 
 impl StudioRuntime {
     fn release_toolkit(&mut self) {
+        self.overlay_ui.surface_error = None;
         if self.overlay_ui.command_open
             || self.overlay_ui.ai_open
             || self.session.selection.is_some()
@@ -2025,6 +2005,23 @@ impl StudioRuntime {
         ]
         .into_iter()
         .find_map(|(open, id)| open.then_some(id))
+    }
+}
+
+impl StudioCompositor {
+    fn source_save_shortcut(
+        &mut self,
+        rt: &StudioRuntime,
+        receiver: ActivePointerTarget,
+    ) -> Option<StudioOverlayMsg> {
+        (receiver == ActivePointerTarget::StudioOverlay
+            && rt.workbench.open
+            && rt.workbench.tab == crate::workbench::WorkbenchTab::Files
+            && rt.workbench.editor_dirty
+            && self
+                .studio_surface
+                .is_focused(&rt.overlay_ui, Id::from("source-editor-focus")))
+        .then_some(StudioOverlayMsg::SourceEditorSave)
     }
 }
 
@@ -2099,6 +2096,36 @@ fn keyboard_receiver(
 }
 
 impl WindowedStudioApp {
+    fn new(args: &StudioCliArgs) -> Result<Self, StudioError> {
+        let shell = StudioShell::open_from_args(args)?;
+        Ok(Self {
+            width: args.width,
+            height: args.height,
+            shell: Some(shell),
+            window: None,
+            target: None,
+            blit: None,
+            compositor: None,
+            cursor: [0.0, 0.0],
+            last_cursor: [0.0, 0.0],
+            right_dragging: false,
+            right_pick_start: None,
+            middle_dragging: false,
+            active_gizmo_2d: None,
+            active_gizmo_3d: None,
+            modifiers: keyboard::Modifiers::default(),
+            active_left_target: None,
+            keyboard_target: None,
+            ime: WindowIme::default(),
+            pending_product_events: Vec::new(),
+            pending_studio_events: Vec::new(),
+            pressed_keys: BTreeSet::new(),
+            last_play_tick: None,
+            schedule: redraw::FrameSchedule::default(),
+            cursor_inside: false,
+            left_painting_tiles: false,
+        })
+    }
     fn keyboard_receiver(&self) -> ActivePointerTarget {
         let rt = self.shell.as_ref().and_then(|s| s.runtime.as_ref());
         keyboard_receiver(
@@ -2219,15 +2246,25 @@ impl WindowedStudioApp {
         if pressed && self.ime.consumes_key(event.text.as_deref()) {
             return;
         }
+        if self.handle_host_key(&event.logical_key, pressed, event.repeat) {
+            return;
+        }
+        let receiver = self.keyboard_receiver();
+        if let Some(event) = winit_key_to_iced(event, self.modifiers, pressed) {
+            self.send_to(receiver, Event::Keyboard(event));
+        }
+    }
+
+    // Use the same key path for Windows input and native window regression.
+    fn handle_host_key(&mut self, key: &Key, pressed: bool, repeat: bool) -> bool {
         let receiver = self.keyboard_receiver();
         let editing = self.ime.allowed || self.active_left_target == Some(receiver);
-        let key = &event.logical_key;
         let escape = matches!(key, Key::Named(NamedKey::Escape));
         if let Some(shell) = self.shell.as_mut() {
             if let Some(rt) = shell.runtime.as_mut() {
                 let playing = rt.session.dispatcher.mode == InteractionMode::Play;
                 let modal = rt.modal_open();
-                if !playing && !modal && !editing && pressed && !event.repeat {
+                if !playing && !modal && !editing && pressed && !repeat {
                     let shortcut = match key {
                         Key::Named(NamedKey::F10) => "F10",
                         Key::Character(ch) => ch.as_str(),
@@ -2238,12 +2275,12 @@ impl WindowedStudioApp {
                         .unwrap_or(false)
                     {
                         self.reset_input();
-                        return;
+                        return true;
                     }
                 }
                 let toggle = !modal && matches!(key, Key::Named(NamedKey::F5));
                 if escape || toggle {
-                    if pressed && !event.repeat {
+                    if pressed && !repeat {
                         if toggle || playing {
                             let mode = if playing {
                                 InteractionMode::Create
@@ -2257,65 +2294,66 @@ impl WindowedStudioApp {
                         }
                         self.reset_input();
                     }
-                    return;
+                    return true;
                 }
                 if !modal && matches!(key, Key::Named(NamedKey::F3)) {
-                    if pressed && !event.repeat {
+                    if pressed && !repeat {
                         let _ = rt.handle_overlay_msg(StudioOverlayMsg::TogglePlayDebug);
                         rt.sync_surfaces();
                     }
-                    return;
+                    return true;
                 }
-                if playing && (!editing || rt.session.live.profile != ProjectProfileKind::UiWidget)
-                {
+                if playing {
                     if let Some(token) = game_key_token(key) {
-                        if pressed {
-                            self.pressed_keys.insert(token.clone());
-                            rt.product_keys_received.push(token.clone());
-                            if rt.session.live.profile == ProjectProfileKind::UiWidget
-                                && !self.modifiers.control()
-                            {
-                                rt.handle_play_key(&token);
-                                rt.sync_surfaces();
-                            }
-                        } else {
-                            self.pressed_keys.remove(&token);
+                        if !pressed {
+                            return self.pressed_keys.remove(&token);
                         }
-                        return;
+                        let widget = rt.session.live.profile == ProjectProfileKind::UiWidget;
+                        if widget && (editing || self.modifiers.control()) {
+                            return false;
+                        }
+                        rt.product_keys_received.push(token.clone());
+                        if widget {
+                            // Iced receives both edges of any key without an App action.
+                            if !rt.try_widget_play_key(&token) {
+                                return false;
+                            }
+                            rt.sync_surfaces();
+                        }
+                        self.pressed_keys.insert(token);
+                        return true;
                     }
-                } else if !playing && !modal && self.modifiers.control() {
+                } else if !modal && self.modifiers.control() {
                     if let Key::Character(ch) = key {
                         let command = match ch.to_ascii_lowercase().as_str() {
                             "z" if !editing => Some(StudioOverlayMsg::Undo),
                             "y" if !editing => Some(StudioOverlayMsg::Redo),
-                            "s" if !editing
-                                || receiver == ActivePointerTarget::StudioOverlay
-                                    && rt.workbench.editor_dirty =>
-                            {
-                                Some(StudioOverlayMsg::SourceEditorSave)
-                            }
+                            "s" => self
+                                .compositor
+                                .as_mut()
+                                .and_then(|comp| comp.source_save_shortcut(rt, receiver)),
                             _ => None,
                         };
                         if let Some(command) = command {
-                            if pressed && !event.repeat {
-                                let _ = rt.handle_overlay_msg(command);
+                            if pressed && !repeat {
+                                if let Err(err) = rt.handle_overlay_msg(command) {
+                                    rt.report_surface_error(err.to_string());
+                                }
                                 rt.sync_surfaces();
                             }
-                            return;
+                            return true;
                         }
                     }
                 }
             } else if escape {
-                if pressed && !event.repeat {
+                if pressed && !repeat {
                     shell.launcher_ui.update(LauncherMsg::CloseModals);
                     self.reset_input();
                 }
-                return;
+                return true;
             }
         }
-        if let Some(event) = winit_key_to_iced(event, self.modifiers, pressed) {
-            self.send_to(receiver, Event::Keyboard(event));
-        }
+        false
     }
 }
 
@@ -2327,6 +2365,7 @@ impl ApplicationHandler for WindowedStudioApp {
         }
         let Ok(window) = event_loop.create_window(
             Window::default_attributes()
+                .with_visible(!cfg!(test))
                 .with_title("AutoForge Desktop Studio")
                 .with_inner_size(winit::dpi::LogicalSize::new(self.width, self.height)),
         ) else {
@@ -2818,6 +2857,44 @@ mod plan045_toolkit_input {
         assert!(!rt.overlay_drawn());
         check(&mut comp, &mut rt);
         rt.session.close();
+    }
+
+    #[test]
+    fn plan044_ctrl_s_requires_the_visible_dirty_editor_to_own_focus() {
+        use crate::workbench::WorkbenchTab;
+        use ActivePointerTarget::{ProductSurface, StudioOverlay};
+        let src = include_str!("../../../fixtures/plan001/counter/src/front/app.at");
+        with_workspace(src, |comp, rt| {
+            let target = Id::from("source-editor-focus");
+            let draft = src.replace("Counter:", "Saved:");
+            rt.handle_overlay_msg(StudioOverlayMsg::ToggleWorkbench)
+                .unwrap();
+            rt.handle_overlay_msg(StudioOverlayMsg::SourceEditorChanged(draft.clone()))
+                .unwrap();
+            assert!(comp.source_save_shortcut(rt, StudioOverlay).is_none());
+            comp.studio_surface
+                .focus_text_input(&rt.overlay_ui, target.clone());
+            assert!(comp.source_save_shortcut(rt, ProductSurface).is_none());
+            assert!(comp.source_save_shortcut(rt, StudioOverlay).is_some());
+            rt.handle_overlay_msg(StudioOverlayMsg::SelectWorkbenchTab(
+                WorkbenchTab::Hierarchy,
+            ))
+            .unwrap();
+            assert!(comp.source_save_shortcut(rt, StudioOverlay).is_none());
+            rt.dismiss_active_modals();
+            assert!(rt.workbench.editor_dirty);
+            assert!(comp.source_save_shortcut(rt, StudioOverlay).is_none());
+            let file = rt.session.project.roots.root.join("src/main.at");
+            assert_eq!(fs::read_to_string(&file).unwrap(), src);
+
+            rt.handle_overlay_msg(StudioOverlayMsg::SelectWorkbenchTab(WorkbenchTab::Files))
+                .unwrap();
+            comp.studio_surface.focus_text_input(&rt.overlay_ui, target);
+            let command = comp.source_save_shortcut(rt, StudioOverlay).unwrap();
+            rt.handle_overlay_msg(command).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), draft);
+            assert!(comp.source_save_shortcut(rt, StudioOverlay).is_none());
+        });
     }
 
     #[test]

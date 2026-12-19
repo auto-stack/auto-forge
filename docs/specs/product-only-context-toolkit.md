@@ -15,3 +15,7 @@ Opening a workspace renders only the product. There is no persistent project tit
 ## Project commands
 
 Right-click empty space, press F10, or use Ctrl+K to access Home, Create, Edit, Play, undo/redo, the workbench, AI, specialized editors, export and settings. F5 toggles Play and F3 controls diagnostics. Non-component operations such as reset confirmation may temporarily need a prompt. No selection is fabricated for these operations.
+
+## Typed edits
+
+Transform reads the selected attribute type. It accepts finite pairs for 2D positions and triples for 3D positions. Strings are decoded for editing and escaped once on submission. Invalid input stays in the editor with an inline message. Apply, undo and redo must keep the source, canvas position and next pick in sync.

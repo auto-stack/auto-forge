@@ -9,7 +9,7 @@
   - **2D Game（`Scene2D`）**：约束 `node <Name> { view-2d { ... } }`、`use resources`、`use target: Lantern`、32px 像素对齐以及 `assets/maps/default.tilemap.json` / `assets/fx/default.fx2d.json`。
   - **3D Scene（`View3d`）**：约束 `node <Name> { view-3d { camera3d / directionalLight / primitive3d } }`。
 - 流式 SSE 解析支持 `reasoning_content -> ContentBlockDelta::ThinkingDelta`，默认超时提升至 `120s`，`extract_json_object` 自动剥离 Markdown 代码块围栏。
-- 策略闸门 `validate_proposal` 将 `.json` 补丁路由为 `AssetEdit`（MIT），同时 `ForgeProject::verify_disk_matches_revision` 对运行时高频写入的 `app_data.json` 与 `assets/*.json` 免检，确保 Studio 预览点击与 AI/源码提交互不冲突。
+- 依照 [PLAN-043 数据与授权规范](safe-publishing-and-data.md)，JSON 补丁与素材声明都要通过范围和结构校验。原有许可按内容保留，缺少明确来源的生成资源记为 `NOASSERTION`。
 
 ## 2. 统一 Provider 解析与中文 Prompt 处理（`forge-studio` / `forge-app`）
 

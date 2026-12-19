@@ -20,7 +20,7 @@ fn real_provider() -> RealHttpProvider {
 }
 
 fn game_unbound_source() -> &'static str {
-    r#"// 2D Game Home with unbound EnterGame slot
+    r#"// 2D Game Home
 widget App {
     msg {
         EnterGame
@@ -55,7 +55,7 @@ widget App {
 
 fn game_bound_source(scene_name: &str) -> String {
     format!(
-        r#"// 2D Game Home bound to first scene
+        r#"// 2D Game Home
 widget App {{
     msg {{
         EnterGame
@@ -163,6 +163,146 @@ fn make_filter_slot(project: &ForgeProject) -> CreationSlot {
 fn write_project_app(dir: &std::path::Path, content: &str) {
     fs::create_dir_all(dir.join("src").join("front")).unwrap();
     fs::write(dir.join("src").join("front").join("app.at"), content).unwrap();
+}
+
+fn slot_reply(content: String) -> ReplayProvider {
+    ReplayProvider::new(vec![ReplayStep::Dynamic(Box::new(
+        move |job_id, ctx, _| {
+            assert_eq!(ctx.authorized_files.len(), 1);
+            assert!(ctx.authorized_files.contains_key("src/front/app.at"));
+            assert!(ctx.selection.is_none());
+            Ok(ProviderReply::Proposed(Proposal {
+                job_id: job_id.into(),
+                base_revision: ctx.base_revision.clone(),
+                context_hash: ctx.context_hash.clone(),
+                scope: ctx.scope.clone(),
+                edits: vec![ProposalFilePatch {
+                    rel_path: "src/front/app.at".into(),
+                    kind: FileEditKind::Modify,
+                    new_content: content.clone(),
+                }],
+                assets: vec![],
+                explanation: "Bind the selected slot".into(),
+                requested_tools: vec![],
+                requested_grants: vec![],
+            }))
+        },
+    ))])
+}
+
+#[test]
+fn plan043_filter_slot_preserves_siblings_and_rejects_an_unrelated_owner() {
+    let tmp = TempDir::new().unwrap();
+    write_project_app(tmp.path(), notes_unbound_source());
+    fs::write(tmp.path().join("private.at"), "// unrelated file").unwrap();
+    let mut session = ForgeAppSession::open(tmp.path()).unwrap();
+    let memory = ProjectMemoryStore::open(&session.project).unwrap();
+    let slot = make_filter_slot(&session.project);
+    let mut coord = ProgressiveCoordinator::new();
+    let mut bind = |slot, provider: &ReplayProvider| {
+        coord.trigger_slot(
+            &mut session,
+            slot,
+            true,
+            false,
+            Some("只看收藏"),
+            &memory,
+            provider,
+            &CancelToken::new(),
+        )
+    };
+    let bound = notes_unbound_source()
+        .replace("filter_bound bool = false", "filter_bound bool = true")
+        .replace("Awaiting first filter (006)", "Ready")
+        .replace(
+            r#".status_text = "pending 006""#,
+            r#".filter_mode = "favorites""#,
+        );
+    let valid = slot_reply(bound.clone());
+    let mut unrelated = slot.clone();
+    unrelated.owner_key.member_path = vec!["on".into(), "AddNote".into()];
+    assert!(matches!(
+        bind(unrelated, &valid),
+        Err(ProgressiveError::Agent(
+            forge_agent::AgentError::ScopeViolation(_)
+        ))
+    ));
+    assert!(valid.recorded_prompts.lock().unwrap().is_empty());
+    for change in [
+        bound.replace("随笔笔记", "unrelated title"),
+        bound.replace(".note_count += 1", ".note_count += 9"),
+        bound.replace("收藏筛选", "different control"),
+        bound.replace("// Notes App", "// different comment"),
+    ] {
+        assert!(matches!(
+            bind(slot.clone(), &slot_reply(change)),
+            Err(ProgressiveError::Agent(
+                forge_agent::AgentError::ScopeViolation(_)
+            ))
+        ));
+    }
+    let SlotTriggerOutcome::PreviewReady { job_id, .. } = bind(slot, &valid).unwrap() else {
+        panic!("expected filter preview")
+    };
+    assert_eq!(
+        session.project.source_files["src/front/app.at"],
+        notes_unbound_source()
+    );
+    coord
+        .accept_slot_proposal(&mut session, &job_id, None)
+        .unwrap();
+    let obs = session.live.dispatch_event("FilterFavorites", &[]).unwrap();
+    assert_eq!(obs.states["filter_mode"], "favorites");
+    let obs = session.live.dispatch_event("AddNote", &[]).unwrap();
+    assert_eq!(obs.states["note_count"], "2");
+    session.close();
+}
+
+#[test]
+fn plan043_game_slot_can_add_members_to_its_own_component() {
+    let tmp = TempDir::new().unwrap();
+    let template = forge_app::TemplateRegistry::with_builtins()
+        .verify_template("game-2d-home-mit")
+        .unwrap();
+    let src = &template.files["src/front/app.at"];
+    write_project_app(tmp.path(), src);
+    let mut session = ForgeAppSession::open(tmp.path()).unwrap();
+    let memory = ProjectMemoryStore::open(&session.project).unwrap();
+    let slot = make_game_slot(&session.project);
+    let mut coord = ProgressiveCoordinator::new();
+    let bound = src
+        .replace("        SelectChapter", "        MovePlayer\n        SelectChapter")
+        .replace("var entry_count int = 0", "var entry_count int = 0\n        var slot_bound bool = true\n        var player_x int = 0")
+        .replace("Awaiting first scene (006)", "Ready")
+        .replace("Entering scene.first (pending 006)", "Playing")
+        .replace(".SelectChapter ->", ".MovePlayer -> { .player_x += 1 }\n        .SelectChapter ->");
+    let SlotTriggerOutcome::PreviewReady { job_id, .. } = coord
+        .trigger_slot(
+            &mut session,
+            slot.clone(),
+            true,
+            false,
+            Some("创建能移动的村庄"),
+            &memory,
+            &slot_reply(bound),
+            &CancelToken::new(),
+        )
+        .unwrap()
+    else {
+        panic!("expected game preview")
+    };
+    coord
+        .accept_slot_proposal(&mut session, &job_id, None)
+        .unwrap();
+    assert!(matches!(
+        resolve_slot_binding(&session.project, &slot),
+        SlotBindingState::Bound { .. }
+    ));
+    let obs = session.live.dispatch_event("MovePlayer", &[]).unwrap();
+    assert_eq!(obs.states["player_x"], "1");
+    session.undo().unwrap();
+    assert_eq!(session.project.source_files["src/front/app.at"], *src);
+    session.close();
 }
 
 #[test]
@@ -928,4 +1068,75 @@ fn v_flow_late() {
     recovered_session.close();
     assert_eq!(registry_ref.snapshot().active_sessions, 0);
     assert_eq!(registry_ref.snapshot().active_staging_dirs, 0);
+}
+
+#[test]
+fn plan043_slot_tokens_and_preferences_survive_undo_then_process_restart() {
+    // Each child starts with a fresh process-local counter, as after a Studio restart.
+    const CHILD: &str = "FORGE_TEST_REOPEN_SLOT_PROJECT";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let mut session = ForgeAppSession::open(std::path::Path::new(&path)).unwrap();
+        let mut memory = ProjectMemoryStore::open(&session.project).unwrap();
+        let phase = memory.list().len();
+        memory
+            .confirm(
+                &session.project,
+                &format!("Preference {phase}"),
+                vec![],
+                &[],
+            )
+            .unwrap();
+        let slot = make_game_slot(&session.project);
+        let mut coord = ProgressiveCoordinator::new();
+        let SlotTriggerOutcome::PreviewReady { job_id, .. } = coord
+            .trigger_slot(
+                &mut session,
+                slot,
+                true,
+                false,
+                Some("Create scene"),
+                &memory,
+                &slot_reply(game_bound_source("木桥")),
+                &CancelToken::new(),
+            )
+            .unwrap()
+        else {
+            panic!("expected game preview")
+        };
+        coord
+            .accept_slot_proposal(&mut session, &job_id, None)
+            .unwrap();
+        if phase == 0 {
+            session.undo().unwrap();
+        }
+        session.close();
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    write_project_app(tmp.path(), game_unbound_source());
+    for _ in 0..2 {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "plan043_slot_tokens_and_preferences_survive_undo_then_process_restart",
+                "--nocapture",
+            ])
+            .env(CHILD, tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let session = ForgeAppSession::open(tmp.path()).unwrap();
+    let memory = ProjectMemoryStore::open(&session.project).unwrap();
+    assert_eq!(memory.list().len(), 2);
+    assert_ne!(memory.list()[0].id, memory.list()[1].id);
+    assert!(matches!(
+        resolve_slot_binding(&session.project, &make_game_slot(&session.project)),
+        SlotBindingState::Bound { .. }
+    ));
+    session.close();
 }

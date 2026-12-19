@@ -110,11 +110,11 @@ fn check_selected_edits(
     Ok(())
 }
 
-fn check_asset_scope(scope: &TargetScope, path: &str) -> Result<(), AgentError> {
+fn validate_asset(scope: &TargetScope, path: &str, bytes: &[u8]) -> Result<(), AgentError> {
     if !matches!(
         scope,
         TargetScope::ProjectWide { confirmed: true } | TargetScope::EmptyBaseline { .. }
-    ) || !(path == "app_data.json" || path.starts_with("assets/"))
+    ) || !(path == forge_runtime::DEFAULT_APP_DATA_REL || path.starts_with("assets/"))
         || path.ends_with(".at")
         || path
             .split(['/', '\\'])
@@ -122,6 +122,17 @@ fn check_asset_scope(scope: &TargetScope, path: &str) -> Result<(), AgentError> 
     {
         return Err(AgentError::ScopeViolation(format!(
             "Scope does not permit asset `{path}`."
+        )));
+    }
+    // Runtime data is deliberately excluded from source undo. A proposed
+    // replacement must be readable by the app before it can reach preview.
+    if path == forge_runtime::DEFAULT_APP_DATA_REL
+        && !serde_json::from_slice::<forge_runtime::AppDataStore>(bytes)
+            .is_ok_and(|data| data.schema == forge_runtime::APP_DATA_SCHEMA)
+    {
+        return Err(AgentError::ScopeViolation(format!(
+            "Expected a valid {} document for `{path}`.",
+            forge_runtime::APP_DATA_SCHEMA
         )));
     }
     Ok(())
@@ -284,14 +295,21 @@ pub fn validate_proposal(
 
         let is_source = patch.rel_path.ends_with(".at") || patch.rel_path == "pac.at";
         if !is_source {
-            check_asset_scope(&ctx.scope, &patch.rel_path)?;
+            validate_asset(&ctx.scope, &patch.rel_path, patch.new_content.as_bytes())?;
             if !patch.rel_path.ends_with(".json") {
                 return Err(AgentError::ScopeViolation(format!(
                     "Text asset patch must be a JSON document: `{}`",
                     patch.rel_path
                 )));
             }
-            if licenses.is_none() && !matches!(ctx.scope, TargetScope::EmptyBaseline { .. }) {
+            let unchanged = current_rev.assets.get(&patch.rel_path)
+                == Some(&forge_project::model::sha256_hex(
+                    patch.new_content.as_bytes(),
+                ));
+            if unchanged
+                && licenses.is_none()
+                && !matches!(ctx.scope, TargetScope::EmptyBaseline { .. })
+            {
                 licenses = Some(forge_project::store::read_asset_licenses(
                     root,
                     current_rev,
@@ -302,6 +320,7 @@ pub fn validate_proposal(
                 new_bytes: patch.new_content.as_bytes().to_vec(),
                 license: licenses
                     .as_ref()
+                    .filter(|_| unchanged)
                     .and_then(|map| map.get(&patch.rel_path))
                     .cloned()
                     .unwrap_or_else(|| "NOASSERTION".to_owned()),
@@ -371,7 +390,7 @@ pub fn validate_proposal(
 
     for asset in &proposal.assets {
         check_path_within_root(root, &asset.rel_path)?;
-        check_asset_scope(&ctx.scope, &asset.rel_path)?;
+        validate_asset(&ctx.scope, &asset.rel_path, &asset.bytes)?;
         asset_edits.push(AssetEdit {
             rel_path: asset.rel_path.clone(),
             new_bytes: asset.bytes.clone(),

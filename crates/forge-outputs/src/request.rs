@@ -48,6 +48,8 @@ pub struct OutputRequest {
 pub struct OutputManifest {
     pub format: String,
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_id: Option<String>,
     pub revision_seq: u64,
     pub backend: OutputBackend,
     pub shape: ProductShape,

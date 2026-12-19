@@ -607,15 +607,6 @@ impl PrototypeCoordinator {
                 Err(e) => return Err(e),
             };
 
-            if prop.base_revision.seq == 0 && prop.context_hash.is_empty() {
-                prop.base_revision = base_rev.clone();
-                prop.context_hash = ctx.context_hash.clone();
-            } else {
-                // Keep replay hooks aligned with the current repair attempt context hash.
-                prop.base_revision = base_rev.clone();
-                prop.context_hash = ctx.context_hash.clone();
-            }
-
             let changeset = match validate_proposal(
                 &prep.req.authorized_workspace_root,
                 &base_rev,
@@ -664,6 +655,9 @@ impl PrototypeCoordinator {
                 stream_chars,
                 preview_text.clone(),
             );
+            // Only after validation against the actual repair attempt can we
+            // transfer the result back to its original, immutable submission.
+            prop.context_hash.clone_from(&prep.ctx.context_hash);
             match LanguagePort::verify_project(&merged_files) {
                 Ok(_) => return Ok(ProviderReply::Proposed(prop)),
                 Err(diags) if attempt < max_attempts => {
@@ -789,7 +783,7 @@ impl PrototypeCoordinator {
                 return Err(PrototypeError::RequestCancelled(req_id));
             }
 
-            let mut prop = match reply {
+            let prop = match reply {
                 ProviderReply::Cancelled => {
                     self.cancelled_requests.insert(req_id.clone());
                     return Err(PrototypeError::RequestCancelled(req_id));
@@ -801,15 +795,6 @@ impl PrototypeCoordinator {
                 }
                 ProviderReply::Proposed(p) => p,
             };
-
-            if prop.base_revision.seq == 0 && prop.context_hash.is_empty() {
-                prop.base_revision = base_rev.clone();
-                prop.context_hash = ctx.context_hash.clone();
-            } else if attempt == 0 {
-                // Accept pre-validated reply whose context_hash may correspond to an earlier self-repair round.
-                prop.base_revision = base_rev.clone();
-                prop.context_hash = ctx.context_hash.clone();
-            }
 
             let changeset = validate_proposal(
                 &req.authorized_workspace_root,
@@ -1083,11 +1068,16 @@ impl PrototypeCoordinator {
                 reason: "template changed since preview".into(),
             });
         }
-        let mut licenses: BTreeMap<_, _> = template
-            .assets
-            .keys()
-            .filter(|rel| candidate_assets.contains_key(*rel))
-            .map(|rel| (rel.clone(), template.license.clone()))
+        let mut licenses: BTreeMap<_, _> = candidate_assets
+            .iter()
+            .map(|(rel, bytes)| {
+                let license = if template.assets.get(rel) == Some(bytes) {
+                    template.license.clone()
+                } else {
+                    "NOASSERTION".into()
+                };
+                (rel.clone(), license)
+            })
             .collect();
         for asset in &cand.proposal.assets {
             licenses.insert(asset.rel_path.clone(), asset.license.clone());

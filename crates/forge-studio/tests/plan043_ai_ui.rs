@@ -1,5 +1,10 @@
-use forge_agent::{CancelToken, ReplayProvider, ReplayStep, TargetScope};
+use forge_agent::{
+    CancelToken, Proposal, ProposalAssetDecl, ProposalFilePatch, ProviderReply, ReplayProvider,
+    ReplayStep, TargetScope,
+};
 use forge_app::ScopeTier;
+use forge_project::FileEditKind;
+use forge_runtime::{AppDataStore, DEFAULT_APP_DATA_REL};
 use forge_studio::compositor::PendingLauncherTrial;
 use forge_studio::launcher::prepare_launcher_prototype;
 use forge_studio::studio_app::StudioOverlayMsg as Msg;
@@ -78,6 +83,159 @@ fn offline_and_scope_checks_precede_provider_dispatch() {
         assert_eq!(&*replay.recorded_prompts.lock().unwrap(), &["target only"]);
         rt.session.close();
     });
+}
+
+#[test]
+fn app_data_preview_and_checkpoint_follow_direct_accept() {
+    run_in_studio(|| {
+        for asset_decl in [false, true] {
+            check_app_data_replacement(asset_decl, false);
+        }
+    });
+}
+
+#[test]
+fn app_data_and_source_wait_for_reset_confirmation() {
+    run_in_studio(|| {
+        for asset_decl in [false, true] {
+            check_app_data_replacement(asset_decl, true);
+        }
+    });
+}
+
+fn check_app_data_replacement(asset_decl: bool, needs_reset: bool) {
+    const SOURCE: &str = r#"widget App {
+    msg { Start }
+    model {
+        var player_x int = 3
+        var started bool = false
+    }
+    view { col { button "Start" { onclick: .Start } } }
+    on { .Start -> { .started = true } }
+}
+"#;
+    const ORIGINAL: &str = r#"{"schema":"forge.app_data.v1","kv":{"item":"original"}}"#;
+    const REPLACEMENT: &str = r#"{"schema":"forge.app_data.v1","kv":{"item":"replacement"},"timers":{"focus":{"duration_secs":30,"remaining_secs":10,"running":true}}}"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let data_path = root.join(DEFAULT_APP_DATA_REL);
+    let source_path = root.join("src/app.at");
+    fs::write(&data_path, ORIGINAL).unwrap();
+    fs::write(&source_path, SOURCE).unwrap();
+    let proposal = || {
+        ReplayStep::Dynamic(Box::new(move |job_id, ctx, _| {
+            assert!(!ctx.authorized_files.contains_key(DEFAULT_APP_DATA_REL));
+            let mut edits = vec![];
+            let mut assets = vec![];
+            if needs_reset {
+                edits.push(ProposalFilePatch {
+                    rel_path: "src/app.at".into(),
+                    kind: FileEditKind::Modify,
+                    new_content: SOURCE.replace("player_x int = 3", r#"player_x str = "three""#),
+                });
+            }
+            if asset_decl {
+                assets.push(ProposalAssetDecl {
+                    rel_path: DEFAULT_APP_DATA_REL.into(),
+                    bytes: REPLACEMENT.as_bytes().to_vec(),
+                    license: "MIT".into(),
+                });
+            } else {
+                edits.push(ProposalFilePatch {
+                    rel_path: DEFAULT_APP_DATA_REL.into(),
+                    kind: FileEditKind::Modify,
+                    new_content: REPLACEMENT.into(),
+                });
+            }
+            Ok(ProviderReply::Proposed(Proposal {
+                job_id: job_id.into(),
+                base_revision: ctx.base_revision.clone(),
+                context_hash: ctx.context_hash.clone(),
+                scope: ctx.scope.clone(),
+                edits,
+                assets,
+                explanation: "Replace app data".into(),
+                requested_tools: vec![],
+                requested_grants: vec![],
+            }))
+        }))
+    };
+    let provider = Arc::new(ReplayProvider::new(vec![proposal(), proposal()]));
+    let settings = LauncherSettings::default_for_home(tmp.path());
+    let mut rt =
+        StudioRuntime::open_with_options(&root, 1000, 700, settings, Some(provider)).unwrap();
+    rt.handle_overlay_msg(Msg::ToggleWorkbench).unwrap();
+    rt.handle_overlay_msg(Msg::SourceEditorChanged("unrelated draft".into()))
+        .unwrap();
+    for accept in [false, true] {
+        rt.request_scoped_ai("Replace app data".into(), "project", vec![], None);
+        rt.handle_overlay_msg(Msg::ConfirmScope).unwrap();
+        rt.wait_background_jobs(Duration::from_secs(5));
+        let preview = rt
+            .overlay_ui
+            .authoring
+            .pending_proposal
+            .as_ref()
+            .expect(&rt.authoring.ai_status);
+        assert!(preview
+            .affected_files
+            .iter()
+            .any(|path| path == DEFAULT_APP_DATA_REL));
+        let diff = &preview.diffs[0];
+        assert_eq!(diff.rel_path, DEFAULT_APP_DATA_REL);
+        assert!(diff
+            .lines
+            .iter()
+            .any(|line| line.prefix == '+' && line.text == REPLACEMENT));
+        assert_eq!(rt.app_data.get_str("item"), Some("original"));
+        assert_eq!(fs::read_to_string(&data_path).unwrap(), ORIGINAL);
+        if needs_reset {
+            rt.handle_overlay_msg(Msg::AcceptAiProposal).unwrap();
+            assert!(rt.session.pending_reset.is_some());
+            assert_eq!(rt.app_data.get_str("item"), Some("original"));
+            assert_eq!(fs::read_to_string(&data_path).unwrap(), ORIGINAL);
+            assert_eq!(fs::read_to_string(&source_path).unwrap(), SOURCE);
+            rt.handle_overlay_msg(if accept {
+                Msg::ConfirmReset
+            } else {
+                Msg::CancelReset
+            })
+            .unwrap();
+        } else {
+            rt.handle_overlay_msg(if accept {
+                Msg::AcceptAiProposal
+            } else {
+                Msg::RejectAiProposal
+            })
+            .unwrap();
+        }
+        assert!(rt.session.pending_reset.is_none());
+        assert!(rt.workbench.editor_dirty);
+        assert_eq!(rt.workbench.editor_buffer, "unrelated draft");
+        if !accept {
+            assert_eq!(rt.app_data.get_str("item"), Some("original"));
+            assert_eq!(fs::read_to_string(&data_path).unwrap(), ORIGINAL);
+            assert_eq!(fs::read_to_string(&source_path).unwrap(), SOURCE);
+        }
+    }
+    assert_eq!(fs::read_to_string(&data_path).unwrap(), REPLACEMENT);
+    assert_eq!(
+        fs::read_to_string(&source_path)
+            .unwrap()
+            .contains("player_x str"),
+        needs_reset
+    );
+    assert_eq!(rt.app_data.get_str("item"), Some("replacement"));
+    assert_eq!(rt.product_ui.app_data, rt.app_data);
+    rt.tick_app_timers(0.5);
+    rt.product_ui.pending_bool = Some(("checked".into(), true));
+    rt.apply_surface_messages().unwrap();
+    let saved = AppDataStore::load_or_default(&data_path);
+    assert_eq!(saved.get_str("item"), Some("replacement"));
+    assert_eq!(saved.get_str("checked"), Some("true"));
+    assert_eq!(saved.timers["focus"].remaining_secs, 9.5);
+    rt.session.close();
 }
 
 #[test]

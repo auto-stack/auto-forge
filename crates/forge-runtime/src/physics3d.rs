@@ -310,8 +310,7 @@ impl Play3dWorld {
                 }
                 respawn_pos = gp.active_checkpoint;
             }
-            let (j, l, w, r) =
-                self.step_one_tick(FIXED_PLAY3D_DT, move_input, jump_pressed, respawn_pos);
+            let (j, l, w, r) = self.step_one_tick(FIXED_PLAY3D_DT, move_input, respawn_pos);
             jumped_any |= j;
             landed_any |= l;
             hit_wall_any |= w;
@@ -475,7 +474,6 @@ impl Play3dWorld {
         &mut self,
         dt: f32,
         move_input: [f32; 2],
-        jump_pressed: bool,
         respawn_pos: [f32; 3],
     ) -> (bool, bool, bool, bool) {
         let mut in_len = (move_input[0] * move_input[0] + move_input[1] * move_input[1]).sqrt();
@@ -513,9 +511,8 @@ impl Play3dWorld {
             self.coyote_timer = (self.coyote_timer - dt).max(0.0);
         }
 
-        let jump_trigger = self.clock.take_jump();
         let mut jumped_just_now = false;
-        if (jump_trigger || (jump_pressed && self.grounded)) && self.coyote_timer > 0.0 {
+        if self.clock.take_jump() && (self.grounded || self.coyote_timer > 0.0) {
             self.velocity[1] = self.config.jump_speed;
             self.grounded = false;
             self.coyote_timer = 0.0;

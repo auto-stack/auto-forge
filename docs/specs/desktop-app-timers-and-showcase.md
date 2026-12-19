@@ -24,4 +24,4 @@
 
 - `BundleUiPresentation` 新增 `window_title`（自源码 `var title` / `var window_title` 提取）与 `icon_path`（自动继承 `assets/logo.png`）；`WindowedPlayerApp` 使用继承标题设置桌面窗口标题。
 - `forge-player` 本地镜像 `ColdAppTimerState`、全部 `@timer:*` / `@kv:inc` / `@list:cycle_tag` 动作与多维搜索过滤逻辑（严格保持零 `forge-*` / `ureq` / `auto-lang-cli` 依赖）。
-- 引入 `seed_app_data_path(bundle_dir, data_file)`：使用 `--data-file <path>` 首次冷启动时若目标尚不存在，自动复制随包导出的种子 `app_data.json` 作为初始状态，后续变更持续写回该路径并在二次重启后完整保留任务、完成数与计时会话统计；CLI 新增 `--tick-secs <f32>` 与 `PlayerSmokeReport.app_summary`。
+- 由 `AppDataCheckpoint::load_for_app` 校验运行数据和种子文件。使用 `--data-file <path>` 首次冷启动时若目标尚不存在，校验成功后复制随包导出的种子 `app_data.json` 作为初始状态，后续变更持续写回该路径并在二次重启后完整保留任务、完成数与计时会话统计；CLI 新增 `--tick-secs <f32>` 与 `PlayerSmokeReport.app_summary`。

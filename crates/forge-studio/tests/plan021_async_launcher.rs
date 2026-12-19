@@ -13,9 +13,8 @@ use forge_studio::{
 use iced_wgpu::core::mouse;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -57,40 +56,8 @@ fn write_counter_project(dir: &Path) {
     .unwrap();
 }
 
-fn forge_player_exe() -> &'static Path {
-    static PLAYER_BIN: OnceLock<PathBuf> = OnceLock::new();
-    PLAYER_BIN
-        .get_or_init(|| {
-            if let Some(candidate) = std::env::current_exe()
-                .ok()
-                .and_then(|p| {
-                    p.parent()
-                        .and_then(|d| d.parent())
-                        .map(|d| d.join("forge-player.exe"))
-                })
-                .filter(|p| p.is_file())
-            {
-                return candidate;
-            }
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap();
-            let status = Command::new("cargo")
-                .current_dir(&root)
-                .args(["build", "-p", "forge-player"])
-                .status()
-                .expect("build forge-player");
-            assert!(status.success(), "cargo build -p forge-player failed");
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join("target"));
-            let bin = target_dir.join("debug/forge-player.exe");
-            assert!(bin.is_file(), "forge-player.exe missing");
-            bin
-        })
-        .as_path()
-}
+mod common;
+use common::ensure_player_exe;
 
 struct SlowChunkedAgent {
     chunks_sent: AtomicUsize,
@@ -269,7 +236,7 @@ fn v_async_ai_progress_and_cancel() {
 #[test]
 fn v_async_bundle_export_progress() {
     run_on_big_stack("v_async_bundle_export_progress", || {
-        let player_bin = forge_player_exe().to_path_buf();
+        let player_bin = ensure_player_exe();
         let tmp = TempDir::new().unwrap();
         write_counter_project(tmp.path());
         let dist_dir = tmp.path().join("dist_async/AsyncCounter");

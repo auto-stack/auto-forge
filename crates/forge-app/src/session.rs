@@ -327,7 +327,7 @@ impl ForgeAppSession {
                                     properties.push(InspectorProperty {
                                         key: e.key.clone(),
                                         label: attr_k.clone(),
-                                        value_text: value_text.clone(),
+                                        value_text: inspector_value(value_text),
                                         editable: editable && e.value_span.is_some(),
                                     });
                                 }
