@@ -13,6 +13,7 @@
 
 ## 2. 统一 Provider 解析与中文 Prompt 处理（`forge-studio` / `forge-app`）
 
+- HTTP 总时限包含连接和整个流式响应。环境密钥入口默认 90 秒，Ark CLI 或 Studio 显式配置入口默认 120 秒。长响应可用进程环境变量 `AUTOFORGE_LLM_TIMEOUT_SECS` 指定 1 至 600 的整数秒数，缺失或无效时沿用入口默认值。此设置不更换模型、放宽校验或触发自动重发。
 - `settings::resolve_remote_provider` 统一服务 Launcher 与 Studio：`env -> ~/.arkcli/config.yaml -> 离线增强 StarterTemplateAgent`；Settings 弹窗提供 `Prefer Remote AI` 开关，交互式桌面首次启动若检测到 `~/.arkcli` 且尚无配置时自动启用实时 AI。
 - Launcher 对中文与 Unicode Prompt 保留可读显示标题（`derived_display_title`），并在无 ASCII 命名时基于 Prompt 哈希生成稳定可区分目录 Slug（`<kind>_<6hex>`），避免多工程覆盖退化。
 - `TemplateRegistry` 保留旧版 `app-notes-mit` / `game-2d-home-mit` / `game-3d-home-mit` 兼容，同时新增面向用户的默认生产级模板 `app-workbench-mit`（多页/滚动列表/`app_data.json`/`assets/logo.png`）与 `game-2d-adventure-mit`（完整 `Scene2D` + `assets/atlas.png` + `assets/maps/default.tilemap.json` + `assets/fx/default.fx2d.json`）。

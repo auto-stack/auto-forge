@@ -61,6 +61,21 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// The HTTP deadline covers the entire stream, including model generation.
+    pub fn request_timeout_secs(default: u64) -> u64 {
+        Self::parse_timeout_secs(
+            std::env::var("AUTOFORGE_LLM_TIMEOUT_SECS").ok().as_deref(),
+            default,
+        )
+    }
+
+    fn parse_timeout_secs(value: Option<&str>, default: u64) -> u64 {
+        value
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|seconds| (1..=600).contains(seconds))
+            .unwrap_or(default)
+    }
+
     pub fn from_env_or_arkcli() -> Result<Self, AgentError> {
         let env_key = std::env::var("AUTOFORGE_API_KEY")
             .ok()
@@ -85,7 +100,7 @@ impl ProviderConfig {
                     .unwrap_or_else(|| "https://ark.cn-beijing.volces.com/api/plan/v3".into()),
                 model: env_model.unwrap_or_else(|| "doubao-seed-evolving".into()),
                 api_key: SecretString::new(key),
-                timeout_secs: 90,
+                timeout_secs: Self::request_timeout_secs(90),
             });
         }
 
@@ -180,8 +195,31 @@ impl ProviderConfig {
             base_url,
             model,
             api_key: SecretString::new(key),
-            timeout_secs: 120,
+            timeout_secs: Self::request_timeout_secs(120),
         })
+    }
+}
+
+#[test]
+fn stream_deadline_accepts_only_bounded_seconds_and_preserves_provider_defaults() {
+    for default in [90, 120] {
+        for raw in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("-1"),
+            Some("601"),
+            Some("no"),
+        ] {
+            assert_eq!(ProviderConfig::parse_timeout_secs(raw, default), default);
+        }
+        for seconds in [1, 300, 600] {
+            let raw = format!(" {seconds} ");
+            assert_eq!(
+                ProviderConfig::parse_timeout_secs(Some(&raw), default),
+                seconds
+            );
+        }
     }
 }
 

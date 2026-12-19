@@ -113,7 +113,7 @@ pub fn resolve_remote_provider(settings: &LauncherSettings) -> Result<Arc<dyn Ag
             base_url: settings.base_url.trim().to_string(),
             model: settings.model.trim().to_string(),
             api_key: SecretString::new(api_key),
-            timeout_secs: 120,
+            timeout_secs: ProviderConfig::request_timeout_secs(120),
         })));
     }
     RealHttpProvider::from_env_or_arkcli()
