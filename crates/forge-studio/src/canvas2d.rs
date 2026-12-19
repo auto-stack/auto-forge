@@ -169,18 +169,62 @@ pub fn screen_to_tile_cell(
     [(wx / ts).floor() as i32, (wy / ts).floor() as i32]
 }
 
-/// Pure hit-test over `VerifiedSceneShape` rectangles/circles using logical viewport coords.
+fn is_backdrop(shape: &VerifiedSceneShape) -> bool {
+    shape.instance_name.eq_ignore_ascii_case("ground")
+        || shape.instance_name.eq_ignore_ascii_case("floor")
+}
+
+/// Pick the last visible foreground sprite before testing the backdrop pass.
 pub fn pick_shape_at_logical<'a>(
     shapes: &'a [VerifiedSceneShape],
     viewport: &ViewportTransform,
     logical_pt: [f32; 2],
 ) -> Option<&'a VerifiedSceneShape> {
     let [wx, wy] = viewport.screen_to_world_2d(logical_pt);
-    shapes.iter().rev().filter(|s| s.visible).find(|s| {
-        let half_w = s.width * 0.5;
-        let half_h = s.height * 0.5;
-        wx >= s.x - half_w && wx <= s.x + half_w && wy >= s.y - half_h && wy <= s.y + half_h
-    })
+    let mut backdrop = None;
+    for shape in shapes.iter().rev().filter(|s| s.visible) {
+        if (wx - shape.x).abs() > shape.width * 0.5 || (wy - shape.y).abs() > shape.height * 0.5 {
+            continue;
+        }
+        if !is_backdrop(shape) {
+            return Some(shape);
+        }
+        backdrop.get_or_insert(shape);
+    }
+    backdrop
+}
+
+#[test]
+fn pick_follows_the_two_render_passes_even_when_ground_is_declared_last() {
+    let shape = |name: &str, size| VerifiedSceneShape {
+        instance_name: name.into(),
+        kind: "rect".into(),
+        x: 0.,
+        y: 0.,
+        width: size,
+        height: size,
+        rgba: [1.; 4],
+        visible: true,
+    };
+    let mut shapes = [
+        shape("hero", 40.),
+        shape("lamp", 10.),
+        shape("Floor", 100.),
+        shape("ground", 100.),
+    ];
+    let view = ViewportTransform::default();
+    let pick = |shapes: &[VerifiedSceneShape], x| {
+        pick_shape_at_logical(shapes, &view, [view.width * 0.5 + x, view.height * 0.5])
+            .map(|hit| hit.instance_name.clone())
+    };
+    assert_eq!(pick(&shapes, 0.).as_deref(), Some("lamp"));
+    assert_eq!(pick(&shapes, 10.).as_deref(), Some("hero"));
+    shapes[1].visible = false;
+    assert_eq!(pick(&shapes, 0.).as_deref(), Some("hero"));
+    assert_eq!(pick(&shapes, 30.).as_deref(), Some("ground"));
+    shapes[3].visible = false;
+    assert_eq!(pick(&shapes, 30.).as_deref(), Some("Floor"));
+    assert!(pick(&shapes, 60.).is_none());
 }
 
 /// Axis constraint for interactive 2D Canvas translation Gizmo.
@@ -444,8 +488,7 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
         let mut selected_center: Option<Point> = None;
         let mut hero_center: Option<Point> = None;
         for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
-            let lower = shape.instance_name.to_ascii_lowercase();
-            if lower == "ground" || lower == "floor" {
+            if is_backdrop(shape) {
                 draw_shape(
                     &mut frame,
                     idx,
@@ -520,8 +563,7 @@ impl<Message> canvas::Program<Message, iced::Theme, iced_wgpu::Renderer> for Can
 
         // Draw foreground actors, obstacles, and props in declared z-order above TileMap.
         for (idx, shape) in self.shapes.iter().filter(|s| s.visible).enumerate() {
-            let lower = shape.instance_name.to_ascii_lowercase();
-            if lower != "ground" && lower != "floor" {
+            if !is_backdrop(shape) {
                 draw_shape(
                     &mut frame,
                     idx,
