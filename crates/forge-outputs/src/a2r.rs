@@ -72,7 +72,7 @@ pub fn build_a2r_output(req: &OutputRequest) -> Result<OutputManifest, OutputErr
         .map(|(k, v)| (k.clone(), v.license.clone()))
         .collect();
 
-    atomic_stage_and_publish(&req.output_root, req.simulate_publish_fault, |stage| {
+    atomic_stage_and_publish(req, |stage| {
         match shape {
             ProductShape::WidgetApp => {
                 let (rel_path, source) =

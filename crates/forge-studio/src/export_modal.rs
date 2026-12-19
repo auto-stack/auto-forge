@@ -6,38 +6,38 @@ use forge_outputs::{
     build_standalone_bundle, scan_unbound_creation_slot, OutputBackend, OutputRequest,
     StandaloneBundleManifest, StandaloneBundleRequest,
 };
-use forge_project::{export_source_package, verify_source_package, SUPPORTED_SDK_VERSION};
+use forge_project::{
+    export_source_package, verify_source_package, ForgeProject, SUPPORTED_SDK_VERSION,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_EXPORT_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct StageDirGuard(PathBuf);
+/// Owns exactly the newly created staging directory, including while a worker
+/// is running. Never take ownership of a pre-existing path.
+#[derive(Debug)]
+pub struct StageDirGuard(PathBuf);
 
 impl StageDirGuard {
     fn create() -> Result<Self, String> {
-        let seq = NEXT_EXPORT_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "autoforge-export-stage-{}-{seq}",
-            std::process::id()
-        ));
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(&dir);
+        loop {
+            let seq = NEXT_EXPORT_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "autoforge-export-stage-{}-{seq}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("create temp staging dir failed: {e}")),
+            }
         }
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("create temp staging dir failed: {e}"))?;
-        Ok(Self(dir))
     }
 
     fn path(&self) -> &Path {
         &self.0
-    }
-
-    fn into_path(self) -> PathBuf {
-        let p = self.0.clone();
-        std::mem::forget(self);
-        p
     }
 }
 
@@ -45,6 +45,63 @@ impl Drop for StageDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn stage_project(project: &ForgeProject, grants: &[String], pkg: &Path) -> Result<(), String> {
+    let declared = project.asset_licenses().map_err(|e| e.to_string())?;
+    let mut licenses = BTreeMap::new();
+    let mut assets = BTreeMap::new();
+    for (rel, bytes) in &project.asset_files {
+        let path = Path::new(rel);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let notice = matches!(ext.as_str(), "" | "txt" | "md")
+            && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "license" | "notice" | "copying"
+                )
+            });
+        let product_asset = rel.starts_with("assets/")
+            && (notice
+                || matches!(
+                    ext.as_str(),
+                    "png" | "jpg" | "jpeg" | "glb" | "gltf" | "bin" | "wav" | "ogg" | "json"
+                ));
+        if rel != "app_data.json" && !product_asset {
+            continue;
+        }
+        let license = declared
+            .get(rel)
+            .filter(|_| {
+                project.revision.assets.get(rel) == Some(&forge_project::model::sha256_hex(bytes))
+            })
+            .map_or("NOASSERTION", String::as_str);
+        licenses.insert(
+            rel.clone(),
+            (license.to_owned(), "studio-project".to_string()),
+        );
+        assets.insert(rel.clone(), bytes.clone());
+    }
+    // The project scanner can see unrelated files and earlier output folders.
+    // Only pass the product source and selected assets to the package builder.
+    let product = ForgeProject {
+        roots: project.roots.clone(),
+        revision: project.revision.clone(),
+        source_index: Default::default(),
+        source_files: project
+            .source_files
+            .iter()
+            .filter(|(rel, _)| !rel.starts_with("dist/"))
+            .map(|(rel, src)| (rel.clone(), src.clone()))
+            .collect(),
+        asset_files: assets,
+    };
+    export_source_package(&product, &licenses, grants, pkg).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -127,7 +184,10 @@ impl ExportModalState {
     pub fn prepare_bundle_request(
         &mut self,
         session: &ForgeAppSession,
-    ) -> Result<(StandaloneBundleRequest, PathBuf), String> {
+    ) -> Result<(StandaloneBundleRequest, StageDirGuard), String> {
+        self.last_verify_status = None;
+        self.last_built_exe = None;
+        self.last_bundle_dir = None;
         self.gate_diagnostics = evaluate_live_gate_diagnostics(session);
         if !self.gate_diagnostics.is_empty() {
             let reason = self.gate_diagnostics.join("; ");
@@ -156,6 +216,10 @@ impl ExportModalState {
             self.status = format!("Export failed: {msg}");
             return Err(msg);
         }
+
+        let bundle_root = PathBuf::from(&raw_dir);
+        forge_outputs::validate_output_path(&bundle_root, &session.project.roots.root)
+            .map_err(|e| e.to_string())?;
 
         if self.backend == OutputBackend::Av {
             let msg = "standalone bundle requires AC or A2R backend".to_string();
@@ -189,13 +253,6 @@ impl ExportModalState {
         })?;
         let pkg_dir = stage_tmp.path().join("pkg");
 
-        let mut licenses = BTreeMap::new();
-        for rel in session.project.asset_files.keys() {
-            licenses.insert(
-                rel.clone(),
-                ("CC0-1.0".to_string(), "studio-project".to_string()),
-            );
-        }
         let grants = vec![
             "graphics".to_string(),
             "input".to_string(),
@@ -203,8 +260,7 @@ impl ExportModalState {
             "ac.runtime.text.v1".to_string(),
         ];
 
-        export_source_package(&session.project, &licenses, &grants, &pkg_dir).map_err(|e| {
-            let msg = e.to_string();
+        stage_project(&session.project, &grants, &pkg_dir).map_err(|msg| {
             self.last_error = Some(msg.clone());
             self.status = format!("Source package export failed: {msg}");
             msg
@@ -237,7 +293,6 @@ impl ExportModalState {
             return Err(msg);
         }
 
-        let bundle_root = PathBuf::from(&raw_dir);
         let req = StandaloneBundleRequest {
             output_req: OutputRequest {
                 source_package_dir: pkg_dir,
@@ -253,7 +308,7 @@ impl ExportModalState {
             player_exe_path: player_exe,
             bundle_root,
         };
-        Ok((req, stage_tmp.into_path()))
+        Ok((req, stage_tmp))
     }
 
     pub fn apply_bundle_result(
@@ -270,7 +325,7 @@ impl ExportModalState {
                 self.last_bundle_dir = Some(bundle_root);
                 self.last_built_exe = Some(exe_path.clone());
                 self.last_verify_status = Some(format!(
-                    "Self-check PASS: clean {} standalone bundle (0 leakage)",
+                    "Self-check PASS: {} bundle file checks passed",
                     match bundle_manifest.backend {
                         OutputBackend::Ac => "AC",
                         OutputBackend::A2r => "A2R",
@@ -289,10 +344,9 @@ impl ExportModalState {
     }
 
     pub fn build_bundle(&mut self, session: &ForgeAppSession) -> Result<PathBuf, String> {
-        let (req, stage_dir) = self.prepare_bundle_request(session)?;
+        let (req, _stage_dir) = self.prepare_bundle_request(session)?;
         let bundle_root = req.bundle_root.clone();
         let res = build_standalone_bundle(&req).map_err(|e| e.to_string());
-        let _ = std::fs::remove_dir_all(&stage_dir);
         self.apply_bundle_result(bundle_root, res)
     }
 }
@@ -360,4 +414,38 @@ fn discover_text_runtime_lib() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn plan043_export_preserves_declared_license_and_excludes_unrelated_files() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("assets")).unwrap();
+        fs::write(
+            root.path().join("app.at"),
+            "widget App { view { text \"Hello\" } }",
+        )
+        .unwrap();
+        fs::write(root.path().join("assets/a.png"), b"image").unwrap();
+        fs::write(root.path().join("assets/other.png"), b"old").unwrap();
+        fs::write(root.path().join("assets/private.txt"), b"private").unwrap();
+        fs::write(root.path().join("assets/LICENSE.txt"), b"notice").unwrap();
+        fs::write(root.path().join("notes.json"), b"notes").unwrap();
+        let licenses = BTreeMap::from([("assets/a.png".into(), "MIT".into())]);
+        ForgeProject::open_with_asset_licenses(root.path(), &licenses).unwrap();
+        let reopened = ForgeProject::open(root.path()).unwrap();
+        let tmp = StageDirGuard::create().unwrap();
+        let pkg = tmp.path().join("pkg");
+        stage_project(&reopened, &[], &pkg).unwrap();
+        let manifest = verify_source_package(&pkg).unwrap();
+        assert_eq!(manifest.assets["assets/a.png"].license, "MIT");
+        assert_eq!(manifest.assets["assets/other.png"].license, "NOASSERTION");
+        assert!(pkg.join("assets/LICENSE.txt").is_file());
+        assert!(!pkg.join("notes.json").exists());
+        assert!(!pkg.join("assets/private.txt").exists());
+    }
 }

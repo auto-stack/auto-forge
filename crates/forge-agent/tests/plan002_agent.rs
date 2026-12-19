@@ -516,7 +516,7 @@ fn v_agent_policy() {
             .collect()
     };
     let ok16 = Proposal {
-        job_id: "j16".into(),
+        job_id: ctx.request_id.clone(),
         base_revision: project.revision.clone(),
         context_hash: ctx.context_hash.clone(),
         scope: ctx.scope.clone(),

@@ -1,13 +1,43 @@
 use crate::protocol::{AgentError, ContextSnapshot, Proposal, TargetScope};
 use forge_project::{
     check_path_within_root, AssetEdit, Changeset, FileEdit, FileEditKind, ProjectRevision,
-    SourceIndex,
+    SourceEntry, SourceIndex, SourceKey,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const MAX_PROPOSAL_FILES: usize = 16;
 pub const MAX_PATCH_BYTES: usize = 256 * 1024;
+
+pub(crate) fn target_entry<'a>(
+    index: &'a SourceIndex,
+    key: &SourceKey,
+) -> Result<&'a SourceEntry, AgentError> {
+    let mut found = index.entries.iter().filter(|entry| &entry.key == key);
+    match (found.next(), found.next()) {
+        (Some(entry), None) => Ok(entry),
+        _ => Err(AgentError::ScopeViolation(format!(
+            "Target `{key}` is missing or ambiguous. Select a concrete object."
+        ))),
+    }
+}
+
+fn check_asset_scope(scope: &TargetScope, path: &str) -> Result<(), AgentError> {
+    if !matches!(
+        scope,
+        TargetScope::ProjectWide { confirmed: true } | TargetScope::EmptyBaseline { .. }
+    ) || !(path == "app_data.json" || path.starts_with("assets/"))
+        || path.ends_with(".at")
+        || path
+            .split(['/', '\\'])
+            .any(|segment| segment.starts_with('.'))
+    {
+        return Err(AgentError::ScopeViolation(format!(
+            "Scope does not permit asset `{path}`."
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub struct ProposalPolicy {
@@ -44,8 +74,8 @@ pub fn validate_proposal(
     proposal: &Proposal,
     policy: &ProposalPolicy,
 ) -> Result<Changeset, AgentError> {
-    if proposal.base_revision.seq != current_rev.seq
-        || proposal.base_revision.content_digest() != current_rev.content_digest()
+    if &proposal.base_revision != current_rev
+        || &ctx.base_revision != current_rev
         || proposal.context_hash != ctx.context_hash
     {
         return Err(AgentError::StaleContext {
@@ -54,6 +84,11 @@ pub fn validate_proposal(
             expected_hash: proposal.context_hash.clone(),
             actual_hash: ctx.context_hash.clone(),
         });
+    }
+    if proposal.job_id != ctx.request_id || proposal.scope != ctx.scope {
+        return Err(AgentError::ScopeViolation(
+            "Proposal identity or scope does not match its request.".into(),
+        ));
     }
 
     for tool in &proposal.requested_tools {
@@ -88,11 +123,19 @@ pub fn validate_proposal(
                 "explicit collection scope is empty; clarify targets or fall back to SingleInstance".into(),
             ));
         }
+        TargetScope::SingleInstance { key } => {
+            target_entry(current_index, key)?;
+        }
+        TargetScope::ExplicitCollection { keys, .. } => {
+            for key in keys {
+                target_entry(current_index, key)?;
+            }
+        }
         TargetScope::GeneratorRule {
             rule_key,
             confirmed: true,
             ..
-        } if rule_key.decl.trim().is_empty() || current_index.get(rule_key).is_none() => {
+        } if rule_key.decl.trim().is_empty() || target_entry(current_index, rule_key).is_err() => {
             return Err(AgentError::ScopeViolation(format!(
                 "generator-rule target `{}` is missing or ambiguous; clarify or fall back to SingleInstance",
                 rule_key.canonical()
@@ -126,9 +169,14 @@ pub fn validate_proposal(
 
     let mut file_edits = Vec::with_capacity(proposal.edits.len());
     let mut asset_edits = Vec::with_capacity(proposal.assets.len());
+    let mut licenses = None;
     for patch in &proposal.edits {
         check_path_within_root(root, &patch.rel_path)?;
-        if patch.rel_path.starts_with(".forge/") || patch.rel_path.contains("/.forge/") {
+        if patch
+            .rel_path
+            .split(['/', '\\'])
+            .any(|part| part.starts_with('.'))
+        {
             return Err(AgentError::ScopeViolation(format!(
                 "proposals cannot modify internal metadata `{}`",
                 patch.rel_path
@@ -137,25 +185,27 @@ pub fn validate_proposal(
 
         let is_source = patch.rel_path.ends_with(".at") || patch.rel_path == "pac.at";
         if !is_source {
-            let allow_asset_patch = match &ctx.scope {
-                TargetScope::EmptyBaseline { .. }
-                | TargetScope::ProjectWide { .. }
-                | TargetScope::GeneratorRule { .. } => true,
-                TargetScope::SingleInstance { .. } => {
-                    patch.rel_path == "app_data.json" || patch.rel_path.starts_with("assets/")
-                }
-                TargetScope::ExplicitCollection { .. } => false,
-            };
-            if !allow_asset_patch {
+            check_asset_scope(&ctx.scope, &patch.rel_path)?;
+            if !patch.rel_path.ends_with(".json") {
                 return Err(AgentError::ScopeViolation(format!(
-                    "scope does not permit modifying non-source file `{}`",
+                    "Text asset patch must be a JSON document: `{}`",
                     patch.rel_path
                 )));
+            }
+            if licenses.is_none() && !matches!(ctx.scope, TargetScope::EmptyBaseline { .. }) {
+                licenses = Some(forge_project::store::read_asset_licenses(
+                    root,
+                    current_rev,
+                )?);
             }
             asset_edits.push(AssetEdit {
                 rel_path: patch.rel_path.clone(),
                 new_bytes: patch.new_content.as_bytes().to_vec(),
-                license: "MIT".to_string(),
+                license: licenses
+                    .as_ref()
+                    .and_then(|map| map.get(&patch.rel_path))
+                    .cloned()
+                    .unwrap_or_else(|| "MIT".to_owned()),
             });
             continue;
         }
@@ -163,12 +213,25 @@ pub fn validate_proposal(
         // Enforce scope boundaries per tier.
         match &ctx.scope {
             TargetScope::SingleInstance { key } => {
-                if let Some(target_entry) = current_index.get(key) {
-                    if patch.rel_path != target_entry.span.rel_path {
+                let entry = target_entry(current_index, key)?;
+                if patch.rel_path != entry.span.rel_path {
+                    return Err(AgentError::ScopeViolation(format!(
+                        "single-instance edit to `{key}` cannot modify unrelated file `{}`",
+                        patch.rel_path
+                    )));
+                }
+                if !key.member_path.is_empty() || !key.instance_path.is_empty() {
+                    let src = current_files
+                        .get(&patch.rel_path)
+                        .ok_or_else(|| AgentError::ScopeViolation("Missing target file.".into()))?;
+                    let inside = src
+                        .get(..entry.span.start)
+                        .and_then(|prefix| patch.new_content.strip_prefix(prefix))
+                        .zip(src.get(entry.span.end..))
+                        .is_some_and(|(rest, suffix)| rest.ends_with(suffix));
+                    if !inside {
                         return Err(AgentError::ScopeViolation(format!(
-                            "single-instance edit to `{}` cannot modify unrelated file `{}`",
-                            key.canonical(),
-                            patch.rel_path
+                            "Only the selected source span for `{key}` may change."
                         )));
                     }
                 }
@@ -190,8 +253,8 @@ pub fn validate_proposal(
                 let rule_file_match = current_index
                     .get(rule_key)
                     .is_some_and(|e| e.span.rel_path == patch.rel_path);
-                let existing_source =
-                    patch.rel_path.ends_with(".at") && current_files.contains_key(&patch.rel_path);
+                let existing_source = ctx.authorized_files.contains_key(&patch.rel_path)
+                    && current_files.contains_key(&patch.rel_path);
                 if !rule_file_match && !existing_source {
                     return Err(AgentError::ScopeViolation(format!(
                         "generator-rule edit to `{}` cannot touch non-source or unlisted file `{}`",
@@ -226,6 +289,7 @@ pub fn validate_proposal(
 
     for asset in &proposal.assets {
         check_path_within_root(root, &asset.rel_path)?;
+        check_asset_scope(&ctx.scope, &asset.rel_path)?;
         asset_edits.push(AssetEdit {
             rel_path: asset.rel_path.clone(),
             new_bytes: asset.bytes.clone(),

@@ -46,7 +46,7 @@
 | [040](archive/040-3d-gameplay-loop-vfx-and-level-studio.md) | AutoForge 3D Gameplay & Level Studio · 3D 完整玩法循环、动态 VFX 与 3D 关卡工坊 | r1 | completed 7/7 (archived) |
 | [041](archive/041-production-3d-starter-and-one-sentence-3d-ai-pipeline.md) | AutoForge 3D Starter & AI Pipeline · 生产级 3D 起始模板与一句话 AI 3D 流水线 | r1 | completed 7/7 (archived) |
 | [042](archive/042-cold-3d-player-export-and-skybeacon-showcase.md) | AutoForge Cold 3D Player & SkyBeacon · 独立 3D `.exe` 冷运行器与「SkyBeacon」实战验收 | r1 | completed 7/7 (archived) |
-| [043](043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | r1 | drafting 0/4 |
+| [043](043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | r1 | execution_done 4/4 |
 | [044](044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | r1 | drafting 0/4 |
 | [045](045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | r1 | drafting 0/4 |
 | [046](046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | r1 | drafting 0/4 |

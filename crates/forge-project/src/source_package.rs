@@ -11,6 +11,9 @@ pub const SOURCE_PACKAGE_FORMAT: &str = "forge.source-package/1";
 pub const SUPPORTED_SDK_VERSION: &str = "ace-av-sdk/2026.12";
 pub const MANIFEST_FILENAME: &str = "forge-source-package.json";
 const ALLOWED_ASSET_LICENSES: &[&str] = &[
+    // Legacy and generated assets may have no recorded license. Do not
+    // reinterpret the absence of metadata as a grant such as CC0.
+    "NOASSERTION",
     "MIT",
     "Apache-2.0",
     "CC0-1.0",
@@ -292,6 +295,11 @@ pub fn import_source_package(
         fs::copy(src, dst)?;
     }
 
-    let opened = ForgeProject::open(dest_root)?;
+    let licenses = manifest
+        .assets
+        .iter()
+        .map(|(path, entry)| (path.clone(), entry.license.clone()))
+        .collect();
+    let opened = ForgeProject::open_with_asset_licenses(dest_root, &licenses)?;
     Ok((manifest, opened))
 }

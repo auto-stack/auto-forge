@@ -10,6 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub(crate) const REMOTE_AI_OFF: &str =
+    "Remote AI is off. Enable it in Home → Settings to send a request.";
+
 fn default_theme_family() -> String {
     "stella".to_string()
 }

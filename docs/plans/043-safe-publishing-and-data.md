@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-043
-status: drafting
+status: execution_done
 feature_name: 导出安全、数据保护与 AI 授权
 author: [Codex]
 created_at: 2026-12-19
 updated_at: 2026-12-19
 plan_revision: 1
-current_step: 0
+current_step: 4
 total_steps: 4
 depends_on: [auto-forge/PLAN-042]
 supersedes_spec_components: []
@@ -63,14 +63,56 @@ SD-SAFE-01 → docs/specs/safe-publishing-and-data.md（新增，AC-01 至 AC-03
 
 唯一实施工作树 D:/autostack/auto-forge，分支 codex/forge-043-047。材料目录 D:/autostack/plan-artifacts/plan-043/auto-forge。
 
-- [ ] T-01 / work（PLAN-042 后）按 §5 修复第一条路径，V-01，AC-01。
-- [ ] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
-- [ ] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
-- [ ] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-SAFE-01 增量，AC-04。
+- [x] T-01 / work（PLAN-042 后）按 §5 修复第一条路径，V-01，AC-01。
+- [x] T-02 / work（T-01 同组）落实第二条路径，V-02，AC-02。
+- [x] T-03 / work（T-01 同组）落实第三条路径，V-03，AC-03。
+- [x] T-04 / work（T-01 至 T-03 后）核对实现、验收与 SD-SAFE-01 增量，AC-04。
 
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-043 r1 · outcome: pass · next: work。用户已授权。产品验收待实施。
+
+2026-12-19 · stage: work · 以 7b3742d 的 §1–8 为基线启动。auto-ui 39ac8828，auto-lang a69ade36，两者均仅作为本地只读输入。
+
+2026-12-19 · stage: work · PLAN-043 r1 · outcome: pass · T-01 至 T-04，AC-01 至 AC-04。codex/forge-043-047，§8 工作树，基线 7b3742d 与上项提交。实现和此记录同一提交。独立复审和主线合入待后续安排。
+
+发布拒绝非空非自有目录和混入文件，取消前检查、许可重开、故障回滚、保留业务数据和手动重置均有正反例。离线、范围和任务身份使用本地替身验证，不执行 002/005 的三项真实模型调用。准备阶段先遇到事务接口过渡编译失败（65.686 秒），再遇到上游 ItemDef 扩展（47.345 秒），已按 Equipment 及兼容默认值补齐。同步 agp 的三条锁文件依赖。首次成功预编译 26.770 秒，25 项通过（5.253 秒），追加覆盖后结果如下。
+
+采用 Cargo test 增量 profile 并以 --locked --offline --no-run 预编译下列目标，耗时 17.5436826 秒。逐例 --exact --test-threads=1，34 项通过，执行总计 9.09161 秒。独立进程计时含启动、夹具和清理，不另拆清理时间。证据为 §8 目录内 p43d.log、t43d.json。
+
+| 验证目标 | 执行 | 排除 | 发现（秒） | 含发现的总耗时（秒） |
+|---|---|---|---|---|
+| forge_project | 1 | 0 | 0.00655 | 0.10375 |
+| forge_studio | 2 | 0 | 0.00713 | 0.08252 |
+| forge_outputs | 3 | 0 | 0.0062 | 0.04446 |
+| forge_agent | 1 | 0 | 0.00618 | 0.0226 |
+| plan001_project | 5 | 0 | 0.00668 | 0.9267 |
+| plan002_agent | 7 | 1 | 0.00712 | 1.31258 |
+| plan005_prototype | 2 | 2 | 0.00714 | 1.30334 |
+| plan043_safe_edit | 1 | 0 | 0.00981 | 0.32363 |
+| plan043_data | 4 | 0 | 0.00935 | 0.61542 |
+| plan043_ai_scope | 2 | 0 | 0.11737 | 0.60991 |
+| plan043_ai_ui | 2 | 0 | 0.22555 | 0.65675 |
+| plan013_workbench | 4 | 0 | 0.13304 | 3.08012 |
+
+新增及重点用例计时
+
+- forge_project / store::tests::interrupted_undo_recovers_deleted_asset_and_history　0.09718 秒
+- forge_studio / export_modal::tests::plan043_export_preserves_declared_license_and_excludes_unrelated_files　0.07062 秒
+- forge_studio / jobs::tests::plan043_late_cancel_keeps_the_commit_result　0.00476 秒
+- forge_outputs / publish::tests::plan043_competing_publication_cannot_take_the_destination_lock　0.01017 秒
+- forge_outputs / publish::tests::plan043_publish_checks_ownership_cancellation_and_player_data　0.01773 秒
+- forge_outputs / publish::tests::plan043_publish_rejects_unowned_and_protected_paths　0.01034 秒
+- forge_agent / provider::plan043_unicode_errors_and_private_live_data　0.0164 秒
+- plan043_safe_edit / manual_save_preserves_draft_until_explicit_reset　0.31379 秒
+- plan043_data / invalid_candidate_and_interrupted_metadata_commit_leave_prior_state_recoverable　0.13836 秒
+- plan043_data / legacy_manifest_and_unmanaged_files_are_not_assigned_licenses　0.11513 秒
+- plan043_data / provenance_survives_reopen_undo_redo_and_source_package_roundtrip　0.19072 秒
+- plan043_data / source_history_preserves_runtime_data_and_independent_design_saves　0.16181 秒
+- plan043_ai_scope / distinct_jobs_and_exact_clarification_targets　0.0784 秒
+- plan043_ai_scope / scoped_context_rejects_wrong_identity_unknown_targets_and_unrelated_edits　0.41412 秒
+- plan043_ai_ui / late_launcher_cancel_does_not_clear_the_next_request　0.13557 秒
+- plan043_ai_ui / offline_and_scope_checks_precede_provider_dispatch　0.2956 秒
 
 ## 10. 待澄清事项
 

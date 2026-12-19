@@ -1,9 +1,11 @@
-use crate::auth::check_path_within_root;
+use crate::auth::{check_path_within_root, is_reparse_or_symlink, normalize_rel_path};
 use crate::model::{sha256_hex, FileEditKind, ProjectError, ProjectRevision};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const FORGE_DIR: &str = ".forge";
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -77,6 +79,57 @@ pub struct ProjectManifest {
     pub revision: ProjectRevision,
 }
 
+/// Additional on-disk metadata. Keep the original public manifest and
+/// history structs usable by old clients, including literal construction.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredManifest {
+    #[serde(flatten)]
+    pub project: ProjectManifest,
+    #[serde(default)]
+    pub license_revision: u64,
+    #[serde(default)]
+    pub licenses: BTreeMap<u64, BTreeMap<String, String>>,
+}
+
+impl StoredManifest {
+    pub fn new(project: ProjectManifest) -> Self {
+        Self {
+            license_revision: project.revision.seq,
+            project,
+            licenses: BTreeMap::new(),
+        }
+    }
+
+    pub fn read(root: &Path) -> Result<Option<Self>, ProjectError> {
+        let p = manifest_path(root);
+        if !p.exists() {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&fs::read(p)?)?))
+    }
+
+    pub fn current_licenses(&self, revision: &ProjectRevision) -> BTreeMap<String, String> {
+        let mut current = self
+            .licenses
+            .get(&self.license_revision)
+            .cloned()
+            .unwrap_or_default();
+        // A file replaced outside Forge must not inherit a previous license.
+        current.retain(|path, _| {
+            revision
+                .assets
+                .get(path)
+                .is_some_and(|hash| self.project.revision.assets.get(path) == Some(hash))
+        });
+        current
+    }
+
+    pub fn write(&self, root: &Path) -> Result<(), ProjectError> {
+        fs::create_dir_all(forge_dir(root))?;
+        write_atomic(&manifest_path(root), &serde_json::to_vec_pretty(self)?)
+    }
+}
+
 pub fn forge_dir(root: &Path) -> PathBuf {
     root.join(FORGE_DIR)
 }
@@ -107,10 +160,10 @@ pub fn read_manifest(root: &Path) -> Result<Option<ProjectManifest>, ProjectErro
 }
 
 pub fn write_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), ProjectError> {
-    fs::create_dir_all(forge_dir(root))?;
-    let bytes = serde_json::to_vec_pretty(manifest)?;
-    fs::write(manifest_path(root), bytes)?;
-    Ok(())
+    let mut stored =
+        StoredManifest::read(root)?.unwrap_or_else(|| StoredManifest::new(manifest.clone()));
+    stored.project = manifest.clone();
+    stored.write(root)
 }
 
 pub fn read_history(root: &Path) -> Result<ProjectHistory, ProjectError> {
@@ -124,9 +177,27 @@ pub fn read_history(root: &Path) -> Result<ProjectHistory, ProjectError> {
 
 pub fn write_history(root: &Path, history: &ProjectHistory) -> Result<(), ProjectError> {
     fs::create_dir_all(forge_dir(root))?;
-    let bytes = serde_json::to_vec_pretty(history)?;
-    fs::write(history_path(root), bytes)?;
-    Ok(())
+    write_atomic(&history_path(root), &serde_json::to_vec(history)?)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let temp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(result?)
 }
 
 pub struct JournalWriteParams<'a> {
@@ -141,6 +212,49 @@ pub struct JournalWriteParams<'a> {
 }
 
 pub fn execute_journaled_write(params: JournalWriteParams<'_>) -> Result<(), ProjectError> {
+    execute_transaction(params, &[], None)
+}
+
+pub(crate) fn execute_project_transaction(
+    params: JournalWriteParams<'_>,
+    deletions: &[(String, bool)],
+    history: &ProjectHistory,
+    manifest: &StoredManifest,
+) -> Result<(), ProjectError> {
+    execute_transaction(params, deletions, Some((history, manifest)))
+}
+
+fn acquire_writer(root: &Path) -> Result<fs::File, ProjectError> {
+    let dir = forge_dir(root);
+    if is_reparse_or_symlink(&dir)? {
+        return Err(ProjectError::SymlinkEscape(dir.display().to_string()));
+    }
+    fs::create_dir_all(&dir)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("writer.lock"))?;
+    lock.try_lock().map_err(std::io::Error::from)?;
+    Ok(lock)
+}
+
+fn check_fault(fault: Option<PublishFault>, index: usize, path: &str) -> Result<(), ProjectError> {
+    if fault == Some(PublishFault::FailAtFile(index)) {
+        return Err(ProjectError::PublishFailed {
+            rel_path: path.to_owned(),
+            index,
+            detail: "simulated publish write fault".into(),
+        });
+    }
+    Ok(())
+}
+
+fn execute_transaction(
+    params: JournalWriteParams<'_>,
+    deletions: &[(String, bool)],
+    metadata: Option<(&ProjectHistory, &StoredManifest)>,
+) -> Result<(), ProjectError> {
     let JournalWriteParams {
         root,
         tx_id,
@@ -151,18 +265,55 @@ pub fn execute_journaled_write(params: JournalWriteParams<'_>) -> Result<(), Pro
         writes,
         fault,
     } = params;
+    let _lock = acquire_writer(root)?;
+    if has_pending_journal(root) {
+        return Err(ProjectError::RecoveryRequired);
+    }
+    if let Some(current) = read_manifest(root)? {
+        if current.revision.seq != base_revision.seq {
+            return Err(ProjectError::StaleRevision {
+                expected: base_revision.seq,
+                actual: current.revision.seq,
+                expected_digest: base_revision.content_digest(),
+                actual_digest: current.revision.content_digest(),
+            });
+        }
+    }
     let fdir = forge_dir(root);
-    let staging = fdir.join(STAGING_DIR).join(tx_id);
-    let backup = fdir.join(BACKUP_DIR).join(tx_id);
+    // Commit tokens may contain relative source paths. Use an opaque directory
+    // component even for such tokens and keep the original in the journal.
+    let tx_id = sha256_hex(tx_id.as_bytes());
+    let staging = fdir.join(STAGING_DIR).join(&tx_id);
+    let backup = fdir.join(BACKUP_DIR).join(&tx_id);
+    for dir in [
+        fdir.join(STAGING_DIR),
+        fdir.join(BACKUP_DIR),
+        staging.clone(),
+        backup.clone(),
+    ] {
+        if is_reparse_or_symlink(&dir)? {
+            return Err(ProjectError::SymlinkEscape(dir.display().to_string()));
+        }
+    }
     fs::create_dir_all(&staging)?;
     fs::create_dir_all(&backup)?;
 
-    let mut entries = Vec::with_capacity(writes.len());
-    for (idx, (rel_path, _kind, new_bytes, is_asset)) in writes.iter().enumerate() {
+    let mut entries = Vec::with_capacity(writes.len() + deletions.len());
+    let updates = writes
+        .iter()
+        .map(|(path, _, bytes, asset)| (path, Some(bytes), asset));
+    let removals = deletions.iter().map(|(path, asset)| (path, None, asset));
+    for (idx, (rel_path, replacement, is_asset)) in updates.chain(removals).enumerate() {
         let abs = check_path_within_root(root, rel_path)?;
-        let staged_rel = format!("{idx:04}.staged");
-        let staged_abs = staging.join(&staged_rel);
-        fs::write(&staged_abs, new_bytes)?;
+        // An empty staged path represents a deletion. It has the same backup
+        // and recovery semantics as a replacement, even during undo.
+        let (staged_rel, expected_sha) = if let Some(bytes) = replacement {
+            let name = format!("{idx:04}.staged");
+            fs::write(staging.join(&name), bytes)?;
+            (name, sha256_hex(bytes))
+        } else {
+            (String::new(), String::new())
+        };
 
         let existed_before = abs.exists();
         let backup_rel = if existed_before {
@@ -179,13 +330,25 @@ pub fn execute_journaled_write(params: JournalWriteParams<'_>) -> Result<(), Pro
             existed_before,
             backup_rel,
             staged_rel,
-            expected_sha: sha256_hex(new_bytes),
+            expected_sha,
             is_asset: *is_asset,
         });
     }
 
+    // Stage metadata before publishing any authored bytes. Recovery restores
+    // the previous history and license map if either half fails to publish.
+    if let Some((history, manifest)) = metadata {
+        for name in [HISTORY_FILE, MANIFEST_FILE] {
+            fs::copy(fdir.join(name), backup.join(name))?;
+        }
+        fs::write(staging.join(HISTORY_FILE), serde_json::to_vec(history)?)?;
+        fs::write(
+            staging.join(MANIFEST_FILE),
+            serde_json::to_vec_pretty(manifest)?,
+        )?;
+    }
     let mut record = JournalRecord {
-        tx_id: tx_id.to_string(),
+        tx_id,
         commit_token: commit_token.to_string(),
         state: TransactionState::Preparing,
         base_revision: base_revision.clone(),
@@ -195,42 +358,48 @@ pub fn execute_journaled_write(params: JournalWriteParams<'_>) -> Result<(), Pro
     };
 
     let jpath = journal_path(root);
-    fs::write(&jpath, serde_json::to_vec_pretty(&record)?)?;
+    write_atomic(&jpath, &serde_json::to_vec_pretty(&record)?)?;
 
     record.state = TransactionState::Committing;
-    fs::write(&jpath, serde_json::to_vec_pretty(&record)?)?;
+    write_atomic(&jpath, &serde_json::to_vec_pretty(&record)?)?;
 
     for (idx, entry) in record.entries.iter().enumerate() {
-        if fault == Some(PublishFault::FailAtFile(idx)) {
-            return Err(ProjectError::PublishFailed {
-                rel_path: entry.rel_path.clone(),
-                index: idx,
-                detail: "simulated publish write fault".into(),
-            });
-        }
+        check_fault(fault, idx, &entry.rel_path)?;
         let abs = check_path_within_root(root, &entry.rel_path)?;
+        if entry.staged_rel.is_empty() {
+            if entry.existed_before {
+                fs::remove_file(abs)?;
+            }
+            continue;
+        }
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent)?;
         }
-        let staged_bytes = fs::read(staging.join(&entry.staged_rel))?;
-        fs::write(&abs, staged_bytes)?;
+        fs::rename(staging.join(&entry.staged_rel), &abs)?;
     }
 
-    write_manifest(
-        root,
-        &ProjectManifest {
-            project_id: target_revision.project_id.clone(),
-            revision: target_revision.clone(),
-        },
-    )?;
+    if metadata.is_some() {
+        for (idx, name) in [HISTORY_FILE, MANIFEST_FILE].iter().enumerate() {
+            check_fault(fault, record.entries.len() + idx, name)?;
+            fs::rename(staging.join(name), fdir.join(name))?;
+        }
+    } else {
+        write_manifest(
+            root,
+            &ProjectManifest {
+                project_id: target_revision.project_id.clone(),
+                revision: target_revision.clone(),
+            },
+        )?;
+    }
 
     record.state = TransactionState::Committed;
-    fs::write(&jpath, serde_json::to_vec_pretty(&record)?)?;
+    write_atomic(&jpath, &serde_json::to_vec_pretty(&record)?)?;
 
     // Clean up transaction staging/backup/journal once fully committed.
+    fs::remove_file(&jpath)?;
     let _ = fs::remove_dir_all(&staging);
     let _ = fs::remove_dir_all(&backup);
-    let _ = fs::remove_file(&jpath);
     Ok(())
 }
 
@@ -239,11 +408,13 @@ pub fn recover_pending_journal(root: &Path) -> Result<RecoveryReport, ProjectErr
     if !jpath.exists() {
         return Ok(RecoveryReport::default());
     }
+    let _lock = acquire_writer(root)?;
     let bytes = fs::read(&jpath)?;
     let record: JournalRecord = serde_json::from_slice(&bytes)?;
     let fdir = forge_dir(root);
-    let staging = fdir.join(STAGING_DIR).join(&record.tx_id);
-    let backup = fdir.join(BACKUP_DIR).join(&record.tx_id);
+    let tx_id = normalize_rel_path(&record.tx_id)?;
+    let staging = check_path_within_root(&fdir, &format!("{STAGING_DIR}/{tx_id}"))?;
+    let backup = check_path_within_root(&fdir, &format!("{BACKUP_DIR}/{tx_id}"))?;
 
     let mut report = RecoveryReport {
         had_pending_journal: true,
@@ -269,11 +440,11 @@ pub fn recover_pending_journal(root: &Path) -> Result<RecoveryReport, ProjectErr
                 let abs = check_path_within_root(root, &entry.rel_path)?;
                 if entry.existed_before {
                     if let Some(b_rel) = &entry.backup_rel {
-                        let bak_bytes = fs::read(backup.join(b_rel))?;
+                        let bak_bytes = fs::read(check_path_within_root(&backup, b_rel)?)?;
                         if let Some(parent) = abs.parent() {
                             fs::create_dir_all(parent)?;
                         }
-                        fs::write(&abs, bak_bytes)?;
+                        write_atomic(&abs, &bak_bytes)?;
                         report.restored_files.push(entry.rel_path.clone());
                     }
                 } else if abs.exists() {
@@ -281,18 +452,26 @@ pub fn recover_pending_journal(root: &Path) -> Result<RecoveryReport, ProjectErr
                     report.removed_new_files.push(entry.rel_path.clone());
                 }
             }
-            write_manifest(
-                root,
-                &ProjectManifest {
-                    project_id: record.base_revision.project_id.clone(),
-                    revision: record.base_revision.clone(),
-                },
-            )?;
+            if backup.join(MANIFEST_FILE).is_file() {
+                for name in [HISTORY_FILE, MANIFEST_FILE] {
+                    let bytes = fs::read(check_path_within_root(&backup, name)?)?;
+                    write_atomic(&fdir.join(name), &bytes)?;
+                }
+            } else {
+                // Journals created before PLAN-043 did not stage history.
+                write_manifest(
+                    root,
+                    &ProjectManifest {
+                        project_id: record.base_revision.project_id.clone(),
+                        revision: record.base_revision.clone(),
+                    },
+                )?;
+            }
         }
     }
 
+    fs::remove_file(&jpath)?;
     let _ = fs::remove_dir_all(&staging);
     let _ = fs::remove_dir_all(&backup);
-    let _ = fs::remove_file(&jpath);
     Ok(report)
 }

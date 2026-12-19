@@ -17,5 +17,7 @@ pub use provider::{
     AgentPort, CancelToken, ProviderConfig, ProviderReply, RealHttpProvider, ReplayProvider,
     ReplayStep,
 };
-pub use runner::{AgentOrchestrator, AsyncJobPreparation, CandidateOutcome, JobSubmission};
+pub use runner::{
+    context_paths, AgentOrchestrator, AsyncJobPreparation, CandidateOutcome, JobSubmission,
+};
 pub use secret::{redact_secrets, SecretString};

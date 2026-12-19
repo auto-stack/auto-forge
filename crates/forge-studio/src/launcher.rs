@@ -1259,10 +1259,9 @@ pub fn prepare_launcher_prototype(
     let display_title = ui.derived_display_title();
     let starter = StarterTemplateAgent::from_prompt(ui.selected_kind, &display_title, &prompt);
     let theme = starter.theme.clone();
-    let force_live = std::env::var("AUTOFORGE_LIVE_AI").ok().as_deref() == Some("1");
     let provider: Arc<dyn AgentPort> = if let Some(p) = provider_override {
         p
-    } else if settings.prefer_remote_provider || force_live {
+    } else if settings.prefer_remote_provider {
         match resolve_remote_provider(settings) {
             Ok(p) => p,
             Err(_) => Arc::new(starter),

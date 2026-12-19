@@ -1783,17 +1783,24 @@ impl SurfaceUi for StudioOverlayUi {
             let tm2 = tokens.clone();
             let tm3 = tokens.clone();
             let tm_pop = tokens.clone();
+            let mut details = modal
+                .preview
+                .affected_keys
+                .iter()
+                .map(SourceKey::canonical)
+                .collect::<Vec<_>>();
+            details.extend(modal.preview.affected_files.iter().cloned());
             container(
                 container(
                     column![
                         text("Scope Confirmation Required").size(15),
                         text(&modal.preview.description).size(12),
-                        text(format!(
-                            "Files: {}",
-                            modal.preview.affected_files.join(", ")
-                        ))
-                        .size(11)
-                        .color(tokens.muted_foreground),
+                        scrollable(
+                            text(details.join("\n"))
+                                .size(11)
+                                .color(tokens.muted_foreground)
+                        )
+                        .height(Length::Fixed(88.0)),
                         text(
                             modal
                                 .preview
@@ -1811,7 +1818,12 @@ impl SurfaceUi for StudioOverlayUi {
                             .id(Id::from("scope-confirm-btn")),
                             container(
                                 button(text("Fallback Single").size(12))
-                                    .on_press(StudioOverlayMsg::FallbackSingleScope)
+                                    .on_press_maybe(
+                                        modal
+                                            .single_fallback_key
+                                            .as_ref()
+                                            .map(|_| StudioOverlayMsg::FallbackSingleScope)
+                                    )
                                     .style(move |_, status| tm2.button_secondary_style(status)),
                             )
                             .id(Id::from("scope-fallback-single-btn")),
@@ -4713,6 +4725,7 @@ pub struct StudioRuntime {
     pub last_selected_key: Option<SourceKey>,
     pub product_keys_received: Vec<String>,
     pub authoring: AuthoringUiState,
+    pending_scope_revision: Option<forge_project::ProjectRevision>,
     pub workbench: WorkbenchUiState,
     pub export_modal: ExportModalState,
     pub tilemap: TileMapEditorState,
@@ -4833,6 +4846,7 @@ impl StudioRuntime {
             last_selected_key: None,
             product_keys_received: Vec::new(),
             authoring: AuthoringUiState::default(),
+            pending_scope_revision: None,
             workbench: WorkbenchUiState::default(),
             export_modal: ExportModalState::default(),
             tilemap,
@@ -6208,6 +6222,8 @@ impl StudioRuntime {
                 if self.session.candidate.is_some() {
                     let _ = self.session.accept_preview_live(None)?;
                     self.restore_selection_after_edit();
+                } else if self.authoring.pending_proposal.is_some() {
+                    self.accept_ai_proposal()?;
                 }
             }
             StudioOverlayMsg::ExportAc => {
@@ -6239,13 +6255,35 @@ impl StudioRuntime {
                 self.overlay_ui.export_status = "Export A2R ready via Studio".into();
             }
             StudioOverlayMsg::ConfirmReset => {
-                if self.session.pending_reset.is_some() {
-                    let _ = self.session.confirm_incompatible_reset(None, true)?;
-                    self.restore_selection_after_edit();
+                if let Some(pending) = &self.session.pending_reset {
+                    let is_editor = pending.changeset.commit_token.starts_with("wb-src-");
+                    if is_editor
+                        && !pending.changeset.edits.iter().any(|edit| {
+                            Some(edit.rel_path.as_str())
+                                == self.workbench.editor_rel_path.as_deref()
+                                && edit.new_bytes == self.workbench.editor_buffer.as_bytes()
+                        })
+                    {
+                        self.session.cancel_incompatible_reset();
+                        self.workbench.editor_status =
+                            "Draft changed. Save again to review the reset.".into();
+                    } else {
+                        self.session.confirm_incompatible_reset(None, !is_editor)?;
+                        if is_editor {
+                            self.workbench.editor_dirty = false;
+                            self.workbench.diagnostics.clear();
+                            self.workbench.editor_error = None;
+                            self.workbench.editor_status = "Saved and restarted.".into();
+                        }
+                        self.restore_selection_after_edit();
+                    }
                 }
             }
             StudioOverlayMsg::CancelReset => {
                 self.session.cancel_incompatible_reset();
+                if self.workbench.editor_dirty {
+                    self.workbench.editor_status = "Reset cancelled. Draft preserved.".into();
+                }
             }
             StudioOverlayMsg::ReturnHome => {
                 self.overlay_ui.return_home_requested = true;
@@ -6330,6 +6368,14 @@ impl StudioRuntime {
                 self.restore_selection_after_edit();
             }
             StudioOverlayMsg::SourceEditorRevert => {
+                if self
+                    .session
+                    .pending_reset
+                    .as_ref()
+                    .is_some_and(|p| p.changeset.commit_token.starts_with("wb-src-"))
+                {
+                    self.session.cancel_incompatible_reset();
+                }
                 self.workbench.revert_editor(&self.session.project);
             }
             StudioOverlayMsg::JumpToDiagnostic(idx) => {
@@ -7065,6 +7111,9 @@ impl StudioRuntime {
         if let Some(p) = &self.provider_override {
             return Ok(Arc::clone(p));
         }
+        if !self.settings.prefer_remote_provider {
+            return Err(crate::settings::REMOTE_AI_OFF.into());
+        }
         crate::settings::resolve_remote_provider(&self.settings)
     }
 
@@ -7217,69 +7266,32 @@ impl StudioRuntime {
         Ok(())
     }
 
+    fn editable_ai_target(&self) -> Option<SourceKey> {
+        let sel = self.session.selection.as_ref()?;
+        let key = sel.source_key.as_ref()?;
+        let entry = self.session.project.source_index.get(key)?;
+        (!sel.is_readonly
+            && entry.readonly_reason.is_none()
+            && sel.revision_seq == self.session.project.revision.seq
+            && sel.project_id == self.session.project.revision.project_id
+            && sel.session_id == self.session.live.session_id)
+            .then(|| key.clone())
+    }
+
     fn ask_ai_from_bar(&mut self) {
         let prompt = self.authoring.ai_prompt.trim().to_string();
         if prompt.is_empty() {
             self.authoring.ai_status = "Enter a prompt before asking AI.".into();
             return;
         }
-        match self.authoring.ai_scope_tier {
-            ScopeTier::SingleInstance => {
-                let scope = if let Some(sel_key) = self
-                    .session
-                    .selection
-                    .as_ref()
-                    .and_then(|s| s.source_key.clone())
-                {
-                    TargetScope::SingleInstance { key: sel_key }
-                } else {
-                    TargetScope::ProjectWide { confirmed: true }
-                };
-                self.submit_ai_request(scope, prompt);
-            }
-            ScopeTier::Collection => {
-                let mut targets: Vec<String> = self
-                    .session
-                    .project
-                    .source_index
-                    .entries
-                    .iter()
-                    .filter(|e| !e.span.rel_path.starts_with(".forge/"))
-                    .filter(|e| !matches!(e.kind, SourceEntryKind::Handler { .. }))
-                    .take(6)
-                    .map(|e| e.key.canonical())
-                    .collect();
-                if targets.is_empty() {
-                    if let Some(first) = self.session.project.source_index.entries.first() {
-                        targets.push(first.key.canonical());
-                    }
-                }
-                self.request_scoped_ai(prompt, "collection", targets, None);
-            }
-            ScopeTier::GeneratorRule => {
-                let rule_target = self
-                    .session
-                    .selection
-                    .as_ref()
-                    .and_then(|s| s.source_key.as_ref())
-                    .map(SourceKey::canonical)
-                    .or_else(|| {
-                        self.session
-                            .project
-                            .source_index
-                            .entries
-                            .first()
-                            .map(|e| e.key.canonical())
-                    })
-                    .unwrap_or_else(|| "GeneratorRule".to_string());
-                self.request_scoped_ai(
-                    prompt,
-                    "generator",
-                    vec![rule_target],
-                    Some("Update generator rule across generated instances".into()),
-                );
-            }
-        }
+        let targets = self.editable_ai_target().map(|key| vec![key.canonical()]);
+        let kind = match self.authoring.ai_scope_tier {
+            ScopeTier::SingleInstance if self.session.selection.is_none() => "project",
+            ScopeTier::SingleInstance => "single",
+            ScopeTier::Collection => "collection",
+            ScopeTier::GeneratorRule => "generator",
+        };
+        self.request_scoped_ai(prompt, kind, targets.unwrap_or_default(), None);
     }
 
     pub fn request_scoped_ai(
@@ -7289,115 +7301,111 @@ impl StudioRuntime {
         targets: Vec<String>,
         rule_summary: Option<String>,
     ) {
+        self.authoring.scope_modal = None;
+        self.pending_scope_revision = None;
         if self.session.dispatcher.mode == InteractionMode::Play {
             self.authoring.ai_status = "AI authoring is disabled in Play mode.".into();
             return;
         }
-        let single_fallback_key = self
-            .session
-            .selection
-            .as_ref()
-            .and_then(|s| s.source_key.clone())
-            .or_else(|| {
-                self.session
-                    .project
-                    .source_index
-                    .entries
-                    .first()
-                    .map(|e| e.key.clone())
-            });
-
-        match scope_kind {
-            "collection" => {
-                let resolved_keys: Vec<SourceKey> = targets
-                    .iter()
-                    .filter_map(|t| {
-                        self.session
-                            .project
-                            .source_index
-                            .entries
-                            .iter()
-                            .find(|e| e.key.canonical() == *t || e.key.decl == *t)
-                            .map(|e| e.key.clone())
-                    })
-                    .collect();
-                match ScopeCoordinator::preview_collection(
-                    &self.session.project,
-                    resolved_keys,
-                    false,
-                ) {
-                    Ok(preview) => {
-                        self.authoring.scope_modal = Some(PendingScopeModal {
-                            prompt,
-                            preview,
-                            single_fallback_key,
-                        });
-                        self.authoring.ai_status =
-                            "Review multi-target collection scope before running AI.".into();
-                    }
-                    Err(e) => {
-                        self.authoring.ai_status = format!("Scope error: {e}");
-                    }
-                }
+        if self.provider_override.is_none() && !self.settings.prefer_remote_provider {
+            self.authoring.ai_status = crate::settings::REMOTE_AI_OFF.into();
+            return;
+        }
+        let mut keys = Vec::new();
+        for target in &targets {
+            let mut entries = self
+                .session
+                .project
+                .source_index
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.key.canonical() == *target
+                        || (e.key.decl == *target
+                            && matches!(e.kind, SourceEntryKind::ComponentDecl { .. }))
+                });
+            let (Some(entry), None) = (entries.next(), entries.next()) else {
+                self.authoring.ai_status = format!("Select a unique target for `{target}`.");
+                return;
+            };
+            if entry.readonly_reason.is_some() {
+                self.authoring.ai_status = format!("Target `{target}` is read-only.");
+                return;
             }
-            "generator" => {
-                let rule_key = targets
-                    .first()
-                    .and_then(|t| {
-                        self.session
-                            .project
-                            .source_index
-                            .entries
-                            .iter()
-                            .find(|e| e.key.canonical() == *t || e.key.decl == *t)
-                            .map(|e| e.key.clone())
-                    })
-                    .unwrap_or_else(|| {
-                        SourceKey::new(
-                            &self.session.project.revision.project_id,
-                            "app",
-                            targets
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| "GeneratorRule".into()),
-                            vec![],
-                            vec![],
-                        )
-                    });
-                let summary =
-                    rule_summary.unwrap_or_else(|| "Updates generated template instances".into());
-                match ScopeCoordinator::preview_generator_rule(
-                    &self.session.project,
-                    rule_key,
-                    summary,
-                    false,
-                ) {
-                    Ok(preview) => {
-                        self.authoring.scope_modal = Some(PendingScopeModal {
-                            prompt,
-                            preview,
-                            single_fallback_key,
-                        });
-                        self.authoring.ai_status =
-                            "Review generator-rule scope before running AI.".into();
+            if !keys.contains(&entry.key) {
+                keys.push(entry.key.clone());
+            }
+        }
+        let project = &self.session.project;
+        let preview = match (scope_kind, keys.as_slice()) {
+            ("single", [key]) => {
+                self.submit_ai_request(TargetScope::SingleInstance { key: key.clone() }, prompt);
+                return;
+            }
+            ("collection", [_, ..]) => {
+                ScopeCoordinator::preview_collection(project, keys.clone(), false)
+            }
+            ("generator", [key]) => ScopeCoordinator::preview_generator_rule(
+                project,
+                key.clone(),
+                rule_summary.unwrap_or_else(|| "Update instances of this rule".into()),
+                false,
+            ),
+            ("project", []) => {
+                let target_scope = TargetScope::ProjectWide { confirmed: false };
+                let paths = match forge_agent::context_paths(project, &target_scope) {
+                    Ok(paths) => paths,
+                    Err(err) => {
+                        self.authoring.ai_status = err.to_string();
+                        return;
                     }
-                    Err(e) => {
-                        self.authoring.ai_status = format!("Scope error: {e}");
-                    }
-                }
+                };
+                Ok(forge_app::ScopePreview {
+                    tier: self.authoring.ai_scope_tier,
+                    description: "Allow AI to propose changes across this project?".into(),
+                    requires_confirmation: true,
+                    affected_files: paths.into_iter().collect(),
+                    affected_keys: Vec::new(),
+                    rule_summary: Some(
+                        "The prompt and listed files will be sent. Live app data is excluded."
+                            .into(),
+                    ),
+                    target_scope,
+                })
             }
             _ => {
-                if let Some(k) = single_fallback_key {
-                    self.submit_ai_request(TargetScope::SingleInstance { key: k }, prompt);
-                } else {
-                    self.submit_ai_request(TargetScope::ProjectWide { confirmed: true }, prompt);
-                }
+                self.authoring.ai_status =
+                    "Select a valid editable target before asking AI.".into();
+                return;
             }
+        };
+        match preview {
+            Ok(preview) => {
+                let single_fallback_key =
+                    self.editable_ai_target().filter(|key| keys.contains(key));
+                self.pending_scope_revision = Some(project.revision.clone());
+                self.authoring.scope_modal = Some(PendingScopeModal {
+                    prompt,
+                    preview,
+                    single_fallback_key,
+                });
+                self.authoring.ai_status = "Review the scope before sending your request.".into();
+            }
+            Err(e) => self.authoring.ai_status = format!("Scope error: {e}"),
         }
     }
 
+    fn take_current_scope(&mut self) -> Option<PendingScopeModal> {
+        let modal = self.authoring.scope_modal.take()?;
+        if self.pending_scope_revision.take().as_ref() != Some(&self.session.project.revision) {
+            self.authoring.ai_status = "Project changed. Review the scope again.".into();
+            return None;
+        }
+        Some(modal)
+    }
+
     fn confirm_scope_modal(&mut self) {
-        let Some(modal) = self.authoring.scope_modal.take() else {
+        let Some(modal) = self.take_current_scope() else {
             return;
         };
         let confirmed_scope = match modal.preview.target_scope {
@@ -7421,7 +7429,7 @@ impl StudioRuntime {
     }
 
     fn fallback_single_scope_modal(&mut self) {
-        let Some(modal) = self.authoring.scope_modal.take() else {
+        let Some(modal) = self.take_current_scope() else {
             return;
         };
         if let Some(k) = modal.single_fallback_key {
@@ -7514,7 +7522,7 @@ impl StudioRuntime {
                                         .collect();
                                     self.authoring.pending_proposal = Some(PendingAiProposal {
                                         job_id: sub.job_id.clone(),
-                                        prompt: self.authoring.ai_prompt.clone(),
+                                        prompt: self.orchestrator.jobs[&sub.job_id].prompt.clone(),
                                         explanation: cand.proposal.explanation.clone(),
                                         affected_files,
                                         diffs,
@@ -7552,9 +7560,10 @@ impl StudioRuntime {
                 }
                 JobEvent::Cancelled { kind, job_id } => match kind {
                     BackgroundJobKind::AiProposal => {
-                        if self.authoring.active_job_id.as_deref() == Some(job_id.as_str()) {
-                            self.authoring.active_job_id = None;
+                        if self.authoring.active_job_id.as_deref() != Some(job_id.as_str()) {
+                            continue;
                         }
+                        self.authoring.active_job_id = None;
                         self.authoring.ai_in_flight = false;
                         self.authoring.ai_stage.clear();
                         self.authoring.ai_status = "Cancelled AI draft.".into();
@@ -7688,6 +7697,9 @@ impl StudioRuntime {
     }
 
     fn start_export_bundle_async(&mut self) {
+        if self.export_modal.in_flight {
+            return;
+        }
         if self.session.live.profile == ProjectProfileKind::Scene2D {
             let root = self.session.project.roots.root.clone();
             if self.tilemap.tilemap.tile_count() > 0 || self.tilemap.dirty {
@@ -7784,12 +7796,11 @@ impl StudioRuntime {
     }
 
     fn cancel_export_bundle(&mut self) {
-        let _ = self
-            .jobs
-            .cancel_kind(BackgroundJobKind::BuildStandaloneBundle);
-        self.export_modal.in_flight = false;
-        self.export_modal.job_stage.clear();
-        self.export_modal.status = "Export cancelled.".into();
+        if self.export_modal.in_flight {
+            self.jobs
+                .cancel_kind(BackgroundJobKind::BuildStandaloneBundle);
+            self.export_modal.status = "Cancelling export…".into();
+        }
     }
 
     pub fn ask_ai_fix_diagnostics(&mut self) {
@@ -7820,10 +7831,19 @@ impl StudioRuntime {
             diag_summary.join("; "),
             self.workbench.editor_buffer
         );
-        self.submit_ai_request(TargetScope::ProjectWide { confirmed: true }, prompt);
+        self.request_scoped_ai(prompt, "project", Vec::new(), None);
     }
 
     pub fn submit_ai_request(&mut self, scope: TargetScope, prompt: String) {
+        if self.session.dispatcher.mode == InteractionMode::Play {
+            self.authoring.ai_status = "AI authoring is disabled in Play mode.".into();
+            return;
+        }
+        if let Some(pending) = &self.authoring.pending_proposal {
+            self.authoring.ai_status =
+                format!("Accept or reject proposal `{}` first.", pending.job_id);
+            return;
+        }
         let provider = match self.resolve_provider() {
             Ok(p) => p,
             Err(msg) => {
@@ -7836,7 +7856,19 @@ impl StudioRuntime {
             .as_ref()
             .map(|m| m.valid_preferences_for_context(&self.session.project))
             .unwrap_or_default();
-        let sel = self.session.selection.clone();
+        let sel = self.session.selection.clone().filter(|sel| match &scope {
+            TargetScope::SingleInstance { key } => sel.source_key.as_ref() == Some(key),
+            TargetScope::ExplicitCollection { keys, .. } => {
+                sel.source_key.as_ref().is_some_and(|k| keys.contains(k))
+            }
+            TargetScope::GeneratorRule { rule_key, .. } => {
+                sel.source_key.as_ref() == Some(rule_key)
+            }
+            _ => false,
+        });
+        if self.authoring.ai_in_flight {
+            self.cancel_ai();
+        }
         match self.orchestrator.prepare_async_prompt(
             &self.session.project,
             "studio",

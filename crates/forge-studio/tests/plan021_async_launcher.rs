@@ -184,6 +184,9 @@ fn v_async_ai_progress_and_cancel() {
         // Dispatching AskAi returns immediately without blocking on SlowChunkedAgent.
         let started = Instant::now();
         rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+        assert!(rt.authoring.scope_modal.is_some());
+        rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+            .unwrap();
         assert!(
             started.elapsed() < Duration::from_millis(120),
             "AskAi blocked UI thread ({:?})",
@@ -224,6 +227,9 @@ fn v_async_ai_progress_and_cancel() {
         rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged("Change step to 9".into()))
             .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+        assert!(rt.authoring.scope_modal.is_some());
+        rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+            .unwrap();
         assert!(rt.authoring.ai_in_flight);
 
         let key = rt

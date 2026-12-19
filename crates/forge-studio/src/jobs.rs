@@ -7,11 +7,13 @@ use forge_agent::{
 };
 use forge_app::prototype::{PrototypeAsyncPrep, PrototypeCoordinator};
 use forge_app::PrototypeKind;
-use forge_outputs::{build_standalone_bundle, StandaloneBundleManifest, StandaloneBundleRequest};
+use forge_outputs::{
+    build_standalone_bundle_cancellable, OutputError, StandaloneBundleManifest,
+    StandaloneBundleRequest,
+};
 use forge_project::{Changeset, ProjectRevision, SourceIndex};
 use forge_runtime::{LanguagePort, SourceDiagnostic};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -79,7 +81,6 @@ enum RawWorkerMsg {
     PrototypeTrialFinished(Box<PrototypeTrialFinished>),
     BundleFinished {
         job_id: String,
-        stage_dir: PathBuf,
         bundle_root: PathBuf,
         cancelled: bool,
         result: Box<Result<StandaloneBundleManifest, String>>,
@@ -472,7 +473,7 @@ impl BackgroundJobManager {
     pub fn spawn_bundle_export(
         &mut self,
         req: StandaloneBundleRequest,
-        stage_dir: PathBuf,
+        stage_dir: crate::export_modal::StageDirGuard,
     ) -> String {
         let _ = self.cancel_kind(BackgroundJobKind::BuildStandaloneBundle);
         let job_id = format!("bundle-{}", self.next_seq);
@@ -494,20 +495,15 @@ impl BackgroundJobManager {
                     preview_text: req.product_name.clone(),
                 }));
 
-                let result = if worker_cancel.is_cancelled() {
-                    Err("Export cancelled".to_string())
-                } else {
-                    build_standalone_bundle(&req).map_err(|e| e.to_string())
-                };
-
-                let _ = fs::remove_dir_all(&stage_dir);
+                let result =
+                    build_standalone_bundle_cancellable(&req, || worker_cancel.is_cancelled());
+                drop(stage_dir);
 
                 let _ = tx.send(RawWorkerMsg::BundleFinished {
                     job_id: jid,
-                    stage_dir,
                     bundle_root: req.bundle_root,
-                    cancelled: worker_cancel.is_cancelled(),
-                    result: Box::new(result),
+                    cancelled: matches!(result, Err(OutputError::Cancelled)),
+                    result: Box::new(result.map_err(|e| e.to_string())),
                 });
             })
             .expect("spawn bundle export worker");
@@ -562,14 +558,13 @@ impl BackgroundJobManager {
                 }
                 RawWorkerMsg::BundleFinished {
                     job_id,
-                    stage_dir,
                     bundle_root,
                     cancelled,
                     result,
                 } => {
-                    let _ = fs::remove_dir_all(&stage_dir);
-                    let was_cancelled = self.finish_active(&job_id) || cancelled;
-                    if was_cancelled {
+                    // A late click cannot unpublish an already committed export.
+                    self.finish_active(&job_id);
+                    if cancelled {
                         out.push(JobEvent::Cancelled {
                             job_id,
                             kind: BackgroundJobKind::BuildStandaloneBundle,
@@ -645,5 +640,41 @@ fn update_stream_metrics(ev: &StreamEvent, stream_chars: &mut usize, preview_tex
             start += 1;
         }
         *preview_text = format!("...{}", &preview_text[start..]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan043_late_cancel_keeps_the_commit_result() {
+        let mut jobs = BackgroundJobManager::new();
+        for cancelled in [false, true] {
+            jobs.active.push(ActiveJob {
+                job_id: "bundle".into(),
+                kind: BackgroundJobKind::BuildStandaloneBundle,
+                cancel: CancelToken::new(),
+                cancelled_locally: false,
+                handle: None,
+            });
+            jobs.tx
+                .send(RawWorkerMsg::BundleFinished {
+                    job_id: "bundle".into(),
+                    bundle_root: PathBuf::from("output"),
+                    cancelled,
+                    result: Box::new(Err("commit failed".into())),
+                })
+                .unwrap();
+            jobs.cancel_kind(BackgroundJobKind::BuildStandaloneBundle);
+            let events = jobs.poll();
+            if cancelled {
+                assert!(matches!(events.as_slice(), [JobEvent::Cancelled { .. }]));
+            } else {
+                assert!(
+                    matches!(events.as_slice(), [JobEvent::BundleFinished { result, .. }] if result.as_ref().as_ref().unwrap_err() == "commit failed")
+                );
+            }
+        }
     }
 }

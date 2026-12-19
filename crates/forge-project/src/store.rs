@@ -1,15 +1,15 @@
 use crate::auth::{check_path_within_root, is_reparse_or_symlink, ProjectRoots};
 use crate::journal::{
-    execute_journaled_write, has_pending_journal, read_history, read_manifest,
-    recover_pending_journal, write_history, write_manifest, HistoryRevisionEntry,
-    JournalWriteParams, ProjectManifest, PublishFault, RecoveryReport,
+    execute_project_transaction, has_pending_journal, read_history, read_manifest,
+    recover_pending_journal, write_history, HistoryRevisionEntry, JournalWriteParams,
+    ProjectManifest, PublishFault, RecoveryReport, StoredManifest,
 };
 use crate::model::{
     sha256_hex, Changeset, EditIntent, FileEdit, FileEditKind, ProjectError, ProjectRevision,
     DEFAULT_SCHEMA_ID,
 };
 use crate::source_map::{plan_changeset_from_intent, SourceIndex};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -30,8 +30,35 @@ pub struct ForgeProject {
     pub source_index: SourceIndex,
 }
 
+/// Known provenance for the supplied content only. Legacy projects have no
+/// declared licenses until the author supplies them or imports an asset.
+pub fn read_asset_licenses(
+    root: &Path,
+    revision: &ProjectRevision,
+) -> Result<BTreeMap<String, String>, ProjectError> {
+    if has_pending_journal(root) {
+        return Err(ProjectError::RecoveryRequired);
+    }
+    Ok(StoredManifest::read(root)?
+        .map(|m| m.current_licenses(revision))
+        .unwrap_or_default())
+}
+
 impl ForgeProject {
+    pub fn asset_licenses(&self) -> Result<BTreeMap<String, String>, ProjectError> {
+        read_asset_licenses(&self.roots.root, &self.revision)
+    }
+
     pub fn open(root: &Path) -> Result<Self, ProjectError> {
+        Self::open_with_asset_licenses(root, &BTreeMap::new())
+    }
+
+    /// Seed provenance only when the project is first managed. Reopening a
+    /// project cannot silently overwrite licenses that the author recorded.
+    pub fn open_with_asset_licenses(
+        root: &Path,
+        licenses: &BTreeMap<String, String>,
+    ) -> Result<Self, ProjectError> {
         let roots = ProjectRoots::new(root)?;
         if has_pending_journal(&roots.root) {
             return Err(ProjectError::RecoveryRequired);
@@ -44,6 +71,7 @@ impl ForgeProject {
         let asset_hashes = scanned.asset_hashes;
 
         let existing_manifest = read_manifest(&roots.root)?;
+        let first_open = existing_manifest.is_none();
         let (project_id, seq, schema_id) = match existing_manifest {
             Some(m) => (m.project_id, m.revision.seq, m.revision.schema_id),
             None => {
@@ -68,14 +96,20 @@ impl ForgeProject {
         let source_index = SourceIndex::build(&project_id, revision.seq, &source_files)?;
 
         // Ensure baseline manifest & initial history snapshot exist for managed projects.
-        if read_manifest(&roots.root)?.is_none() {
-            write_manifest(
-                &roots.root,
-                &ProjectManifest {
-                    project_id: project_id.clone(),
-                    revision: revision.clone(),
-                },
-            )?;
+        if first_open {
+            let mut manifest = StoredManifest::new(ProjectManifest {
+                project_id: project_id.clone(),
+                revision: revision.clone(),
+            });
+            for (path, license) in licenses {
+                if !asset_files.contains_key(path) || license.trim().is_empty() {
+                    return Err(ProjectError::MissingAssetLicense {
+                        rel_path: path.clone(),
+                    });
+                }
+            }
+            manifest.licenses.insert(revision.seq, licenses.clone());
+            manifest.write(&roots.root)?;
         }
         let mut history = read_history(&roots.root)?;
         if history.undo_stack.is_empty() {
@@ -87,7 +121,11 @@ impl ForgeProject {
                     .iter()
                     .map(|(k, v)| (k.clone(), v.as_bytes().to_vec()))
                     .collect(),
-                assets: asset_files.clone(),
+                assets: asset_files
+                    .iter()
+                    .filter(|(path, _)| !is_runtime_data(path))
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect(),
             });
             write_history(&roots.root, &history)?;
         }
@@ -171,7 +209,7 @@ impl ForgeProject {
         cs: &Changeset,
         fault: Option<PublishFault>,
     ) -> Result<ProjectRevision, ProjectError> {
-        self.verify_disk_matches_revision()?;
+        let scanned = self.checked_tree()?;
         self.verify_changeset_applicable(cs)?;
 
         let mut history = read_history(&self.roots.root)?;
@@ -179,10 +217,15 @@ impl ForgeProject {
             return Err(ProjectError::AlreadyApplied(cs.commit_token.clone()));
         }
 
-        let mut next_files = self.revision.files.clone();
-        let mut next_source_strings = self.source_files.clone();
-        let mut next_assets = self.revision.assets.clone();
-        let mut next_asset_bytes = self.asset_files.clone();
+        let mut manifest = self.stored_manifest()?;
+        let mut licenses = manifest.current_licenses(&self.revision);
+        // The Studio can save design JSON outside this source transaction.
+        // Keep provenance bound to the bytes it was declared against.
+        licenses.retain(|path, _| scanned.asset_hashes.get(path) == self.revision.assets.get(path));
+        let mut next_files = scanned.file_hashes;
+        let mut next_source_strings = scanned.source_files;
+        let mut next_assets = scanned.asset_hashes;
+        let mut next_asset_bytes = scanned.asset_files;
         let mut writes: Vec<(String, FileEditKind, Vec<u8>, bool)> = Vec::new();
 
         for edit in &cs.edits {
@@ -221,6 +264,14 @@ impl ForgeProject {
                 });
             }
             check_path_within_root(&self.roots.root, &asset.rel_path)?;
+            // Runtime writes are allowed while editing unrelated code. A
+            // proposal touching that same data must still match its baseline.
+            if next_assets.get(&asset.rel_path) != self.revision.assets.get(&asset.rel_path) {
+                return Err(ProjectError::ExternalModification {
+                    rel_path: asset.rel_path.clone(),
+                });
+            }
+            licenses.insert(asset.rel_path.clone(), asset.license.trim().to_owned());
             next_assets.insert(asset.rel_path.clone(), sha256_hex(&asset.new_bytes));
             next_asset_bytes.insert(asset.rel_path.clone(), asset.new_bytes.clone());
             let kind = if self.asset_files.contains_key(&asset.rel_path) {
@@ -239,18 +290,7 @@ impl ForgeProject {
             schema_id: self.revision.schema_id.clone(),
         };
 
-        let tx_id = format!("tx-{}-{}", target_revision.seq, cs.commit_token);
-        execute_journaled_write(JournalWriteParams {
-            root: &self.roots.root,
-            tx_id: &tx_id,
-            commit_token: &cs.commit_token,
-            base_revision: &self.revision,
-            target_revision: &target_revision,
-            description: &cs.description,
-            writes: &writes,
-            fault,
-        })?;
-
+        // Validate the complete result before the first journaled write.
         let next_index = SourceIndex::build(
             &target_revision.project_id,
             target_revision.seq,
@@ -258,7 +298,23 @@ impl ForgeProject {
         )?;
 
         history.applied_tokens.push(cs.commit_token.clone());
+        for entry in &history.redo_stack {
+            manifest.licenses.remove(&entry.revision.seq);
+        }
         history.redo_stack.clear();
+        // Only explicit design edits enter history. A runtime save between
+        // source commits must not appear as part of the next source edit.
+        let mut historical_assets = history
+            .undo_stack
+            .last()
+            .map(|entry| entry.assets.clone())
+            .unwrap_or_default();
+        historical_assets.retain(|path, _| !is_runtime_data(path));
+        for asset in &cs.assets {
+            if !is_runtime_data(&asset.rel_path) {
+                historical_assets.insert(asset.rel_path.clone(), asset.new_bytes.clone());
+            }
+        }
         history.undo_stack.push(HistoryRevisionEntry {
             revision: target_revision.clone(),
             commit_token: cs.commit_token.clone(),
@@ -267,9 +323,27 @@ impl ForgeProject {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_bytes().to_vec()))
                 .collect(),
-            assets: next_asset_bytes.clone(),
+            assets: historical_assets,
         });
-        write_history(&self.roots.root, &history)?;
+        manifest.project.revision = target_revision.clone();
+        manifest.license_revision = target_revision.seq;
+        manifest.licenses.insert(target_revision.seq, licenses);
+        let tx_id = format!("tx-{}-{}", target_revision.seq, cs.commit_token);
+        execute_project_transaction(
+            JournalWriteParams {
+                root: &self.roots.root,
+                tx_id: &tx_id,
+                commit_token: &cs.commit_token,
+                base_revision: &self.revision,
+                target_revision: &target_revision,
+                description: &cs.description,
+                writes: &writes,
+                fault,
+            },
+            &[],
+            &history,
+            &manifest,
+        )?;
 
         self.revision = target_revision.clone();
         self.source_files = next_source_strings;
@@ -280,136 +354,165 @@ impl ForgeProject {
     }
 
     pub fn undo(&mut self) -> Result<UndoOutcome, ProjectError> {
-        self.verify_disk_matches_revision()?;
-        let mut history = read_history(&self.roots.root)?;
-        if history.undo_stack.len() <= 1 {
-            return Err(ProjectError::NothingToUndo);
-        }
-        let current = history.undo_stack.pop().unwrap();
-        let target = history.undo_stack.last().unwrap().clone();
-
-        self.apply_snapshot(&target, "undo")?;
-        let new_rev = self.revision.clone();
-        history.redo_stack.push(current);
-        write_history(&self.roots.root, &history)?;
-
-        Ok(UndoOutcome {
-            revision: new_rev,
-            description: target.description,
-            runtime_reset_required: true,
-        })
+        self.move_history(true, None)
     }
 
     pub fn redo(&mut self) -> Result<UndoOutcome, ProjectError> {
-        self.verify_disk_matches_revision()?;
+        self.move_history(false, None)
+    }
+
+    fn stored_manifest(&self) -> Result<StoredManifest, ProjectError> {
+        StoredManifest::read(&self.roots.root)?.ok_or_else(|| ProjectError::ExternalModification {
+            rel_path: ".forge/manifest.json".into(),
+        })
+    }
+
+    fn move_history(
+        &mut self,
+        undo: bool,
+        fault: Option<PublishFault>,
+    ) -> Result<UndoOutcome, ProjectError> {
+        let mut disk = self.checked_tree()?;
         let mut history = read_history(&self.roots.root)?;
-        let Some(target) = history.redo_stack.pop() else {
-            return Err(ProjectError::NothingToRedo);
+        let mut manifest = self.stored_manifest()?;
+        let (current, target, label) = if undo {
+            if history.undo_stack.len() <= 1 {
+                return Err(ProjectError::NothingToUndo);
+            }
+            history.redo_stack.push(history.undo_stack.pop().unwrap());
+            (
+                history.redo_stack.last().unwrap(),
+                history.undo_stack.last().unwrap(),
+                "undo",
+            )
+        } else {
+            let target = history
+                .redo_stack
+                .pop()
+                .ok_or(ProjectError::NothingToRedo)?;
+            let previous = history
+                .undo_stack
+                .len()
+                .checked_sub(1)
+                .ok_or(ProjectError::NothingToRedo)?;
+            history.undo_stack.push(target);
+            (
+                &history.undo_stack[previous],
+                history.undo_stack.last().unwrap(),
+                "redo",
+            )
         };
 
-        self.apply_snapshot(&target, "redo")?;
-        let new_rev = self.revision.clone();
-        history.undo_stack.push(target.clone());
-        write_history(&self.roots.root, &history)?;
+        let mut writes = Vec::new();
+        let mut deletions = Vec::new();
+        // Replay the difference, not the entire old directory. Preserve any
+        // newer application state, newly created files and unrelated assets.
+        for (before, after, asset) in [
+            (&current.files, &target.files, false),
+            (&current.assets, &target.assets, true),
+        ] {
+            let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+            for rel in paths {
+                if is_runtime_data(rel) || before.get(rel) == after.get(rel) {
+                    continue;
+                }
+                check_path_within_root(&self.roots.root, rel)?;
+                let hashes = if asset {
+                    &mut disk.asset_hashes
+                } else {
+                    &mut disk.file_hashes
+                };
+                if hashes.get(rel) != before.get(rel).map(|bytes| sha256_hex(bytes)).as_ref() {
+                    return Err(ProjectError::ExternalModification {
+                        rel_path: rel.clone(),
+                    });
+                }
+                if let Some(bytes) = after.get(rel) {
+                    let kind = if before.contains_key(rel) {
+                        FileEditKind::Modify
+                    } else {
+                        FileEditKind::Create
+                    };
+                    writes.push((rel.clone(), kind, bytes.clone(), asset));
+                    hashes.insert(rel.clone(), sha256_hex(bytes));
+                    if asset {
+                        disk.asset_files.insert(rel.clone(), bytes.clone());
+                    } else {
+                        let text = String::from_utf8(bytes.clone()).map_err(|e| {
+                            ProjectError::SourceParseError {
+                                rel_path: rel.clone(),
+                                start: 0,
+                                end: 0,
+                                message: e.to_string(),
+                            }
+                        })?;
+                        disk.source_files.insert(rel.clone(), text);
+                    }
+                } else {
+                    deletions.push((rel.clone(), asset));
+                    hashes.remove(rel);
+                    if asset {
+                        disk.asset_files.remove(rel);
+                    } else {
+                        disk.source_files.remove(rel);
+                    }
+                }
+            }
+        }
 
+        let revision = ProjectRevision {
+            project_id: self.revision.project_id.clone(),
+            seq: self.revision.seq + 1,
+            files: disk.file_hashes,
+            assets: disk.asset_hashes,
+            schema_id: self.revision.schema_id.clone(),
+        };
+        let index = SourceIndex::build(&revision.project_id, revision.seq, &disk.source_files)?;
+        manifest.license_revision = target.revision.seq;
+        if let Some(licenses) = manifest.licenses.get_mut(&target.revision.seq) {
+            licenses
+                .retain(|path, _| target.revision.assets.get(path) == revision.assets.get(path));
+        }
+        manifest.project.revision = revision.clone();
+        let tx_id = format!("{label}-{}", revision.seq);
+        execute_project_transaction(
+            JournalWriteParams {
+                root: &self.roots.root,
+                tx_id: &tx_id,
+                commit_token: &tx_id,
+                base_revision: &self.revision,
+                target_revision: &revision,
+                description: &format!("{label}: {}", target.description),
+                writes: &writes,
+                fault,
+            },
+            &deletions,
+            &history,
+            &manifest,
+        )?;
+
+        self.revision = revision.clone();
+        self.source_files = disk.source_files;
+        self.asset_files = disk.asset_files;
+        self.source_index = index;
         Ok(UndoOutcome {
-            revision: new_rev,
-            description: target.description,
+            revision,
+            description: target.description.clone(),
             runtime_reset_required: true,
         })
     }
 
-    fn apply_snapshot(
-        &mut self,
-        snapshot: &HistoryRevisionEntry,
-        label: &str,
-    ) -> Result<(), ProjectError> {
-        let mut writes = Vec::new();
-        let mut next_files = BTreeMap::new();
-        let mut next_source_strings = BTreeMap::new();
-        let mut next_assets = BTreeMap::new();
-        let mut next_asset_bytes = BTreeMap::new();
-
-        for (rel, bytes) in &snapshot.files {
-            check_path_within_root(&self.roots.root, rel)?;
-            let kind = if self.source_files.contains_key(rel) {
-                FileEditKind::Modify
-            } else {
-                FileEditKind::Create
-            };
-            writes.push((rel.clone(), kind, bytes.clone(), false));
-            next_files.insert(rel.clone(), sha256_hex(bytes));
-            if rel.ends_with(".at") {
-                next_source_strings.insert(rel.clone(), String::from_utf8_lossy(bytes).to_string());
-            }
-        }
-        for (rel, bytes) in &snapshot.assets {
-            check_path_within_root(&self.roots.root, rel)?;
-            let kind = if self.asset_files.contains_key(rel) {
-                FileEditKind::Modify
-            } else {
-                FileEditKind::Create
-            };
-            writes.push((rel.clone(), kind, bytes.clone(), true));
-            next_assets.insert(rel.clone(), sha256_hex(bytes));
-            next_asset_bytes.insert(rel.clone(), bytes.clone());
-        }
-
-        // Remove any files created after snapshot that do not exist in snapshot.
-        for existing in self.revision.files.keys() {
-            if !snapshot.files.contains_key(existing) {
-                let abs = check_path_within_root(&self.roots.root, existing)?;
-                if abs.exists() {
-                    fs::remove_file(abs)?;
-                }
-            }
-        }
-        for existing in self.revision.assets.keys() {
-            if !snapshot.assets.contains_key(existing) {
-                let abs = check_path_within_root(&self.roots.root, existing)?;
-                if abs.exists() {
-                    fs::remove_file(abs)?;
-                }
-            }
-        }
-
-        let target_revision = ProjectRevision {
-            project_id: self.revision.project_id.clone(),
-            seq: self.revision.seq + 1,
-            files: next_files,
-            assets: next_assets,
-            schema_id: self.revision.schema_id.clone(),
-        };
-
-        let tx_id = format!("{label}-{}", target_revision.seq);
-        execute_journaled_write(JournalWriteParams {
-            root: &self.roots.root,
-            tx_id: &tx_id,
-            commit_token: &tx_id,
-            base_revision: &self.revision,
-            target_revision: &target_revision,
-            description: &format!("{label}: {}", snapshot.description),
-            writes: &writes,
-            fault: None,
-        })?;
-
-        let next_index = SourceIndex::build(
-            &target_revision.project_id,
-            target_revision.seq,
-            &next_source_strings,
-        )?;
-
-        self.revision = target_revision;
-        self.source_files = next_source_strings;
-        self.asset_files = next_asset_bytes;
-        self.source_index = next_index;
-        Ok(())
+    pub fn verify_disk_matches_revision(&self) -> Result<(), ProjectError> {
+        self.checked_tree().map(|_| ())
     }
 
-    pub fn verify_disk_matches_revision(&self) -> Result<(), ProjectError> {
+    fn checked_tree(&self) -> Result<ScannedTree, ProjectError> {
+        if has_pending_journal(&self.roots.root) {
+            return Err(ProjectError::RecoveryRequired);
+        }
         let scanned = scan_project_tree(&self.roots.root)?;
-        let disk_files = scanned.file_hashes;
-        let disk_assets = scanned.asset_hashes;
+        let disk_files = &scanned.file_hashes;
+        let disk_assets = &scanned.asset_hashes;
         for (rel, expected_sha) in &self.revision.files {
             if disk_files.get(rel) != Some(expected_sha) {
                 return Err(ProjectError::ExternalModification {
@@ -434,7 +537,7 @@ impl ForgeProject {
                 });
             }
         }
-        Ok(())
+        Ok(scanned)
     }
 
     fn verify_changeset_applicable(&self, cs: &Changeset) -> Result<(), ProjectError> {
@@ -467,6 +570,10 @@ impl ForgeProject {
     }
 }
 
+fn is_runtime_data(path: &str) -> bool {
+    path.eq_ignore_ascii_case("app_data.json")
+}
+
 struct ScannedTree {
     source_files: BTreeMap<String, String>,
     asset_files: BTreeMap<String, Vec<u8>>,
@@ -494,6 +601,9 @@ fn scan_project_tree(root: &Path) -> Result<ScannedTree, ProjectError> {
                 continue;
             }
             if path.is_dir() {
+                if dir == root && (name_str == "dist" || name_str.starts_with(".forge-publish-")) {
+                    continue;
+                }
                 stack.push(path);
                 continue;
             }
@@ -531,4 +641,47 @@ fn scan_project_tree(root: &Path) -> Result<ScannedTree, ProjectError> {
         file_hashes,
         asset_hashes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AssetEdit;
+
+    #[test]
+    fn interrupted_undo_recovers_deleted_asset_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = "assets/new.png";
+        let mut project = ForgeProject::open(root).unwrap();
+        let change = Changeset {
+            base_revision: project.revision.clone(),
+            edits: vec![],
+            assets: vec![AssetEdit {
+                rel_path: path.into(),
+                new_bytes: b"demo".to_vec(),
+                license: "MIT".into(),
+            }],
+            description: "asset".into(),
+            commit_token: "asset".into(),
+        };
+        let revision = project.apply_changeset(&change, None).unwrap();
+        assert!(matches!(
+            project.move_history(true, Some(PublishFault::FailAtFile(2))),
+            Err(ProjectError::PublishFailed { index: 2, .. })
+        ));
+        assert!(!root.join(path).exists());
+        let report = ForgeProject::recover(root).unwrap();
+        assert!(report.restored_files.contains(&path.to_string()));
+        let mut recovered = ForgeProject::open(root).unwrap();
+        assert_eq!(recovered.revision, revision);
+        assert_eq!(recovered.asset_files[path], b"demo");
+        assert_eq!(recovered.asset_licenses().unwrap()[path], "MIT");
+        recovered.undo().unwrap();
+        assert!(!root.join(path).exists());
+        assert!(!recovered.asset_licenses().unwrap().contains_key(path));
+        recovered.redo().unwrap();
+        assert_eq!(recovered.asset_files[path], b"demo");
+        assert_eq!(recovered.asset_licenses().unwrap()[path], "MIT");
+    }
 }

@@ -400,6 +400,9 @@ fn v_async_background_self_repair_recovers_first_attempt_compile_error() {
             ))
             .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+            assert!(rt.authoring.scope_modal.is_some());
+            rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+                .unwrap();
             rt.wait_background_jobs(Duration::from_secs(10));
 
             assert!(

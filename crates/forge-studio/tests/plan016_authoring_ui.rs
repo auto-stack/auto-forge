@@ -271,6 +271,9 @@ fn v_ui_ai_bar_preview_accept() {
             StudioScriptAction::ClickOverlayButton {
                 id: "ai-ask-btn".into(),
             },
+            StudioScriptAction::ClickOverlayButton {
+                id: "scope-confirm-btn".into(),
+            },
         ]
         .iter()
         .enumerate()
@@ -319,6 +322,15 @@ fn v_ui_ai_bar_preview_accept() {
             4,
             &StudioScriptAction::ClickOverlayButton {
                 id: "ai-ask-btn".into(),
+            },
+            &mut comp.studio_surface,
+        )
+        .unwrap();
+        assert!(rt.authoring.scope_modal.is_some());
+        rt.execute_script_step(
+            5,
+            &StudioScriptAction::ClickOverlayButton {
+                id: "scope-confirm-btn".into(),
             },
             &mut comp.studio_surface,
         )

@@ -317,19 +317,21 @@ fn v_project_fail() {
     assert!(matches!(stale_err, ProjectError::StaleRevision { .. }));
 
     // 4. Multi-file publish fault on 2nd file -> open refuses until recover -> recover restores old rev -> legal edit succeeds!
+    // Keep the candidate compilable so the fault reaches the publishing phase.
     let multi_cs = Changeset {
         base_revision: proj.revision.clone(),
         edits: vec![
             FileEdit {
                 rel_path: "src/resources.at".into(),
                 kind: FileEditKind::Modify,
-                new_bytes: b"// modified partial\n".to_vec(),
+                new_bytes: format!("// modified partial\n{SHAPES_RES}").into_bytes(),
                 expected_base_sha: proj.revision.files.get("src/resources.at").cloned(),
             },
             FileEdit {
                 rel_path: "src/main.at".into(),
                 kind: FileEditKind::Modify,
-                new_bytes: b"// second file\n".to_vec(),
+                new_bytes: format!("// second file\n{}", proj.source_files["src/main.at"])
+                    .into_bytes(),
                 expected_base_sha: proj.revision.files.get("src/main.at").cloned(),
             },
         ],

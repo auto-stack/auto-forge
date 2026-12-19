@@ -14,11 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const STANDALONE_BUNDLE_FORMAT: &str = "forge.standalone-bundle/1";
-
-static NEXT_BUNDLE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 pub struct StandaloneBundleRequest {
@@ -229,30 +226,16 @@ pub struct StandaloneBundleManifest {
     pub gameplay_3d: Option<BundleGameplay3d>,
 }
 
-fn sync_bundle_asset_ext(
-    src_root: &Path,
+// The native game backends already copied the verified manifest's asset closure.
+// Discover metadata only in that closure, never by rescanning the source directory.
+fn detect_bundle_asset(
     dst_root: &Path,
     sub: &str,
     ext: &str,
     preferred: &str,
 ) -> Result<Option<String>, OutputError> {
     let mut found: Vec<String> = Vec::new();
-    let src_dir = src_root.join("assets").join(sub);
     let dst_dir = dst_root.join("assets").join(sub);
-    if src_dir.is_dir() {
-        fs::create_dir_all(&dst_dir)?;
-        for entry in fs::read_dir(&src_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some(ext) {
-                let fname = entry.file_name().to_string_lossy().to_string();
-                let dst = dst_dir.join(&fname);
-                if !dst.exists() {
-                    fs::copy(&path, &dst)?;
-                }
-            }
-        }
-    }
     if dst_dir.is_dir() {
         for entry in fs::read_dir(&dst_dir)? {
             let entry = entry?;
@@ -271,19 +254,14 @@ fn sync_bundle_asset_ext(
     }
 }
 
-fn copy_and_detect_tilemap_2d(
-    source_pkg_dir: &Path,
-    stage_dir: &Path,
-) -> Result<Option<BundleTileMap2d>, OutputError> {
-    let tileset_path = sync_bundle_asset_ext(
-        source_pkg_dir,
+fn detect_tilemap_2d(stage_dir: &Path) -> Result<Option<BundleTileMap2d>, OutputError> {
+    let tileset_path = detect_bundle_asset(
         stage_dir,
         "tilesets",
         "json",
         "assets/tilesets/default.tileset.json",
     )?;
-    let map_path = sync_bundle_asset_ext(
-        source_pkg_dir,
+    let map_path = detect_bundle_asset(
         stage_dir,
         "maps",
         "json",
@@ -296,24 +274,9 @@ fn copy_and_detect_tilemap_2d(
     }))
 }
 
-fn copy_and_detect_sprite_anim_2d(
-    source_pkg_dir: &Path,
-    stage_dir: &Path,
-) -> Result<Option<BundleSpriteAnim2d>, OutputError> {
-    let _sprites = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "sprites",
-        "png",
-        "assets/sprites/generated_action.png",
-    )?;
-    let anim_path = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "anims",
-        "json",
-        "assets/anims/default.anim.json",
-    )?;
+fn detect_sprite_anim_2d(stage_dir: &Path) -> Result<Option<BundleSpriteAnim2d>, OutputError> {
+    let anim_path =
+        detect_bundle_asset(stage_dir, "anims", "json", "assets/anims/default.anim.json")?;
     Ok(anim_path.map(|anim_path| {
         let sheet_from_json = fs::read_to_string(stage_dir.join(&anim_path))
             .ok()
@@ -331,31 +294,15 @@ fn copy_and_detect_sprite_anim_2d(
     }))
 }
 
-fn copy_and_detect_character_2d(
-    source_pkg_dir: &Path,
-    stage_dir: &Path,
-) -> Result<Option<BundleCharacter2d>, OutputError> {
-    let char_path = sync_bundle_asset_ext(
-        source_pkg_dir,
+fn detect_character_2d(stage_dir: &Path) -> Result<Option<BundleCharacter2d>, OutputError> {
+    let char_path = detect_bundle_asset(
         stage_dir,
         "characters",
         "json",
         "assets/characters/hero.char.json",
     )?;
-    let registry_path = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "items",
-        "json",
-        "assets/items/registry.json",
-    )?;
-    let _sprites = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "sprites",
-        "png",
-        "assets/sprites/paperdoll_layers.png",
-    )?;
+    let registry_path =
+        detect_bundle_asset(stage_dir, "items", "json", "assets/items/registry.json")?;
     let Some(char_path) = char_path else {
         return Ok(None);
     };
@@ -374,52 +321,21 @@ fn copy_and_detect_character_2d(
     }))
 }
 
-fn copy_and_detect_rig_2d(
-    source_pkg_dir: &Path,
-    stage_dir: &Path,
-) -> Result<Option<BundleRig2d>, OutputError> {
-    let rig_path = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "rigs",
-        "json",
-        "assets/rigs/default.rig.json",
-    )?;
+fn detect_rig_2d(stage_dir: &Path) -> Result<Option<BundleRig2d>, OutputError> {
+    let rig_path = detect_bundle_asset(stage_dir, "rigs", "json", "assets/rigs/default.rig.json")?;
     Ok(rig_path.map(|rig_path| BundleRig2d { rig_path }))
 }
 
-fn copy_and_detect_fx_config(
-    source_pkg_dir: &Path,
-    stage_dir: &Path,
-) -> Result<Option<BundleFxConfig2d>, OutputError> {
-    let fx_path = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "fx",
-        "json",
-        "assets/fx/default.fx2d.json",
-    )?;
-    let inputmap_path = sync_bundle_asset_ext(
-        source_pkg_dir,
+fn detect_fx_config(stage_dir: &Path) -> Result<Option<BundleFxConfig2d>, OutputError> {
+    let fx_path = detect_bundle_asset(stage_dir, "fx", "json", "assets/fx/default.fx2d.json")?;
+    let inputmap_path = detect_bundle_asset(
         stage_dir,
         "input",
         "json",
         "assets/input/default.inputmap.json",
     )?;
-    let audio_map_path = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "audio",
-        "json",
-        "assets/audio/sfx_events.json",
-    )?;
-    let _wavs = sync_bundle_asset_ext(
-        source_pkg_dir,
-        stage_dir,
-        "audio",
-        "wav",
-        "assets/audio/jump.wav",
-    )?;
+    let audio_map_path =
+        detect_bundle_asset(stage_dir, "audio", "json", "assets/audio/sfx_events.json")?;
     if fx_path.is_none() && inputmap_path.is_none() && audio_map_path.is_none() {
         return Ok(None);
     }
@@ -430,12 +346,8 @@ fn copy_and_detect_fx_config(
     }))
 }
 
-fn copy_and_detect_gameplay_2d(
-    source_pkg_dir: &Path,
-    stage_dir: &Path,
-) -> Result<Option<BundleGameplay2d>, OutputError> {
-    let Some(gameplay_path) = sync_bundle_asset_ext(
-        source_pkg_dir,
+fn detect_gameplay_2d(stage_dir: &Path) -> Result<Option<BundleGameplay2d>, OutputError> {
+    let Some(gameplay_path) = detect_bundle_asset(
         stage_dir,
         "gameplay",
         "json",
@@ -447,26 +359,11 @@ fn copy_and_detect_gameplay_2d(
     Ok(Some(BundleGameplay2d { gameplay_path }))
 }
 
-fn copy_and_detect_gameplay_3d(
+fn detect_gameplay_3d(
     req: &OutputRequest,
     stage_dir: &Path,
 ) -> Result<Option<BundleGameplay3d>, OutputError> {
-    let _wavs = sync_bundle_asset_ext(
-        &req.source_package_dir,
-        stage_dir,
-        "audio",
-        "wav",
-        "assets/audio/pickup.wav",
-    )?;
-    let _audio_json = sync_bundle_asset_ext(
-        &req.source_package_dir,
-        stage_dir,
-        "audio",
-        "json",
-        "assets/audio/sfx_events.json",
-    )?;
-    let Some(gameplay_path) = sync_bundle_asset_ext(
-        &req.source_package_dir,
+    let Some(gameplay_path) = detect_bundle_asset(
         stage_dir,
         "gameplay",
         "json",
@@ -587,21 +484,22 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), OutputError> {
     Ok(())
 }
 
-fn move_dir_replacing(src: &Path, dst: &Path) -> Result<(), OutputError> {
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
-    }
-    copy_dir_recursive(src, dst)?;
-    let _ = fs::remove_dir_all(src);
-    Ok(())
-}
-
 /// Package an AC or A2R output directory together with `forge-player.exe` renamed to
-/// `<product_name>.exe` and a signed `bundle-manifest.json`. Fails closed and preserves
+/// `<product_name>.exe` and a `bundle-manifest.json`. Fails closed and preserves
 /// any prior valid `bundle_root` on gate or build error.
 pub fn build_standalone_bundle(
     req: &StandaloneBundleRequest,
 ) -> Result<StandaloneBundleManifest, OutputError> {
+    build_standalone_bundle_cancellable(req, || false)
+}
+
+pub fn build_standalone_bundle_cancellable(
+    req: &StandaloneBundleRequest,
+    cancelled: impl Fn() -> bool,
+) -> Result<StandaloneBundleManifest, OutputError> {
+    if cancelled() {
+        return Err(OutputError::Cancelled);
+    }
     validate_product_name(&req.product_name)?;
     if !req.player_exe_path.is_file() {
         return Err(OutputError::Gate(GateError::MissingTool(format!(
@@ -610,129 +508,107 @@ pub fn build_standalone_bundle(
         ))));
     }
 
-    let parent = req
-        .bundle_root
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    crate::validate_output_path(&req.bundle_root, &req.output_req.source_package_dir)?;
+    let parent = crate::publish::parent(&req.bundle_root);
     fs::create_dir_all(parent)?;
-
-    let seq = NEXT_BUNDLE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let local = tempfile::Builder::new()
+        .prefix(".forge-publish-")
+        .tempdir_in(parent)?;
     let root_str = req.bundle_root.to_string_lossy();
-    let needs_ascii_stage = !root_str.is_ascii() || root_str.contains(' ');
-    let stage_dir = if needs_ascii_stage {
-        std::env::temp_dir().join(format!("autoforge_bundle_stage_{seq}"))
+    let ascii = if !root_str.is_ascii() || root_str.contains(' ') {
+        Some(
+            tempfile::Builder::new()
+                .prefix("autoforge_bundle_")
+                .tempdir()?,
+        )
     } else {
-        parent.join(format!(".forge-bundle-stage-{seq}"))
+        None
     };
-    if stage_dir.exists() {
-        let _ = fs::remove_dir_all(&stage_dir);
-    }
+    let stage_dir = ascii.as_ref().unwrap_or(&local).path().join("product");
+    let mut inner_req = req.output_req.clone();
+    inner_req.output_root = stage_dir.clone();
+    let output_manifest = match inner_req.backend {
+        OutputBackend::Ac => build_ac_output(&inner_req)?,
+        OutputBackend::A2r => build_a2r_output(&inner_req)?,
+        OutputBackend::Av => {
+            return Err(OutputError::BuildFailed {
+                backend: "av".into(),
+                reason: "standalone bundle requires compiled Ac or A2r backend".into(),
+            });
+        }
+    };
 
-    let res = (|| -> Result<StandaloneBundleManifest, OutputError> {
-        let mut inner_req = req.output_req.clone();
-        inner_req.output_root = stage_dir.clone();
-        let output_manifest = match inner_req.backend {
-            OutputBackend::Ac => build_ac_output(&inner_req)?,
-            OutputBackend::A2r => build_a2r_output(&inner_req)?,
-            OutputBackend::Av => {
-                return Err(OutputError::BuildFailed {
-                    backend: "av".into(),
-                    reason: "standalone bundle requires compiled Ac or A2r backend".into(),
-                });
-            }
-        };
+    let exe_file = format!("{}.exe", req.product_name);
+    fs::copy(&req.player_exe_path, stage_dir.join(&exe_file))?;
 
-        let exe_file = format!("{}.exe", req.product_name);
-        fs::copy(&req.player_exe_path, stage_dir.join(&exe_file))?;
-
-        let ui_presentation = if output_manifest.shape == ProductShape::WidgetApp {
-            let src_data = inner_req.source_package_dir.join("app_data.json");
-            if src_data.is_file() {
-                let _ = fs::copy(&src_data, stage_dir.join("app_data.json"));
-            }
-            let src_assets = inner_req.source_package_dir.join("assets");
-            if src_assets.is_dir() {
-                let dst_assets = stage_dir.join("assets");
-                let _ = fs::create_dir_all(&dst_assets);
-                if let Ok(entries) = fs::read_dir(&src_assets) {
-                    for ent in entries.flatten() {
-                        let p = ent.path();
-                        if p.is_file() {
-                            let _ = fs::copy(&p, dst_assets.join(ent.file_name()));
-                        }
-                    }
+    let ui_presentation = if output_manifest.shape == ProductShape::WidgetApp {
+        for rel in output_manifest.asset_licenses.keys() {
+            if rel == "app_data.json" || rel.starts_with("assets/") {
+                let dest = stage_dir.join(rel);
+                if let Some(dir) = dest.parent() {
+                    fs::create_dir_all(dir)?;
                 }
+                fs::copy(inner_req.source_package_dir.join(rel), dest)?;
             }
-            extract_bundle_ui_presentation(&inner_req)
+        }
+        extract_bundle_ui_presentation(&inner_req)
+    } else {
+        None
+    };
+    let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d, fx_config, gameplay_2d) =
+        if output_manifest.shape == ProductShape::Topdown2d {
+            (
+                detect_tilemap_2d(&stage_dir)?,
+                detect_sprite_anim_2d(&stage_dir)?,
+                detect_character_2d(&stage_dir)?,
+                detect_rig_2d(&stage_dir)?,
+                detect_fx_config(&stage_dir)?,
+                detect_gameplay_2d(&stage_dir)?,
+            )
         } else {
-            None
+            (None, None, None, None, None, None)
         };
-        let (tilemap_2d, sprite_anim_2d, character_2d, rig_2d, fx_config, gameplay_2d) =
-            if output_manifest.shape == ProductShape::Topdown2d {
-                (
-                    copy_and_detect_tilemap_2d(&inner_req.source_package_dir, &stage_dir)?,
-                    copy_and_detect_sprite_anim_2d(&inner_req.source_package_dir, &stage_dir)?,
-                    copy_and_detect_character_2d(&inner_req.source_package_dir, &stage_dir)?,
-                    copy_and_detect_rig_2d(&inner_req.source_package_dir, &stage_dir)?,
-                    copy_and_detect_fx_config(&inner_req.source_package_dir, &stage_dir)?,
-                    copy_and_detect_gameplay_2d(&inner_req.source_package_dir, &stage_dir)?,
-                )
-            } else {
-                (None, None, None, None, None, None)
-            };
-        let gameplay_3d = if output_manifest.shape == ProductShape::Scene3d {
-            copy_and_detect_gameplay_3d(&inner_req, &stage_dir)?
-        } else {
-            None
-        };
-        let bundle_manifest = StandaloneBundleManifest {
-            format: STANDALONE_BUNDLE_FORMAT.into(),
-            product_name: req.product_name.clone(),
-            exe_file,
-            backend: output_manifest.backend,
-            shape: output_manifest.shape,
-            uses_av_fallback: false,
-            asset_licenses: output_manifest.asset_licenses.clone(),
-            output_manifest,
-            ui_presentation,
-            tilemap_2d,
-            sprite_anim_2d,
-            character_2d,
-            rig_2d,
-            fx_config,
-            gameplay_2d,
-            gameplay_3d,
-        };
-        fs::write(
-            stage_dir.join("bundle-manifest.json"),
-            serde_json::to_vec_pretty(&bundle_manifest)?,
-        )?;
+    let gameplay_3d = if output_manifest.shape == ProductShape::Scene3d {
+        detect_gameplay_3d(&inner_req, &stage_dir)?
+    } else {
+        None
+    };
+    let bundle_manifest = StandaloneBundleManifest {
+        format: STANDALONE_BUNDLE_FORMAT.into(),
+        product_name: req.product_name.clone(),
+        exe_file,
+        backend: output_manifest.backend,
+        shape: output_manifest.shape,
+        uses_av_fallback: false,
+        asset_licenses: output_manifest.asset_licenses.clone(),
+        output_manifest,
+        ui_presentation,
+        tilemap_2d,
+        sprite_anim_2d,
+        character_2d,
+        rig_2d,
+        fx_config,
+        gameplay_2d,
+        gameplay_3d,
+    };
+    fs::write(
+        stage_dir.join("bundle-manifest.json"),
+        serde_json::to_vec_pretty(&bundle_manifest)?,
+    )?;
 
-        assert_clean_bundle_tree(&stage_dir, bundle_manifest.shape)?;
+    assert_clean_bundle_tree(&stage_dir, bundle_manifest.shape)?;
 
-        let backup_dir = parent.join(format!(".forge-bundle-backup-{seq}"));
-        if backup_dir.exists() {
-            let _ = fs::remove_dir_all(&backup_dir);
-        }
-        let had_previous = req.bundle_root.exists();
-        if had_previous {
-            move_dir_replacing(&req.bundle_root, &backup_dir)?;
-        }
-        if let Err(err) = move_dir_replacing(&stage_dir, &req.bundle_root) {
-            if had_previous {
-                let _ = move_dir_replacing(&backup_dir, &req.bundle_root);
-            }
-            return Err(err);
-        }
-        if had_previous {
-            let _ = fs::remove_dir_all(&backup_dir);
-        }
-        Ok(bundle_manifest)
-    })();
-
-    if res.is_err() && stage_dir.exists() {
-        let _ = fs::remove_dir_all(&stage_dir);
+    let staged = local.path().join("product");
+    if ascii.is_some() {
+        // Cross-volume copies are always private. Never copy directly onto the live tree.
+        copy_dir_recursive(&stage_dir, &staged)?;
     }
-    res
+    crate::publish::publish(
+        &staged,
+        &req.bundle_root,
+        &bundle_manifest.output_manifest,
+        Some(&req.product_name),
+        cancelled,
+    )?;
+    Ok(bundle_manifest)
 }

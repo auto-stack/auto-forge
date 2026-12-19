@@ -411,6 +411,9 @@ fn v_torchkeep_e2e_prompt_studio_export_and_cold_victory() {
         ))
         .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+        assert!(rt.authoring.scope_modal.is_some());
+        rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+            .unwrap();
         rt.wait_background_jobs(Duration::from_secs(10));
         assert!(
             rt.authoring.pending_proposal.is_some(),

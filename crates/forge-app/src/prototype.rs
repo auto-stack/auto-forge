@@ -1076,6 +1076,22 @@ impl PrototypeCoordinator {
         let kind = cand.request.kind;
         let candidate_files = cand.candidate_files.clone();
         let candidate_assets = cand.candidate_assets.clone();
+        let template = self.templates.verify_template(&cand.template_id)?;
+        if template.content_sha256 != cand.template_sha256 {
+            return Err(PrototypeError::TemplateInvalid {
+                template_id: cand.template_id.clone(),
+                reason: "template changed since preview".into(),
+            });
+        }
+        let mut licenses: BTreeMap<_, _> = template
+            .assets
+            .keys()
+            .filter(|rel| candidate_assets.contains_key(*rel))
+            .map(|rel| (rel.clone(), template.license.clone()))
+            .collect();
+        for asset in &cand.proposal.assets {
+            licenses.insert(asset.rel_path.clone(), asset.license.clone());
+        }
         let title = cand
             .initial_observation
             .states
@@ -1088,14 +1104,20 @@ impl PrototypeCoordinator {
         self.validate_target_dir(&ws_root, &target_root, false)?;
 
         // Stage atomically inside a workspace-local temp dir outside target_root.
-        let staging_name = format!(".forge-proto-stage-{request_id}");
-        let staging_dir = ws_root.join(staging_name);
-        if staging_dir.exists() {
-            let _ = fs::remove_dir_all(&staging_dir);
-        }
-
         let publish_res = (|| -> Result<(), PrototypeError> {
-            fs::create_dir_all(&staging_dir).map_err(PrototypeError::Io)?;
+            // Never derive a cleanup path from a request id or delete a competing writer's files.
+            let staging = tempfile::Builder::new()
+                .prefix(".forge-proto-")
+                .tempdir_in(&ws_root)?;
+            let name =
+                target_root
+                    .file_name()
+                    .ok_or_else(|| PrototypeError::UnauthorizedTarget {
+                        target: target_root.clone(),
+                        workspace: ws_root.clone(),
+                    })?;
+            let staging_dir = staging.path().join(name);
+            fs::create_dir(&staging_dir)?;
             let mut file_index = 0usize;
             for (rel_path, content) in &candidate_files {
                 check_path_within_root(&staging_dir, rel_path)?;
@@ -1131,8 +1153,9 @@ impl PrototypeCoordinator {
                 fs::write(&dst, bytes).map_err(PrototypeError::Io)?;
                 file_index += 1;
             }
+            ForgeProject::open_with_asset_licenses(&staging_dir, &licenses)?;
+            self.validate_target_dir(&ws_root, &target_root, false)?;
             if target_root.exists() {
-                // Target may be an empty dir verified right above.
                 fs::remove_dir(&target_root).map_err(PrototypeError::Io)?;
             }
             if let Some(parent) = target_root.parent() {
@@ -1143,11 +1166,6 @@ impl PrototypeCoordinator {
         })();
 
         if let Err(err) = publish_res {
-            // Ensure NO half-baked target directory, staging dir, or stale target lock remains.
-            let _ = fs::remove_dir_all(&staging_dir);
-            if target_root.exists() && is_dir_empty_or_incomplete(&target_root) {
-                let _ = fs::remove_dir_all(&target_root);
-            }
             self.running_targets
                 .remove(&normalize_target_key(&target_root));
             if let Some(mut cand) = self.active_candidates.remove(request_id) {
@@ -1277,10 +1295,6 @@ impl PrototypeCoordinator {
 
 fn drop_session(mut session: PreviewSession) {
     session.close();
-}
-
-fn is_dir_empty_or_incomplete(dir: &Path) -> bool {
-    !dir.join(".forge").join("manifest.json").exists()
 }
 
 fn derive_project_id(target_root: &Path) -> String {

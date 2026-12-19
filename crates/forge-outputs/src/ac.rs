@@ -66,7 +66,7 @@ pub fn build_ac_output(req: &OutputRequest) -> Result<OutputManifest, OutputErro
         .map(|(k, v)| (k.clone(), v.license.clone()))
         .collect();
 
-    atomic_stage_and_publish(&req.output_root, req.simulate_publish_fault, |stage| {
+    atomic_stage_and_publish(req, |stage| {
         match shape {
             ProductShape::WidgetApp => {
                 let text_lib = require_text_lib()?;

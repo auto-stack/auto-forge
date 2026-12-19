@@ -4,10 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
-
-static NEXT_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +62,12 @@ pub struct OutputManifest {
 
 #[derive(Debug, Error)]
 pub enum OutputError {
+    #[error("unsafe or modified export directory `{}`, select a new or empty folder", .0.display())]
+    UnsafeTarget(PathBuf),
+
+    #[error("export cancelled before publication")]
+    Cancelled,
+
     #[error(transparent)]
     SourcePackage(#[from] SourcePackageError),
 
@@ -122,59 +125,30 @@ pub(crate) fn load_verified_package_sources(
 }
 
 pub(crate) fn atomic_stage_and_publish<F>(
-    output_root: &Path,
-    simulate_fault: bool,
+    req: &OutputRequest,
     build_fn: F,
 ) -> Result<OutputManifest, OutputError>
 where
     F: FnOnce(&Path) -> Result<OutputManifest, OutputError>,
 {
-    let parent = output_root
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let output_root = &req.output_root;
+    crate::validate_output_path(output_root, &req.source_package_dir)?;
+    let parent = crate::publish::parent(output_root);
     fs::create_dir_all(parent)?;
-
-    let seq = NEXT_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let stage_dir = parent.join(format!(".forge-output-stage-{seq}"));
-    if stage_dir.exists() {
-        let _ = fs::remove_dir_all(&stage_dir);
+    let scratch = tempfile::Builder::new()
+        .prefix(".forge-publish-")
+        .tempdir_in(parent)?;
+    let stage = scratch.path().join("native");
+    fs::create_dir(&stage)?;
+    let manifest = build_fn(&stage)?;
+    fs::write(
+        stage.join("output-manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    assert_clean_output_tree(&stage)?;
+    if req.simulate_publish_fault {
+        return Err(OutputError::SimulatedPublishFault);
     }
-    fs::create_dir_all(&stage_dir)?;
-
-    let res = (|| -> Result<OutputManifest, OutputError> {
-        let manifest = build_fn(&stage_dir)?;
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-        fs::write(stage_dir.join("output-manifest.json"), manifest_bytes)?;
-        assert_clean_output_tree(&stage_dir)?;
-
-        if simulate_fault {
-            return Err(OutputError::SimulatedPublishFault);
-        }
-
-        // Preserve any previous last-good directory safely until staged directory swaps cleanly.
-        let backup_dir = parent.join(format!(".forge-output-backup-{seq}"));
-        if backup_dir.exists() {
-            let _ = fs::remove_dir_all(&backup_dir);
-        }
-        let had_previous = output_root.exists();
-        if had_previous {
-            fs::rename(output_root, &backup_dir)?;
-        }
-        if let Err(err) = fs::rename(&stage_dir, output_root) {
-            if had_previous {
-                let _ = fs::rename(&backup_dir, output_root);
-            }
-            return Err(OutputError::Io(err));
-        }
-        if had_previous {
-            let _ = fs::remove_dir_all(&backup_dir);
-        }
-        Ok(manifest)
-    })();
-
-    if res.is_err() {
-        let _ = fs::remove_dir_all(&stage_dir);
-    }
-    res
+    crate::publish::publish(&stage, output_root, &manifest, None, || false)?;
+    Ok(manifest)
 }

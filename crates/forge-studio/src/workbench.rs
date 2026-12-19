@@ -469,6 +469,10 @@ impl WorkbenchUiState {
     }
 
     pub fn select_file(&mut self, project: &ForgeProject, idx: usize) {
+        if self.editor_dirty {
+            self.editor_status = "Save or revert the current draft before switching files.".into();
+            return;
+        }
         let Some(entry) = self.files.get(idx) else {
             return;
         };
@@ -620,8 +624,12 @@ impl WorkbenchUiState {
         if session.live_edit.is_some() {
             match session.apply_changeset_live(cs, None)? {
                 LiveAcceptOutcome::Swapped { .. } => {}
-                LiveAcceptOutcome::NeedsResetConfirmation { .. } => {
-                    let _ = session.confirm_incompatible_reset(None, false)?;
+                LiveAcceptOutcome::NeedsResetConfirmation { reset_scope, .. } => {
+                    self.editor_status = format!(
+                        "Confirm reset of {} or keep editing.",
+                        reset_scope.join(", ")
+                    );
+                    return Ok(false);
                 }
             }
         } else {
@@ -642,6 +650,10 @@ impl WorkbenchUiState {
         let Some(diag) = self.diagnostics.get(idx).cloned() else {
             return;
         };
+        if self.editor_dirty && self.editor_rel_path.as_deref() != Some(&diag.rel_path) {
+            self.editor_status = "Save or revert the current draft before switching files.".into();
+            return;
+        }
         self.tab = WorkbenchTab::Files;
         self.open = true;
         if let Some(pos) = self.files.iter().position(|f| f.rel_path == diag.rel_path) {

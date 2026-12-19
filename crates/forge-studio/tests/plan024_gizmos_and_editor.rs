@@ -406,6 +406,9 @@ fn v_diagnostics_one_click_ai_fix_repairs_broken_source() {
             .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AskAiFixDiagnostics)
                 .unwrap();
+            assert!(rt.authoring.scope_modal.is_some());
+            rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+                .unwrap();
             rt.wait_background_jobs(Duration::from_secs(30));
 
             let sent = captured_prompt.lock().unwrap().clone();

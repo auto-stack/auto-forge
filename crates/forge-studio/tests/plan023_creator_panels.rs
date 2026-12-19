@@ -340,6 +340,13 @@ fn v_ai_scope_selector_and_memory_manager() {
         rt.set_provider_override(provider as Arc<dyn AgentPort>);
 
         // Switch AI bar to GeneratorRule and ask AI -> confirmation gate must block dispatch.
+        let button = rt
+            .workbench
+            .hierarchy_nodes
+            .iter()
+            .position(|node| node.kind_tag == "UI/button")
+            .expect("button in the source hierarchy");
+        rt.select_hierarchy_node(button);
         rt.handle_overlay_msg(StudioOverlayMsg::SetAiScopeTier(ScopeTier::GeneratorRule))
             .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(

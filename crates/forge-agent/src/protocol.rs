@@ -87,14 +87,20 @@ impl ContextSnapshot {
         let project_id = project_id.into();
         let request_id = request_id.into();
         let page_or_scene = page_or_scene.into();
-        // Enforce strict boundary: exclude `.forge/` or hidden metadata from model context.
+        // A template can carry initial data. A live app's tasks and form values are private.
         let authorized_files: BTreeMap<String, String> = raw_files
             .iter()
-            .filter(|(k, _)| !k.starts_with(".forge/") && !k.contains("/.forge/"))
+            .filter(|(path, _)| {
+                !path.split(['/', '\\']).any(|part| part.starts_with('.'))
+                    && (matches!(scope, TargetScope::EmptyBaseline { .. })
+                        || !path.eq_ignore_ascii_case("app_data.json"))
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
 
         let mut hasher = Sha256::new();
+        hasher.update(request_id.as_bytes());
+        hasher.update(b"\0");
         hasher.update(project_id.as_bytes());
         hasher.update(b":");
         hasher.update(base_revision.seq.to_string().as_bytes());

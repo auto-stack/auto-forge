@@ -326,6 +326,9 @@ fn v_launcher_3d_chinese_prompt_repair_trial_and_ai_bar_hot_reload() {
             ))
             .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+            assert!(rt.authoring.scope_modal.is_some());
+            rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+                .unwrap();
             rt.wait_background_jobs(Duration::from_secs(10));
             assert!(
                 rt.authoring.pending_proposal.is_some(),

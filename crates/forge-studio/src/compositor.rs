@@ -414,8 +414,11 @@ impl StudioShell {
                 }
                 JobEvent::Cancelled {
                     kind: BackgroundJobKind::CreatePrototypeTrial,
-                    ..
+                    job_id,
                 } => {
+                    if self.pending_trial.as_ref().map(|t| &t.request_id) != Some(&job_id) {
+                        continue;
+                    }
                     self.launcher_ui.trial_in_flight = false;
                     self.launcher_ui.trial_stage.clear();
                     self.launcher_ui.trial = None;
@@ -1683,17 +1686,6 @@ fn write_report(path: &Path, report: &SmokeReport) -> Result<(), StudioError> {
 
 /// Interactive desktop `winit` host for `auto-forge.exe`.
 pub fn run_windowed_studio(args: &StudioCliArgs) -> Result<(), StudioError> {
-    if args.smoke_frames.is_none() && args.script.is_none() {
-        let home_dir = resolve_studio_home(args.home.as_deref());
-        let sp = crate::settings::settings_path(&home_dir);
-        if !sp.exists() {
-            let mut s = load_settings(&home_dir);
-            if crate::settings::detect_live_provider_available(&s) {
-                s.prefer_remote_provider = true;
-                let _ = save_settings(&home_dir, &s);
-            }
-        }
-    }
     let shell = StudioShell::open_from_args(args)?;
     let mut app = WindowedStudioApp {
         width: args.width,

@@ -126,7 +126,7 @@
 
 | 计划 | 交付 | 状态 |
 |---|---|---|
-| [PLAN-043](../plans/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | drafting 0/4 |
+| [PLAN-043](../plans/043-safe-publishing-and-data.md) | 导出安全、数据保护与 AI 授权 | execution_done 4/4 |
 | [PLAN-044](../plans/044-component-picking-and-input.md) | 真实组件拾取与统一输入路由 | drafting 0/4 |
 | [PLAN-045](../plans/045-product-only-context-toolkit.md) | 纯产品默认界面与按需 Toolkit | drafting 0/4 |
 | [PLAN-046](../plans/046-clean-product-surfaces.md) | App、2D、3D 视觉统一与独立运行体验 | drafting 0/4 |

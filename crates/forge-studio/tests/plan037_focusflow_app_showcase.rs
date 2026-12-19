@@ -237,7 +237,7 @@ fn v_focusflow_e2e_prompt_studio_export_and_restart_persistence() {
 
         // 2) AI Bar incremental iteration: customize window title, FocusFlow theme & focus stats summary
         let ff_provider = Arc::new(ReplayProvider::new(vec![ReplayStep::Dynamic(Box::new(
-            |_job_id, ctx, _cancel| {
+            |job_id, ctx, _cancel| {
                 let updated_at = r#"// @theme Solarized dark
 // FocusFlow — Pomodoro & Task Workbench
 widget App {
@@ -373,7 +373,7 @@ widget App {
                 seed.dispatch_action("@list:add:todos:new_task:new_tag", &mut drafts);
                 let seed_json = serde_json::to_string_pretty(&seed).unwrap();
                 Ok(ProviderReply::Proposed(Proposal {
-                    job_id: "ff-ai-1".into(),
+                    job_id: job_id.into(),
                     base_revision: ctx.base_revision.clone(),
                     context_hash: ctx.context_hash.clone(),
                     scope: ctx.scope.clone(),
@@ -403,6 +403,9 @@ widget App {
         ))
         .unwrap();
         rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+        assert!(rt.authoring.scope_modal.is_some());
+        rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+            .unwrap();
         rt.wait_background_jobs(Duration::from_secs(10));
         assert!(
             rt.authoring.pending_proposal.is_some(),

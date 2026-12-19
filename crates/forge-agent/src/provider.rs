@@ -262,6 +262,14 @@ impl RealHttpProvider {
         }
         msg.push_str("\nAuthorized Project Files:\n");
         for (path, content) in &ctx.authorized_files {
+            // ContextSnapshot is public and can be constructed outside the orchestrator.
+            if !matches!(
+                ctx.scope,
+                crate::protocol::TargetScope::EmptyBaseline { .. }
+            ) && path.eq_ignore_ascii_case("app_data.json")
+            {
+                continue;
+            }
             msg.push_str(&format!("--- {path} ---\n{content}\n"));
         }
         msg.push_str(&format!("\nUser Request:\n{user_prompt}\n"));
@@ -549,14 +557,14 @@ fn parse_model_json_reply(
     let json_slice = extract_json_object(raw).ok_or_else(|| {
         AgentError::ProviderError(format!(
             "model output did not contain a JSON object: {}",
-            &raw[..raw.len().min(200)]
+            raw.chars().take(200).collect::<String>()
         ))
     })?;
 
     let parsed: ModelJsonResponse = serde_json::from_str(json_slice).map_err(|e| {
         AgentError::ProviderError(format!(
             "failed to parse model JSON proposal: {e}; snippet: {}",
-            &json_slice[..json_slice.len().min(200)]
+            json_slice.chars().take(200).collect::<String>()
         ))
     })?;
 
@@ -601,6 +609,38 @@ fn parse_model_json_reply(
 pub type ReplayHook = Box<
     dyn Fn(&str, &ContextSnapshot, &CancelToken) -> Result<ProviderReply, AgentError> + Send + Sync,
 >;
+
+#[cfg(test)]
+#[test]
+fn plan043_unicode_errors_and_private_live_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = forge_project::ForgeProject::open(dir.path()).unwrap();
+    let mut ctx = ContextSnapshot::build(
+        &project.revision.project_id,
+        project.revision.clone(),
+        "r",
+        "app",
+        None,
+        crate::TargetScope::ProjectWide { confirmed: true },
+        &project.source_files,
+        vec![],
+        vec![],
+    );
+    ctx.authorized_files
+        .insert("app_data.json".into(), "private-value".into());
+    assert!(!RealHttpProvider::build_user_prompt(&ctx, "fix").contains("private-value"));
+    let long = "模型输出异常".repeat(80);
+    for invalid in [long.clone(), format!("{{{long}}}")] {
+        assert!(matches!(
+            parse_model_json_reply("r", &ctx, &invalid),
+            Err(AgentError::ProviderError(_))
+        ));
+    }
+    assert!(matches!(
+        parse_model_json_reply("r", &ctx, r#"{"explanation":"修复","edits":[]}"#),
+        Ok(ProviderReply::Proposed(_))
+    ));
+}
 
 pub enum ReplayStep {
     Reply(Box<ProviderReply>),

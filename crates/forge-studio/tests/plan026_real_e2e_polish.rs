@@ -882,6 +882,9 @@ fn v_ai_provider_error_recovery_preserves_prompt_and_project() {
             rt.handle_overlay_msg(StudioOverlayMsg::AiPromptChanged(prompt_text.clone()))
                 .unwrap();
             rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+            assert!(rt.authoring.scope_modal.is_some());
+            rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+                .unwrap();
             rt.wait_background_jobs(Duration::from_secs(30));
 
             assert!(!rt.authoring.ai_in_flight);
@@ -907,6 +910,9 @@ fn v_ai_provider_error_recovery_preserves_prompt_and_project() {
             });
             rt.set_provider_override(ok_provider as Arc<dyn AgentPort>);
             rt.handle_overlay_msg(StudioOverlayMsg::AskAi).unwrap();
+            assert!(rt.authoring.scope_modal.is_some());
+            rt.handle_overlay_msg(StudioOverlayMsg::ConfirmScope)
+                .unwrap();
             rt.wait_background_jobs(Duration::from_secs(30));
 
             assert!(rt.authoring.pending_proposal.is_some());

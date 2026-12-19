@@ -6,18 +6,82 @@ use crate::protocol::{
 use crate::provider::{AgentPort, CancelToken, ProviderReply};
 use crate::secret::{redact_secrets, SecretString};
 use forge_project::journal::forge_dir;
-use forge_project::{Changeset, ForgeProject, ProjectRevision, PublishFault};
+use forge_project::{
+    build_multifile_reference_graph, Changeset, ForgeProject, ProjectRevision, PublishFault,
+    SourceKey,
+};
 use forge_runtime::preview::OwnerRegistry;
 use forge_runtime::{
     LanguagePort, Observation, PreviewGrants, PreviewRequest, PreviewSession, Selection,
     SourceDiagnostic, ViewportTransform,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Scope previews and the external request share the same file selection.
+pub fn context_paths(
+    project: &ForgeProject,
+    scope: &TargetScope,
+) -> Result<BTreeSet<String>, AgentError> {
+    let path_for = |key: &SourceKey| {
+        super::policy::target_entry(&project.source_index, key)
+            .map(|entry| entry.span.rel_path.clone())
+    };
+    let mut paths = BTreeSet::new();
+    match scope {
+        TargetScope::SingleInstance { key } => {
+            paths.insert(path_for(key)?);
+        }
+        TargetScope::ExplicitCollection { keys, .. } => {
+            if keys.is_empty() {
+                return Err(AgentError::ScopeViolation(
+                    "Select one or more targets.".into(),
+                ));
+            }
+            for key in keys {
+                paths.insert(path_for(key)?);
+            }
+        }
+        TargetScope::GeneratorRule { rule_key, .. } => {
+            paths.insert(path_for(rule_key)?);
+            if let Ok(refs) =
+                build_multifile_reference_graph(project, &rule_key.module, &rule_key.decl)
+            {
+                paths.extend(refs.into_iter().map(|reference| reference.rel_path));
+            }
+        }
+        TargetScope::ProjectWide { .. } | TargetScope::EmptyBaseline { .. } => {
+            paths.extend(
+                project
+                    .source_files
+                    .keys()
+                    .filter(|k| k.ends_with(".at"))
+                    .cloned(),
+            );
+            for path in [
+                forge_runtime::DEFAULT_GAMEPLAY2D_REL,
+                forge_runtime::DEFAULT_GAMEPLAY3D_REL,
+                forge_runtime::DEFAULT_TILEMAP_REL,
+                forge_runtime::DEFAULT_TILESET_REL,
+                forge_runtime::DEFAULT_FX_DOC_REL,
+                forge_runtime::DEFAULT_INPUT_MAP_REL,
+                forge_runtime::DEFAULT_AUDIO_MAP_REL,
+            ] {
+                if project.asset_files.contains_key(path) {
+                    paths.insert(path.to_owned());
+                }
+            }
+        }
+    }
+    paths.retain(|p| !p.split(['/', '\\']).any(|part| part.starts_with('.')));
+    Ok(paths)
+}
 
 #[derive(Clone, Debug)]
 pub struct JobSubmission {
@@ -96,14 +160,16 @@ impl AgentOrchestrator {
         diagnostics: Vec<SourceDiagnostic>,
         confirmed_preferences: Vec<String>,
     ) -> ContextSnapshot {
-        let mut combined_files = project.source_files.clone();
-        for (rel, bytes) in &project.asset_files {
-            if (rel == "app_data.json" || (rel.starts_with("assets/") && rel.ends_with(".json")))
-                && !combined_files.contains_key(rel)
+        let mut combined_files = BTreeMap::new();
+        for rel in context_paths(project, &scope).unwrap_or_default() {
+            if let Some(text) = project.source_files.get(&rel) {
+                combined_files.insert(rel, text.clone());
+            } else if let Some(text) = project
+                .asset_files
+                .get(&rel)
+                .and_then(|b| std::str::from_utf8(b).ok())
             {
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    combined_files.insert(rel.clone(), text.to_string());
-                }
+                combined_files.insert(rel, text.to_owned());
             }
         }
         ContextSnapshot::build(
@@ -129,7 +195,23 @@ impl AgentOrchestrator {
         user_prompt: &str,
         confirmed_preferences: Vec<String>,
     ) -> Result<AsyncJobPreparation, AgentError> {
-        let job_id = format!("job-{}", NEXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed));
+        context_paths(project, &scope)?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = forge_dir(&project.roots.root).join("jobs");
+        fs::create_dir_all(&dir)?;
+        // Reserve the identity across restarts and concurrent Studio processes.
+        let (job_id, mut file) = loop {
+            let seq = NEXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+            let id = format!("job-{stamp:x}-{}-{seq}", std::process::id());
+            match fs::File::create_new(dir.join(format!("{id}.json"))) {
+                Ok(file) => break (id, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
         let cancel = CancelToken::new();
         self.cancel_tokens.insert(job_id.clone(), cancel.clone());
 
@@ -157,7 +239,11 @@ impl AgentOrchestrator {
             max_repair_attempts: self.max_repair_attempts,
             pending_scope: None,
         };
-        self.persist_job(&project.roots.root, &record)?;
+        file.write_all(
+            self.redact(&serde_json::to_string_pretty(&record)?)
+                .as_bytes(),
+        )?;
+        drop(file);
 
         let clarify_question = match &scope {
             TargetScope::ExplicitCollection {
@@ -244,8 +330,36 @@ impl AgentOrchestrator {
         reply_res: Result<ProviderReply, AgentError>,
         stream_events: Vec<StreamEvent>,
     ) -> Result<JobSubmission, AgentError> {
+        let active = self
+            .jobs
+            .get(&record.job_id)
+            .ok_or_else(|| AgentError::JobNotFound(record.job_id.clone()))?;
+        if active.state != JobState::Planning
+            || active.base_revision != record.base_revision
+            || record.job_id != ctx.request_id
+            || active.context_hash != record.context_hash
+            || self
+                .cancel_tokens
+                .get(&record.job_id)
+                .is_none_or(CancelToken::is_cancelled)
+        {
+            return Err(AgentError::ScopeViolation(
+                "Job is no longer active or its identity changed.".into(),
+            ));
+        }
+        // A retry has new diagnostics but must retain the original scope and selection.
+        let initial = self.build_context(
+            project,
+            &record.job_id,
+            &ctx.page_or_scene,
+            ctx.selection.clone(),
+            ctx.scope.clone(),
+            Vec::new(),
+            ctx.confirmed_preferences.clone(),
+        );
         if record.base_revision.seq != project.revision.seq
             || record.base_revision.content_digest() != project.revision.content_digest()
+            || initial.context_hash != active.context_hash
         {
             record.state = JobState::Failed("stale project revision before staging".into());
             self.persist_job(&project.roots.root, &record)?;
@@ -257,6 +371,7 @@ impl AgentOrchestrator {
                 actual_hash: project.revision.content_digest(),
             });
         }
+        record.context_hash = ctx.context_hash.clone();
         match self.stage_single_reply(
             project,
             registry,
@@ -350,8 +465,18 @@ impl AgentOrchestrator {
                 "job is not awaiting clarification".into(),
             ));
         };
-        if q.question_id != answer.question_id {
+        if q.question_id != answer.question_id
+            || q.base_revision != project.revision
+            || record.base_revision != project.revision
+            || q.context_hash != record.context_hash
+        {
             return Err(AgentError::StaleClarification);
+        }
+        let agreed: BTreeSet<_> = answer.confirmed_keys.iter().collect();
+        if agreed != q.affected_keys.iter().collect::<BTreeSet<_>>() {
+            return Err(AgentError::ScopeViolation(
+                "Confirmation must match the displayed targets.".into(),
+            ));
         }
 
         let confirmed_scope = match record.pending_scope.take() {
@@ -365,10 +490,12 @@ impl AgentOrchestrator {
                 confirmed: true,
             },
             Some(TargetScope::ProjectWide { .. }) => TargetScope::ProjectWide { confirmed: true },
-            _ => TargetScope::ExplicitCollection {
-                keys: answer.confirmed_keys.clone(),
+            Some(TargetScope::ExplicitCollection { keys, .. }) => TargetScope::ExplicitCollection {
+                keys,
                 confirmed: true,
             },
+            Some(scope) => scope,
+            None => return Err(AgentError::StaleClarification),
         };
         let cancel = self.cancel_tokens.get(job_id).cloned().unwrap_or_default();
         let prompt = format!(
@@ -521,6 +648,7 @@ impl AgentOrchestrator {
             ProviderReply::Clarify(mut q) => {
                 q.base_revision = project.revision.clone();
                 q.context_hash = ctx.context_hash.clone();
+                record.pending_scope = Some(ctx.scope.clone());
                 record.state = JobState::NeedsClarification(q);
                 self.persist_job(&project.roots.root, record)?;
                 let st = record.state.clone();
@@ -716,6 +844,9 @@ impl AgentOrchestrator {
             .get(job_id)
             .cloned()
             .ok_or_else(|| AgentError::JobNotFound(job_id.to_string()))?;
+        if record.state == JobState::Applied {
+            return Err(AgentError::AlreadyApplied(job_id.to_string()));
+        }
         if let Some(mut cand) = self.active_candidates.remove(job_id) {
             cand.preview.close();
         }
